@@ -7,7 +7,8 @@ COMMANDS: list[list[str]] = [
     [sys.executable, "-m", "ruff", "check", "."],
     [sys.executable, "-m", "ruff", "format", "--check", "."],
     [sys.executable, "-m", "mypy", "src", "solvers", "app", "tests"],
-    [sys.executable, "-m", "pytest"],
+    # Every core: the tests are independent, and one process took over an hour.
+    [sys.executable, "-m", "pytest", "-n", "auto"],
     [sys.executable, "-m", "mkdocs", "build", "--strict"],
     [sys.executable, "scripts/check_build_pack.py"],
 ]

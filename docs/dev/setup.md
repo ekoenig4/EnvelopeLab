@@ -13,6 +13,10 @@ pre-commit install
 python scripts/verify.py
 ```
 
+`scripts/verify.py` runs the test suite on every core (`pytest -n auto`, pytest-xdist);
+on four cores the full suite takes about 12 minutes instead of over an hour. Add
+`-n auto` to your own full runs too; `pytest -m "not slow"` is the quick suite.
+
 The pre-commit hooks run the project's own ruff and mypy (`language: system`), so
 activate `.venv` before committing.
 

@@ -73,7 +73,7 @@ Create a planned directory only when the first code for it lands.
     ruff check . && ruff format --check .      # lint + format
     mypy src solvers app tests                 # types (strict; config in pyproject.toml)
     pytest -m "not slow" -q                    # fast suite, run after every change
-    pytest -q                                  # full suite, run before every commit
+    pytest -q -n auto                          # full suite on every core, before every commit
     python scripts/generate_validation_docs.py # regenerate docs/validation/ benchmark pages
     mkdocs build --strict                      # docs must build without warnings
     python scripts/verify.py                   # ruff, format, mypy, full pytest, mkdocs
