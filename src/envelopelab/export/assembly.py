@@ -463,10 +463,24 @@ def _stem(name: str) -> str:
 
 def write_shape_assembly(ctx: PackContext, p: PrimitiveDesign, path: Path) -> Path:
     """``<slug>-assembly-<shape>.pdf`` (module docstring)."""
+    from envelopelab.export.sewing import sewing_plan
     from envelopelab.features.primitives import TIER_LETTERS
     from envelopelab.features.scene import designed_display
 
     name = p.primitive.name
+    # The frames cite the seams of the sewing guide (<shape>-build.pdf, ADR-0068).
+    stages: dict[str, list[int]] = {}
+    for step in sewing_plan(p).steps:
+        stages.setdefault(step.stage, []).append(step.number)
+    guide = ctx.file(f"{_stem(name)}-build.pdf")
+
+    def seams(stage: str) -> str:
+        n = stages.get(stage, [])
+        if not n:
+            return ""
+        span = f"{n[0]}" if len(n) == 1 else f"{n[0]}-{n[-1]}"
+        return f" (seam{'s' if len(n) > 1 else ''} {span} of {guide})"
+
     pieces = [s for s in ctx.sheets if s.kind == "skin piece" and s.name.rsplit("-", 1)[0] == name]
     cut = {c.label: c for c in p.pieces}
     side = [s for s in pieces if s.name in cut and cut[s.name].role == "panel"]
@@ -487,23 +501,29 @@ def write_shape_assembly(ctx: PackContext, p: PrimitiveDesign, path: Path) -> Pa
             marked_frame(rows, marks),
         )
     if len(tiers) == 1:
-        doc.frame("Sew the skin pieces side by side, in order, into a ring", _join_pieces(side))
+        doc.frame(
+            "Sew the skin pieces side by side, in order, into a ring" + seams("ring"),
+            _join_pieces(side),
+        )
     for i in tiers if len(tiers) > 1 else []:
         ring = [s for s in side if cut[s.name].tier == i]
         letter = TIER_LETTERS[i]
         doc.frame(
-            f"Tier {letter}: sew its pieces side by side, in order, into a ring", _join_pieces(ring)
+            f"Tier {letter}: sew its pieces side by side, in order, into a ring"
+            + seams(f"ring {letter}"),
+            _join_pieces(ring),
         )
         if i > 0:
             below = TIER_LETTERS[i - 1]
             doc.frame(
                 f"Sew the bottom of ring {letter} to the top of ring {below}, piece on piece "
-                f"(each {letter} piece onto the {below} piece of the same number)",
+                f"(each {letter} piece onto the {below} piece of the same number)"
+                + seams(f"{below} to {letter}"),
                 parts_frame(ring, lambda s: s.piece),
             )
     if tips:
         doc.frame(
-            f"Sew every piece's top to the tip piece {tips[0].piece}",
+            f"Sew every piece's top to the tip piece {tips[0].piece}" + seams("tip"),
             parts_frame(tips, lambda s: s.piece),
         )
     for h in p.feed_holes:
@@ -513,7 +533,8 @@ def write_shape_assembly(ctx: PackContext, p: PrimitiveDesign, path: Path) -> Pa
         )
         break
     doc.frame(
-        f"Sew the rim onto the marked line, matching marks 1-{len(p.marks)}", _rim_frame(p, marks)
+        f"Sew the rim onto the marked line, matching marks 1-{len(p.marks)}" + seams("rim"),
+        _rim_frame(p, marks),
     )
     shown = designed_display(p)
     doc.frame("Finished", wire_frame(shown.points, shown.triangles, GREY))

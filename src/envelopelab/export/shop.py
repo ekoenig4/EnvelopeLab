@@ -227,9 +227,20 @@ class PackContext:
         return g.count if g is not None else 0
 
     def template_for(self, sheet_name: str) -> str:
-        """The template file that draws ``sheet_name`` ("" when none)."""
+        """The template file that draws ``sheet_name`` ("" when none): its own, or the
+        template it shares with identical pieces (ADR-0066; listed on that page)."""
         for t in self.templates:
-            if any(p.sheet.name == sheet_name for p in t.pages):
+            if t.kind == "rim":
+                continue
+            for p in t.pages:
+                if p.sheet.name == sheet_name or any(o.source == sheet_name for o in p.overlays):
+                    return t.name
+        return ""
+
+    def rim_page_for(self, sheet_name: str) -> str:
+        """The rim page (mark only) of a standardized piece (ADR-0067; "" when none)."""
+        for t in self.templates:
+            if t.kind == "rim" and any(o.source == sheet_name for p in t.pages for o in p.overlays):
                 return t.name
         return ""
 

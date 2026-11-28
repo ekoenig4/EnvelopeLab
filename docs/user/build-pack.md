@@ -100,7 +100,7 @@ model says nothing about the full-size envelope's strength
 | `<name>-panel-dimensions.html` / `.csv` | Finished and cut size of every panel, how it lies on the bolt and the table, the spare, and the fabric totals |
 | `<name>-panel-loft.html` / `.csv` | Every panel's width at 0, 25, 50, 75 and 100 % of its height, for checking cut panels |
 | `<name>-sewing-schedule.html` | Sewing: seam specifications, the tape schedule (with 10 % waste), the assembly sequence and every seam in order with both edge lengths and a box to tick |
-| `<name>-<shape>.pdf`, `<name>-<shape>-build.pdf` | Each special shape: its specification, skin cut list, match marks and feed holes; and its build procedure, step by step, with lines for your own notes |
+| `<name>-<shape>.pdf`, `<name>-<shape>-build.pdf` | Each special shape: its specification, skin cut list, match marks and feed holes; and its **sewing guide** (below) |
 | `<name>-turning-vents.pdf`, `<name>-vent-panels.pdf` | The turning vents (when there are any): placement, opening, thrust and torque, control lines; and the panels that carry them |
 | `<name>-parachute.pdf`, `<name>-scoop.pdf` | Making the lines: parachute data and every rigging length; the scoop and the flying wires, each wire's length; factors of safety (**FAILS** when below the requirement) |
 | `<name>-3d.html` | Looking at it: open it in any browser, offline |
@@ -137,6 +137,31 @@ the marks, and trim along the solid red line. A mirror twin's gore shares the ri
 of its partner when the rim and the numbers are the same. For a pair of 10-gore
 antennas (a shape and its mirror twin) this prints one 3 m template and ten rim pages (each about 0.2 x 0.46 m)
 instead of ten 3 m templates.
+
+**The sewing guide** (`<name>-<shape>-build.pdf`) of each special shape says which pattern
+each piece is cut from and how every piece is sewn to its neighbours:
+
+1. **Verified** line at the top: the steps below were followed virtually on the pieces'
+   own edges and sew one skin whose only opening is the rim, every edge sewn once and every
+   seam's two sides the same length. If it says **NOT VERIFIED**, it says what is wrong; do
+   not sew from it.
+2. **Prepare**: print and check, mark the envelope, feed holes.
+3. **Cut table**: for every piece, the template it is cut from (a shared one, ADR-0066),
+   whether the template is laid **as printed** or **turned over (printed side down)**, and
+   its rim page if the shape is standardized. Lay the cloth outside face up: a template
+   printed side up shows its piece as seen from outside.
+4. **Seam map**: every piece drawn flat as printed, tier A at the bottom and the tip disc
+   on the right, with a number on every edge. Two edges with the same number are sewn
+   together; RIM edges are sewn to the envelope.
+5. **Sew, step by step**: every seam in order, with a box to tick: *Sew the RIGHT edge of
+   ear-G1A to the LEFT edge of ear-G2A, outsides together, from the rim ends up to the
+   top*, both edge lengths beside it. The rings first (the last seam of each closes it),
+   then tier on tier, then the tip disc (each piece's top between the disc's ticks for its
+   seams), then the rim onto the footprint line.
+6. **On the envelope**: tape the footprint, sew the rim, inspect.
+
+The picture instructions (`<name>-assembly-<shape>.pdf`) give the same seam numbers in
+each frame, and the pack's check repeats the verification from the pattern files.
 
 **Before cutting**, print every 1:1 file at 100 % (never *fit to page*) and measure both
 calibration lines on every page (across and along): each must measure what its label

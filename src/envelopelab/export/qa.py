@@ -262,6 +262,7 @@ def check_pack(out_dir: str | Path) -> list[QAFinding]:
 
     findings += _check_templates(root, index, present)
     findings += _check_shared(index, dxfs)
+    findings += _check_sewing(index, dxfs)
     pdf = root / index.get("pdf", "")
     if "pdf" in index and pdf.is_file():
         roll_pt = index["roll_width_mm"] / 1000.0 * PT_PER_M
@@ -417,6 +418,33 @@ def _check_shared(index: dict[str, Any], dxfs: dict[str, dict[str, Any]]) -> lis
                 findings.append(
                     QAFinding(name, "shared template", f"cut outline {gap * 1000:.1f} mm off")
                 )
+    return findings
+
+
+def _check_sewing(index: dict[str, Any], dxfs: dict[str, dict[str, Any]]) -> list[QAFinding]:
+    """Format 6 (ADR-0068): every special shape's sewing steps, followed on the pieces'
+    edges read from their DXFs, sew one skin whose only opening is the rim
+    (:func:`envelopelab.export.sewing.verify_sewing`)."""
+    from envelopelab.export.sewing import plan_from_dict, verify_sewing
+
+    findings: list[QAFinding] = []
+    for shape, data in (index.get("sewing") or {}).items():
+        plan = plan_from_dict(shape, data)
+        pieces = {s.piece for step in plan.steps for s in (*step.a, *step.b)}
+        edges = {}
+        for piece in sorted(pieces):
+            dxf = dxfs.get(f"{CAD_DIR}/{piece}.dxf")
+            if dxf is None:
+                findings.append(QAFinding(f"{CAD_DIR}/{piece}.dxf", "sewing", f"{shape}: no sheet"))
+                continue
+            edges[piece] = {
+                k: np.asarray(v, dtype=np.float64) / 1000.0 for k, v in dxf["edges"].items()
+            }
+        if len(edges) != len(pieces):
+            continue
+        check = verify_sewing(plan, edges)
+        if not check.passed:
+            findings += [QAFinding(shape, "sewing", problem) for problem in check.problems]
     return findings
 
 

@@ -115,7 +115,8 @@ def test_appendage_and_top_bottom_documents(pack: Path) -> None:
     text = "".join(c for _w, _h, c in spec)
     assert "SKIN CUT LIST" in text and "MATCH MARKS" in text
     build = "".join(c for _w, _h, c in _page_boxes(pack / "shop-sample-eye-build.pdf"))
-    assert "BUILD PROCEDURE" in build and "notes:" in build
+    assert "SEWING GUIDE" in build and "notes:" in build
+    assert "CUT TABLE" in build and "SEAM MAP" in build and "VERIFIED" in build
     steps = [s for s, _t in build_steps(_ctx(), SHAPES[0])]
     assert steps[0] == "PRINT & CHECK" and "SEW THE RIM" in steps and steps[-1] == "INSPECT"
     chute = "".join(c for _w, _h, c in _page_boxes(pack / "shop-sample-parachute.pdf"))

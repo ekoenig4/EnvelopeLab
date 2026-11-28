@@ -130,6 +130,7 @@ nav:
       - ADR-0065: adr/ADR-0065-scale-model-3d-views-from-the-3d-view.md
       - ADR-0066: adr/ADR-0066-shared-templates-for-identical-pieces.md
       - ADR-0067: adr/ADR-0067-standardized-special-shape-panels.md
+      - ADR-0068: adr/ADR-0068-special-shape-sewing-guide-and-check.md
 theme:
   name: material
 markdown_extensions:

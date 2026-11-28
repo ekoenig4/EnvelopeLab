@@ -561,6 +561,11 @@ def primitive_sheets(
         edges = {k: v for k, v in piece.edges.items()}
         if piece.rim is not None:
             edges["rim"] = piece.rim
+        if piece.role == "tip" and piece.seam_points:
+            from envelopelab.export.sewing import tip_edges
+
+            # Each top-tier piece's top is sewn between two ticks (ADR-0068).
+            edges.update(tip_edges(piece.finished, piece.seam_points))
         texts, notes = _piece_directions(piece, own, skin, design.primitive.pieces, tip, name)
         ticks = [
             np.vstack([pt, pt + TICK_LENGTH * (piece.finished.mean(axis=0) - pt) / d])
@@ -1456,6 +1461,7 @@ def write_pack(
     provenance: dict[str, str] | None = None,
     shape_groups: dict[str, list[str]] | None = None,
     scale_model: ScaleModel | None = None,
+    sewing: dict[str, dict[str, Any]] | None = None,
 ) -> Path:
     """Write a build pack: the 1:1 template PDFs at the top of ``out_dir``
     (:mod:`envelopelab.export.templates`) and, in ``cad/``, one DXF per sheet and
@@ -1484,6 +1490,10 @@ def write_pack(
         The sheets are a scale model's, already at model size
         (:mod:`envelopelab.export.scale_model`): every template page is one sheet of its
         paper, and the index records the scale and the paper (``scale_model``).
+    sewing : dict, optional
+        Every special shape's sewing steps by shape name
+        (:meth:`envelopelab.export.sewing.SewingPlan.as_dict`, ADR-0068), listed in the
+        index and followed again by the QA.
 
     Returns
     -------
@@ -1566,6 +1576,7 @@ def write_pack(
         "sheets": entries,
         "shape_groups": shape_groups or {},
         "share_tolerance_mm": SHARE_TOLERANCE * MM,
+        "sewing": sewing or {},
         "scale_model": None if scale_model is None else _scale_entry(scale_model),
         "seam_pairs": [
             {
@@ -1722,7 +1733,15 @@ def export_build_pack(
         provenance=None if prov is None else prov.as_dict(),
         shape_groups=_group_lists(primitives, groups or {}),
         scale_model=scale_model,
+        sewing=_sewing(primitives),
     )
+
+
+def _sewing(primitives: Sequence[PrimitiveDesign]) -> dict[str, dict[str, Any]]:
+    """Every shape's sewing steps for the index (ADR-0068)."""
+    from envelopelab.export.sewing import sewing_plan
+
+    return {p.primitive.name: sewing_plan(p).as_dict() for p in primitives}
 
 
 def _model_inputs(
@@ -2093,7 +2112,7 @@ def write_documents(
                     "appendages",
                     "APPENDAGES",
                     "REF",
-                    f"{name}: build procedure, step by step",
+                    f"{name}: sewing guide - cut table, seam map, every seam in order, verified",
                 )
             )
         if design.turning_vents:

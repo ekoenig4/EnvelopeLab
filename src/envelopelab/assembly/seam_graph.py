@@ -696,7 +696,11 @@ def _orientation_check(graph: SeamGraph, seam: GraphSeam, instances: dict[str, I
     return "ok" if (dot < 0) == expected_negative else "error"
 
 
-def build_assembly(spec: AssemblySpec, pieces: dict[str, FinishedPiece]) -> Assembly:
+def build_assembly(
+    spec: AssemblySpec,
+    pieces: dict[str, FinishedPiece],
+    prebuilt: dict[str, Instance] | None = None,
+) -> Assembly:
     """Create instances and the seam graph from an assembly spec.
 
     Parameters
@@ -705,6 +709,10 @@ def build_assembly(spec: AssemblySpec, pieces: dict[str, FinishedPiece]) -> Asse
         Assembly specification.
     pieces : dict of str to FinishedPiece
         Finished pieces keyed by id.
+    prebuilt : dict of str to Instance, optional
+        Instances placed by the caller with their edges already named (a special shape's
+        skin pieces, whose edges are known: :mod:`envelopelab.export.sewing`), keyed by
+        instance id; seams and openings refer to them like parts.
 
     Returns
     -------
@@ -712,7 +720,7 @@ def build_assembly(spec: AssemblySpec, pieces: dict[str, FinishedPiece]) -> Asse
         Instances, seam graph and warnings.
     """
     warnings: list[ImportWarning] = []
-    instances: dict[str, Instance] = {}
+    instances: dict[str, Instance] = dict(prebuilt or {})
     graph = SeamGraph()
 
     def piece(pid: str, context: str) -> FinishedPiece:

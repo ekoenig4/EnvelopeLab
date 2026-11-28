@@ -3,6 +3,13 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Changed: each special shape's `<shape>-build.pdf` is now a **sewing guide** (ADR-0068):
+  a cut table (which template each piece is cut from, as printed or turned over, and its
+  rim page), a seam map (every piece flat with every edge numbered), and every seam in
+  order naming both edges and where to start. Its steps are followed virtually on the
+  pieces' edges and the guide says VERIFIED only when they sew one skin open only at the
+  rim; the pack's QA repeats the check. The picture instructions cite the same seam
+  numbers.
 - Added: **Standardize panels in the build pack**, a special-shape setting (project format
   12, ADR-0067). The rim gores that differ only where the rim crosses the curved envelope
   are cut from one template (the deepest, cut along all their outlines), and each rim is

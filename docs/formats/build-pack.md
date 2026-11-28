@@ -110,7 +110,7 @@ A pack can also hold **documents** (since format 2), chosen when it is exported
 | `<slug>-panel-loft.html`, `.csv` | `panel, width@0%_mm … width@100%_mm`: finished width at 0, 25, 50, 75 and 100 % of the height |
 | `<slug>-sewing-schedule.html` | Seam specifications (seam, type, allowance, stitch), the webbing / tape schedule (length with 10 % waste, per gore, shape rims and feed holes), the assembly sequence (the build order) and every sewn seam pair in order with both edge lengths, ease and a check box |
 | `<slug>-<shape>.pdf` | Per special shape (`envelopelab.export.appendages`): kind, placement, envelope panels, rim length, the skin cut list (piece, cut, finished size, surface area, sheet), every match mark (number, skin piece, envelope gore and row, position on the panel), the feed holes and the shape's design checks (`FAILS` / `WARNING`) |
-| `<slug>-<shape>-build.pdf` | Per special shape: the build procedure generated from its data (print and check, cut the skin, mark the envelope, feed holes, sew the skin, tape the footprint, sew the rim with its ease, inspect), each step naming its sheet, with blank notes lines |
+| `<slug>-<shape>-build.pdf` | Per special shape: the sewing guide (ADR-0068): the verification result, preparation (print and check, mark the envelope, feed holes), the cut table (each piece's template, as printed or turned over, rim page), the seam map (every piece flat with every edge numbered by its seam), every seam in order naming both edges and the end to start from with both lengths, then the footprint tape, the rim and the inspection, with blank notes lines |
 | `<slug>-turning-vents.pdf`, `<slug>-vent-panels.pdf` | When the design has turning vents: each vent's seam, gores, rows, direction, opening, slot, open area, thrust and torque, air and heat loss, control line, the net torque and side force; and every panel that carries a vent |
 | `<slug>-parachute.pdf` | Parachute hole, seal overlap, diameter, panels, fabric, crown pressure, line lengths (metric and English), red-line pull, red line, and the lines-and-rings table with factors of safety |
 | `<slug>-scoop.pdf` | The scoop, the flying wires (each wire's length and limit tension), the wires and crow's-foot legs with factors of safety |
@@ -274,6 +274,13 @@ that draws it); `rim_page` and `trim_to_own_rim` are those of a standardized pie
 the template turned over); `share_tolerance_mm` is the largest difference allowed
 between the pieces' outlines.
 
+`sewing` (format 6, ADR-0068) holds every special shape's sewing steps by shape name:
+`footprint_mm` and `rim_ease_mm`, and `steps`, each with `step`, `stage` (`ring A`, `A to
+B`, `tip`, `rim`), `a` and `b` (each a list of `{piece, edge, start}`: the piece's sheet,
+its edge name - `rim`, `bottom`, `right`, `top`, `left`, or `t1`... of a tip disc split at
+its ticks, written as `EDGE_T1`... in its DXF - and the end it starts from: `bottom`,
+`top`, `left`, `right` or `tick k`; `b` is empty for the rim) and `text`.
+
 `shape_groups` lists the special shapes of every group (one object made of several
 shapes, ADR-0041) by name; it is empty when no shape is grouped, and each grouped shape's
 skin sheets name the object.
@@ -293,7 +300,10 @@ marks (checked per mark interval when the shape is designed).
 the index and the directory list the same files; every DXF is in mm; every calibration
 line, in every DXF and on every template page (across and along), measures what its
 label says; formats 5 and 6: every template is in `print/` and `print/` holds nothing
-else; format 6: a skin piece cut from another piece's template is that piece moved and
+else; format 6: every special shape's sewing steps, followed on the pieces' edges read
+from their DXFs, sew one connected, manifold, consistently oriented skin whose only
+opening is the rim (Euler characteristic 1), every edge sewn once and every seam's sides
+within 3 mm (`envelopelab.export.sewing.verify_sewing`); a skin piece cut from another piece's template is that piece moved and
 turned (turned over when `turned_over`) within `share_tolerance_mm`, measured from both
 DXFs' sewn and cut outlines, and is on the same template file;
 every piece is on one page of its own file (format 6: or of the identical piece whose
