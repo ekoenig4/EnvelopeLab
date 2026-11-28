@@ -114,9 +114,14 @@ def test_every_piece_has_its_own_whole_page_pdf(pack: Path) -> None:
         for s in index["sheets"]
         if s["kind"] == "marking"
     }
-    # One file per piece, plus one per envelope panel that carries marks; one page per
-    # file, never split.
-    assert len(index["templates"]) == len(cut) + len(marked_panels)
+    # One file per piece, except identical skin pieces that share one (ADR-0066), plus
+    # one per envelope panel that carries marks; one page per file, never split.
+    shared = [s for s in cut if s.get("shares_template_of")]
+    assert shared and all(s["kind"] == "skin piece" for s in shared)
+    assert len(index["templates"]) == len(cut) - len(shared) + len(marked_panels)
+    for s in shared:
+        page = next(t for t in index["templates"] if t["file"] == s["template"])["pages"][0]
+        assert Path(s["file"]).stem in page["markings"]
     for t in index["templates"]:
         assert len(t["pages"]) == 1 and t["pages"][0]["bands"] == 1
         ((w, h, content),) = _page_boxes(pack / t["file"])
@@ -141,9 +146,12 @@ def test_every_piece_has_its_own_whole_page_pdf(pack: Path) -> None:
     gore3 = next(t for t in index["templates"] if t["file"].endswith("-panel-D-gore-3.pdf"))
     assert gore3["pages"][0]["markings"] == ["ear-mark-G3-D"]
     assert any(t["file"].endswith("-panel-D-gore-4.pdf") for t in index["templates"])
-    # Every special-shape skin piece is a cutting sheet of its own.
+    # Every special-shape skin piece is cut from a template: its own, or the first
+    # identical piece's.
     names = {t["file"].split("generic-", 1)[1] for t in index["templates"]}
-    assert {f"ear-G{k}.pdf" for k in range(1, 17)} <= names
+    skin = [s for s in cut if s["kind"] == "skin piece"]
+    assert {f"{Path(s['file']).stem}.pdf" for s in skin if s not in shared} <= names
+    assert all(s["template"] in {t["file"] for t in index["templates"]} for s in skin)
     assert {"horn-P1.pdf", "horn-TIP.pdf", "parachute-panel.pdf"} <= names
 
 

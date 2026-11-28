@@ -81,6 +81,16 @@ in the editor next to them, and you can move the selected shape on either:
    direction in degrees), sizes in m,
    the number of skin gores or panels, match marks per piece, seam allowance and the
    skin fabric (by default the fabric of the envelope row the shape sits on).
+   **Standardize panels in the build pack**: a shape on the curved envelope (an antenna,
+   say, even with no lean) has gores that are the same except where the rim crosses
+   them, because the envelope curves away under some of them, so a few panels are
+   slightly different (by up to a few cm at the rim, not elsewhere). Ticked, the build
+   pack cuts all those rim gores (and the mirror twin's) from **one template**, the
+   deepest, cut along all their outlines together, and gives each rim its own small
+   **rim page** (*mark only*): lay it on the cut piece, mark the piece's own rim and match
+   marks, and trim along its solid red line ([Exporting a build
+   pack](build-pack.md)). The shape and its simulation are not changed. A mirror twin
+   follows its shape (its box is greyed out).
    A mesh shape shows its **Size** instead (length up the tape, width across the gores
    and height above the base point, m). **Resize…** asks for a new size: with *Keep
    proportions* ticked, changing one size changes the others alike; untick it to stretch

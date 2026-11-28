@@ -36,6 +36,7 @@ nav:
       - Mesh shape to revolved profile: theory/mesh-to-profile.md
       - Overlays (appliqués): theory/overlays.md
       - Scale models: theory/scale-models.md
+      - Identical pieces (shared templates): theory/pattern-congruence.md
       - Balloon coordinates: theory/balloon-coordinates.md
       - Design editing and staleness: theory/design-editing.md
       - Profile editing, segments and simplify: theory/profile-editing.md
@@ -127,6 +128,8 @@ nav:
       - ADR-0063: adr/ADR-0063-scale-model-documents-and-print-size.md
       - ADR-0064: adr/ADR-0064-print-folder-and-3d-view-objects.md
       - ADR-0065: adr/ADR-0065-scale-model-3d-views-from-the-3d-view.md
+      - ADR-0066: adr/ADR-0066-shared-templates-for-identical-pieces.md
+      - ADR-0067: adr/ADR-0067-standardized-special-shape-panels.md
 theme:
   name: material
 markdown_extensions:

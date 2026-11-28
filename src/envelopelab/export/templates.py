@@ -3,7 +3,7 @@
 Every template is written in the pack's ``print/`` folder (:data:`PRINT_DIR`, pack format
 5, ADR-0064), so the files to send to the printer are that folder and nothing else; the
 names below are relative to it. Every piece to cut gets its own PDF, as a builder cuts
-them (ADR-0038):
+them (ADR-0038), except identical special-shape skin pieces, which share one (below):
 
 * ``<slug>-panel-<R>.pdf``: envelope row ``R``, clean (cut once per gore);
 * ``<slug>-panel-<R>-gore-<g>.pdf``: the panel ``R`` of gore ``g`` when a special shape
@@ -11,7 +11,13 @@ them (ADR-0038):
   lines, side ticks, numbered match marks and feed holes drawn on (every shape's marks
   on that panel), to mark one cut panel before assembly;
 * ``<slug>-parachute-panel.pdf``, ``<slug>-parachute-centre.pdf``: the parachute pieces;
-* ``<slug>-<shape>-<piece>.pdf``: every skin piece of every special shape;
+* ``<slug>-<shape>-<piece>.pdf``: every skin piece of every special shape, except that
+  identical pieces share one template (pack format 6, ADR-0066): pieces whose outlines
+  agree within 1 mm when moved, turned or turned over (a mirrored appendage's pieces and
+  its twin's, a repeated shape's, the two sides of a symmetric shape) are cut from the
+  first one's file, whose page gives the total cut count, lists every piece it cuts
+  (and which are cut with the template turned over), and carries every piece's match
+  marks and sewing directions moved onto its outline (``3 / 6`` where they differ);
 * ``<slug>-<overlay>-overlay.pdf``: every overlay (appliqué, ADR-0056), cut once.
 
 The page is exactly the piece at 1:1 plus a 20 mm margin, so the **whole piece is always
@@ -67,6 +73,8 @@ PT_PER_M = 72.0 / 0.0254
 PRINT_DIR = "print"
 MARGIN = 0.02  # m round the cut outline (the header, legend and scales sit inside the piece)
 CAL_LENGTHS = (0.5, 0.3, 0.2, 0.1)  # m, the longest that fits is drawn
+#: Note lines drawn under a page's header (the sheet's first notes; all are in its DXF).
+MAX_NOTES = 8
 BLACK = (0.0, 0.0, 0.0)
 GREY = (0.35, 0.38, 0.42)
 RED = (0.8, 0.1, 0.1)
@@ -95,6 +103,10 @@ class Overlay:
     marks: list[tuple[float, float, str]] = field(default_factory=list)
     ticks: list[FloatArray] = field(default_factory=list)
     source: str = ""  # the marking sheet drawn
+    #: Lines to cut along (solid red): a standardized piece's own trim line (ADR-0067).
+    trims: list[FloatArray] = field(default_factory=list)
+    #: Where the label goes (m; None: the middle of the lines).
+    label_at: tuple[float, float] | None = None
 
 
 @dataclass
@@ -133,6 +145,8 @@ class TemplateFile:
     name: str
     description: str
     pages: list[TemplatePage]
+    #: ``"rim"``: a standardized group's rim page (mark only, ADR-0067); else "".
+    kind: str = ""
 
 
 def _letter(sheet: Sheet) -> str:
@@ -152,6 +166,121 @@ def _overlay(marking: Sheet) -> Overlay:
         list(marking.ticks),
         marking.name,
     )
+
+
+def _rim_pages(stem: str, first: Sheet, others: Sequence[Sheet]) -> list[TemplateFile]:
+    """The rim pages of a standardized group (ADR-0067): one *mark only* page per rim line
+    (pieces whose rim lines fall on each other share one), showing the bottom of the
+    template with that rim's sew line, trim line and match marks."""
+    from dataclasses import replace
+
+    from envelopelab.export.build_pack import (
+        RIM_PAGE_MARGIN,
+        SHARE_TOLERANCE,
+        SHARED_MARK_MERGE,
+        clip_below,
+        same_line,
+        trim_lines,
+        wrap_list,
+    )
+
+    def moved_marks(x: Sheet) -> list[tuple[float, float, str]]:
+        if not x.marks:
+            return []
+        xy = np.asarray([(a, b) for a, b, _t in x.marks], dtype=np.float64)
+        if x.motion is not None:
+            xy = x.motion.apply(xy)
+        return [(float(q[0]), float(q[1]), t) for q, (_a, _b, t) in zip(xy, x.marks, strict=True)]
+
+    def same_marks(a: list[tuple[float, float, str]], b: list[tuple[float, float, str]]) -> bool:
+        # The same numbers at the same places: one page marks both pieces right.
+        if len(a) != len(b):
+            return False
+        return all(
+            any(t == u and abs(x - p) + abs(y - q) < SHARED_MARK_MERGE for p, q, u in b)
+            for x, y, t in a
+        )
+
+    rims: list[tuple[FloatArray, FloatArray, list[Sheet], list[tuple[float, float, str]]]] = []
+    for x in [first, *others]:
+        if not (x.trimmed or x is first):
+            continue
+        sew, trim = trim_lines(x)
+        marks_x = moved_marks(x)
+        same = next(
+            (
+                r
+                for r in rims
+                if same_line(r[0], sew, SHARE_TOLERANCE) and same_marks(r[3], marks_x)
+            ),
+            None,
+        )
+        if same is not None:
+            same[2].append(x)
+        else:
+            rims.append((sew, trim, [x], marks_x))
+    template = first.template_cut if first.template_cut is not None else first.cut
+    top = max(float(max(r[0][:, 1].max(), r[1][:, 1].max())) for r in rims) + RIM_PAGE_MARGIN
+    crop = clip_below(template, top)
+    out: list[TemplateFile] = []
+    for k, (sew, trim, pieces, marks) in enumerate(rims, 1):
+        names = ", ".join(x.piece for x in pieces)
+        sheet = replace(
+            first,
+            piece=f"{first.piece} rim {k}",
+            cut_count=0,
+            finished=crop,
+            cut=crop,
+            edges={},
+            marks=[],
+            lines=[],
+            holes=[],
+            hole_cuts=[],
+            ticks=[],
+            texts=[
+                (
+                    float(crop[:, 0].mean()),
+                    top - 0.3 * RIM_PAGE_MARGIN,
+                    "lay on the cut piece: sides on its sides",
+                )
+            ],
+            notes=[
+                f"MARK ONLY: RIM {k} of {len(pieces)} pieces cut from "
+                f"{stem}-{piece_name(first.name)}.pdf",
+                "lay it on the cut piece, sides on its sides; mark the rim (dashed red) and the "
+                "match marks; trim along the solid red line",
+            ]
+            + (
+                wrap_list(
+                    "TURN THIS PAGE OVER too for",
+                    [x.piece for x in pieces if x.turned_over],
+                )
+                if any(x.turned_over for x in pieces)
+                else []
+            )
+            + wrap_list("for", [x.piece for x in pieces])
+            + [f"{x.piece}: {n}" for x in pieces for n in x.notes if "rim marks" in n],
+            template_cut=None,
+        )
+        label_at = sew[len(sew) // 2]
+        overlay = Overlay(
+            f"RIM {k}",
+            [sew],
+            marks=marks,
+            source=pieces[0].name,
+            trims=[trim],
+            label_at=(float(label_at[0]), float(label_at[1]) + 0.25 * RIM_PAGE_MARGIN),
+        )
+        more = [Overlay(x.piece, source=x.name) for x in pieces[1:]]
+        out.append(
+            TemplateFile(
+                f"{stem}-{piece_name(first.name)}-rim-{k}.pdf",
+                f"special shape: rim of {names} (mark only, standardized)",
+                [TemplatePage(sheet, f"RIM {k} ({len(pieces)} PIECES)", [overlay, *more])],
+                kind="rim",
+            )
+        )
+    return out
 
 
 def template_files(name: str, sheets: Sequence[Sheet]) -> list[TemplateFile]:
@@ -244,9 +373,17 @@ def template_files(name: str, sheets: Sequence[Sheet]) -> list[TemplateFile]:
                     [TemplatePage(s, s.piece.upper())],
                 )
             )
+    # Identical skin pieces share one template (ADR-0066): it is the first piece's file.
+    sharing: dict[str, list[Sheet]] = {}
     for s in sheets:
-        if s.kind == "skin piece":
-            shape = s.name.rsplit("-", 1)[0]
+        if s.kind == "skin piece" and s.template:
+            sharing.setdefault(s.template, []).append(s)
+    for s in sheets:
+        if s.kind != "skin piece" or s.template:
+            continue
+        shape = s.name.rsplit("-", 1)[0]
+        others = sharing.get(s.name, [])
+        if not others:
             files.append(
                 TemplateFile(
                     f"{stem}-{piece_name(s.name)}.pdf",
@@ -254,18 +391,45 @@ def template_files(name: str, sheets: Sequence[Sheet]) -> list[TemplateFile]:
                     [TemplatePage(s, s.piece.upper())],
                 )
             )
+            continue
+        from envelopelab.export.build_pack import shared_sheet
+
+        page = shared_sheet(s, others)
+        every = [s, *others]
+        shape_list = ", ".join(dict.fromkeys(x.name.rsplit("-", 1)[0] for x in every))
+        turned = sum(x.turned_over for x in every)
+        files.append(
+            TemplateFile(
+                f"{stem}-{piece_name(s.name)}.pdf",
+                f"special shape {shape_list}: skin pieces {', '.join(x.piece for x in every)} "
+                f"(one template{f', {turned} cut turned over' if turned else ''}), "
+                f"cut {page.cut_count}",
+                [
+                    TemplatePage(
+                        page,
+                        f"{s.piece.upper()} ({len(every)} PIECES)",
+                        # The other pieces are drawn on this page (as one with the first).
+                        [Overlay(x.piece, source=x.name) for x in others],
+                    )
+                ],
+            )
+        )
+        if s.template_cut is not None:  # standardized: each rim on a page of its own
+            files += _rim_pages(stem, s, others)
     # Every template lies in the print folder (format 5): its path in the pack is its name.
-    return [TemplateFile(f"{PRINT_DIR}/{t.name}", t.description, t.pages) for t in files]
+    return [TemplateFile(f"{PRINT_DIR}/{t.name}", t.description, t.pages, t.kind) for t in files]
 
 
 def shape_piece_files(name: str, sheets: Sequence[Sheet], shape: str) -> list[str]:
-    """The template files of a special shape's skin pieces, in order."""
+    """The template files a special shape's skin pieces are cut from, in order (a
+    template shared with identical pieces once, ADR-0066)."""
     stem = slug(name)
-    return [
-        f"{PRINT_DIR}/{stem}-{piece_name(s.name)}.pdf"
+    names = [
+        f"{PRINT_DIR}/{stem}-{piece_name(s.template or s.name)}.pdf"
         for s in sheets
         if s.kind == "skin piece" and s.name.rsplit("-", 1)[0] == shape
     ]
+    return list(dict.fromkeys(names))
 
 
 def calibration(length_available: float) -> tuple[float, float]:
@@ -741,8 +905,14 @@ def _draw_page(
             canvas.line(cx - 4 * u, cy, cx + 4 * u, cy, color=RED, width=0.8)
             canvas.line(cx, cy - 4 * u, cx, cy + 4 * u, color=RED, width=0.8)
             canvas.text(cx + 6 * u, cy + 6 * u, text, size=3 * u, color=RED)
+        for ln in ov.trims:
+            canvas.polygon(pts(ln), stroke=RED, width=1.0, closed=False)
         if ov.label and ov.lines:
-            centre = np.vstack(ov.lines).mean(axis=0)
+            centre = (
+                np.asarray(ov.label_at)
+                if ov.label_at is not None
+                else np.vstack(ov.lines).mean(axis=0)
+            )
             lx, ly = p(float(centre[0]), float(centre[1]))
             canvas.text(lx - 1.8 * u * len(ov.label), ly, ov.label.upper(), size=4 * u, color=RED)
     for x, y, text in sheet.texts:
@@ -826,15 +996,12 @@ def _draw_page(
             x += 1.6 * cs
         canvas.text(x, y, line, size=cs, bold=True)
         shift = 1
-    for j, note in enumerate([*tpage.notes, *sheet.notes][: 3 - shift]):
+    notes = [*tpage.notes, *sheet.notes][: MAX_NOTES - shift]
+    lowest = top
+    for j, note in enumerate(notes):
         ns = min(3 * u, 0.8 * span_x / max(len(note), 1) / 0.52)
-        canvas.text(
-            cx - 0.26 * ns * len(note),
-            top - (hs + 1.2 * ns) * (j + 1 + shift),
-            note,
-            ns,
-            color=GREY,
-        )
+        lowest = top - (hs + 1.2 * ns) * (j + 1 + shift)
+        canvas.text(cx - 0.26 * ns * len(note), lowest, note, ns, color=GREY)
     legend = [
         ("CUT LINE - cut here", BLACK, None),
         ("SEW LINE - finished (dotted)", GREY, (3.0, 3.0)),
@@ -842,8 +1009,10 @@ def _draw_page(
         ("BLUE - finished dimensions", BLUE, None),
     ]
     lx = cx - 0.30 * span_x
+    # Below the notes (many notes push the legend down).
+    first = min(top - 20 * u, lowest - 5 * u)
     for j, (text, colour, dash) in enumerate(legend):
-        y = top - 20 * u - 4 * u * j
+        y = first - 4 * u * j
         canvas.polygon([(lx, y + u), (lx + 14 * u, y + u)], stroke=colour, dash=dash, closed=False)
         canvas.text(lx + 16 * u, y, text, size=3 * u, color=colour)
     # Calibration lines across and along the page, inside the piece; their labels come

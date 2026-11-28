@@ -15,7 +15,14 @@ import math
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
 from envelopelab.project.symmetry import MirrorLink, SymmetryAxis
 
@@ -161,6 +168,12 @@ class _ShapeBase(BaseModel):
         For a mirror twin: the shape it mirrors and the symmetry axis it is mirrored
         across (:mod:`envelopelab.project.symmetry`); the twin is kept the mirror image
         of that shape after every edit. None: an ordinary shape.
+    standardize : bool
+        Standardize the panels in the build pack (ADR-0067): the rim-tier gores or panels
+        that differ only where the rim meets the envelope are cut from one template, the
+        deepest, with every other piece's own rim line drawn on it to trim to. A mirror
+        twin follows its shape. It changes only the build pack (not the shape or its
+        simulation), and is left out of the data while off.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -187,6 +200,16 @@ class _ShapeBase(BaseModel):
         default=None, min_length=1, max_length=40, pattern=r"^[A-Za-z0-9_\- ]+$"
     )
     mirror: MirrorLink | None = None
+    standardize: bool = False
+
+    @model_serializer(mode="wrap")
+    def _without_defaults(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # Off, the setting is left out, so files, shape keys and fingerprints of shapes
+        # that do not use it are as they were before it existed (ADR-0067).
+        data: dict[str, Any] = handler(self)
+        if not data.get("standardize", True):
+            data.pop("standardize")
+        return data
 
     @model_validator(mode="after")
     def _layout(self) -> _ShapeBase:

@@ -50,9 +50,9 @@ from envelopelab.project.shapes import ShapeSpec
 from envelopelab.project.symmetry import SymmetryAxis
 
 PROJECT_FORMAT: Literal["envelopelab.project"] = "envelopelab.project"
-PROJECT_FORMAT_VERSION: Literal[11] = 11
+PROJECT_FORMAT_VERSION: Literal[12] = 12
 #: Older versions :func:`load_project_text` still reads (see :func:`migrate_project_data`).
-READABLE_FORMAT_VERSIONS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
+READABLE_FORMAT_VERSIONS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
 PROJECT_SUFFIX = ".elproj"
 
 NotchEdge = Literal["left", "right", "bottom", "top"]
@@ -533,7 +533,7 @@ class Project(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     format: Literal["envelopelab.project"] = PROJECT_FORMAT
-    format_version: Literal[11] = PROJECT_FORMAT_VERSION
+    format_version: Literal[12] = PROJECT_FORMAT_VERSION
     state: DesignState
     locks: ConstraintLocks = Field(default_factory=ConstraintLocks)
     profile_target: ProfileTarget | None = None
@@ -600,6 +600,8 @@ def migrate_project_data(raw: dict[str, Any]) -> dict[str, Any]:
     ``mouth_excess``); they read with the defaults, the envelope-shape model (ADR-0060).
     Versions 1 to 10 have no crown temperature limit setting (``lift_chart.top_limit``);
     they read with the limit from the fabrics (ADR-0061).
+    Versions 1 to 11 have no panel standardization (a shape's ``standardize``); their
+    shapes read as not standardized (ADR-0067).
 
     Raises
     ------

@@ -1358,3 +1358,40 @@ def test_a_mesh_that_is_not_round_is_warned_before_converting(
     fit = panel.fit_mesh()
     assert fit is not None and not fit.round
     assert "WARNING: this mesh is not round" in panel.fit_summary(fit)
+
+
+def test_standardize_panels_is_a_shape_setting_the_twin_follows(
+    gore_window: MainWindow, tmp_path: Path
+) -> None:
+    """The Standardize tick box (ADR-0067): one undo step, saved with the shape, followed
+    by a mirror twin (whose box is greyed out), and it neither places the shape again nor
+    makes its simulation stale (its key is unchanged)."""
+    from envelopelab_app.shapes_service import shape_key
+
+    gore_window.show_panel("shapes")
+    gore_window.shapes.add_shape("dome")
+    panel = _placed(gore_window)
+    name = panel.selected
+    assert name is not None
+    box = panel.standardize_check
+    before = panel.spec(name)
+    assert before is not None and not box.isChecked() and box.isEnabled()
+    box.setChecked(True)
+    spec = panel.spec(name)
+    assert spec is not None and spec.standardize
+    assert shape_key(spec, "host") == shape_key(before, "host")
+    session = gore_window.controller.session
+    assert session is not None
+    assert gore_window.controller.edit("add_symmetry_axis", "Axis", 6.0)
+    twin = gore_window.controller.edit("mirror_shape", name, "Axis")
+    assert twin
+    twin_name = next(s.name for s in session.state.shapes if s.mirror is not None)
+    panel.select(twin_name)
+    assert panel.standardize_check.isChecked() and not panel.standardize_check.isEnabled()
+    panel.select(name)
+    panel.standardize_check.setChecked(False)
+    twin_spec = panel.spec(twin_name)
+    assert twin_spec is not None and not twin_spec.standardize
+    session.undo()
+    spec = panel.spec(name)
+    assert spec is not None and spec.standardize

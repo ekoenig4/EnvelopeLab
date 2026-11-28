@@ -3,6 +3,20 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Added: **Standardize panels in the build pack**, a special-shape setting (project format
+  12, ADR-0067). The rim gores that differ only where the rim crosses the curved envelope
+  are cut from one template (the deepest, cut along all their outlines), and each rim is
+  marked from a small *mark only* rim page and trimmed. A 10-gore antenna and its mirror
+  twin print one rim template and ten rim pages instead of ten 3 m templates. The shape and its
+  simulation are unchanged.
+- Changed: template pages print up to eight note lines (was three), the legend below them.
+- Changed: identical special-shape skin pieces share one printed template (pack format
+  6, ADR-0066). Pieces whose outlines agree within 1 mm when moved, turned or turned over
+  are cut from one PDF in `print/`: a mirrored appendage's pieces from its twin's
+  templates turned over, and the mirror pairs of a symmetric shape. The page gives the
+  total cut count, lists every piece and carries every piece's marks and sewing
+  directions. A 6-gore ear and its mirror print 7 templates instead of 14; the QA
+  re-measures every shared piece from the DXFs.
 - Changed: the 3D view turns with the mouse as the build pack's 3D page does. The balloon
   turns about its vertical axis and tilts, but never rolls, so it no longer slowly tips
   away from upright. It turns 0.01 rad per pixel (faster than before), the right button

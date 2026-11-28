@@ -7,16 +7,19 @@ works, with every file named after the design (`<slug>` = the design name in low
 case, words joined by hyphens), and the machine-readable files are in `cad/`. From
 format 5 (`envelopelab-build-pack/5`, ADR-0064) the printable templates are in their own
 folder, `print/`, and nothing else is: the files to send for printing are that folder.
+From format 6 (`envelopelab-build-pack/6`, ADR-0066) identical special-shape skin pieces
+share one template, so fewer files are printed.
 
 **1:1 templates** (`envelopelab.export.templates`), in `print/` (format 3 and 4: at the
-top level): **one PDF per piece, one page each** (ADR-0038):
+top level): **one PDF per piece, one page each** (ADR-0038), except that identical
+special-shape skin pieces share one (format 6, below):
 
 | File | Content |
 |---|---|
 | `print/<slug>-panel-<R>.pdf` | Envelope row `R`, clean, cut once per gore |
 | `print/<slug>-panel-<R>-gore-<g>.pdf` | The panel `R` of gore `g` when a shape is sewn on it or a feed hole is cut in it: the same panel with that panel's footprint lines, side ticks, numbered match marks and feed holes (every shape's marks on that panel), *mark only* (ADR-0039) |
 | `print/<slug>-parachute-panel.pdf`, `print/<slug>-parachute-centre.pdf` | The parachute radial panel and centre panel |
-| `print/<slug>-<shape>-<piece>.pdf` | Every skin piece of every special shape (e.g. `print/<slug>-eye-G1.pdf`, `print/<slug>-horn-TIP.pdf`) |
+| `print/<slug>-<shape>-<piece>.pdf` | Every skin piece of every special shape (e.g. `print/<slug>-eye-G1.pdf`, `print/<slug>-horn-TIP.pdf`); a template shared by identical pieces is named after the first of them |
 | `print/<slug>-<overlay>-overlay.pdf` | Every overlay (appliqué, ADR-0056), cut once; its outline is marked on the panel pages of every panel it crosses (`<slug>-panel-<R>-gore-<g>.pdf`) |
 
 The page is the piece's cut outline plus 20 mm, so the **whole piece is on one page,
@@ -38,6 +41,35 @@ and two calibration lines, across and along the page, inside the piece. Each pag
 stream starts with `%PAGE <sheet> 1 1 <turn> <marking sheets>`; each calibration line is
 preceded by `%CAL L T` (across) or `%CALV L T` (along), and its label (`must measure L mm
 at 1:1, ticks every T mm`, `along: …`) is generated from the same values.
+
+**Shared templates (format 6, ADR-0066).** Special-shape skin pieces whose finished and
+cut outlines agree within 1 mm (`share_tolerance_mm`) when moved, turned or turned over
+are cut from one template: a mirrored appendage's pieces and its twin's (each the mirror
+image of one of the other's, cut with the template turned over), a shape repeated round
+the envelope, and the pieces either side of a shape's own plane of symmetry. Only pieces
+in the same fabric and panel colours share. The template is the first piece's file (in
+the order of the shapes and their pieces); its page title adds `(<n> PIECES)`, its cut
+count is the total, its notes list every piece it cuts (`ONE TEMPLATE FOR 4 IDENTICAL
+PIECES (within 1 mm): cut ear-G2, ear-G6 (TURN THE TEMPLATE OVER, printed side down),
+…`) and the order in which its labels read, and every piece's match marks, ticks and
+sewing directions are moved onto its outline: those at the same place are one, labelled
+with every piece's in that order (`3 / 6`) unless they all say the same. The page record
+lists the other pieces under `markings` (`%PAGE <first> 1 1 <turn> <others>`). Each piece
+keeps its own DXF and index entry, so the seam pairs and the documents still name every
+piece.
+
+**Standardized panels (format 6, ADR-0067).** For a special shape with `standardize` set
+(project format 12) the rim pieces whose top and sides lie along a deeper piece's within
+1 mm (unturned, or turned over with the sides swapped) are cut from that piece's
+template, whose cut line is the union of all their cut outlines laid on it. Each such
+piece's index entry has `trim_to_own_rim: true` with `shares_template_of` and
+`turned_over`. Every piece of the group (the deepest included) has a `rim_page`: a *mark
+only* template `print/<slug>-<first>-rim-<k>.pdf` (template kind `rim`) showing the
+bottom of the template (cut at 0.1 m above the highest rim), that piece's finished rim
+(dashed red), its trim line (solid red, its cut outline along the rim) and its numbered
+match marks; pieces whose rim lines agree within 1 mm and whose marks are the same
+numbers at the same places share one. Its page record lists those pieces under
+`markings`.
 
 **`cad/`**:
 
@@ -152,7 +184,7 @@ every page, preceded by a `%CAL L T` comment in the page's content stream.
 
 ```json
 {
-  "format": "envelopelab-build-pack/5",
+  "format": "envelopelab-build-pack/6",
   "title": "design name",
   "units": "mm",
   "roll_width_mm": 1524.0,
@@ -171,14 +203,21 @@ every page, preceded by a `%CAL L T` comment in the page's content stream.
   "sheets": [
     {"file": "cad/ear-G1.dxf", "piece": "ear-G1", "kind": "skin piece", "cut_count": 1,
      "fabric": "ripstop red", "finished_width_mm": 392.1, "finished_height_mm": 1855.0,
+     "template": "print/sample-ear-G1.pdf",
+     "colours": [{"colour": "#7030a0", "count": 1, "numbers": [1]}]},
+    {"file": "cad/ear mirror-G1.dxf", "piece": "ear mirror-G1", "kind": "skin piece",
+     "cut_count": 1, "fabric": "ripstop red", "finished_width_mm": 392.1,
+     "finished_height_mm": 1855.0, "template": "print/sample-ear-G1.pdf",
+     "shares_template_of": "cad/ear-G1.dxf", "turned_over": true,
      "colours": [{"colour": "#7030a0", "count": 1, "numbers": [1]}]},
     {"file": "cad/envelope-row-A.dxf", "piece": "row A", "kind": "envelope panel",
      "cut_count": 12, "fabric": "ripstop", "finished_width_mm": 1440.2,
-     "finished_height_mm": 2693.7,
+     "finished_height_mm": 2693.7, "template": "print/sample-panel-A.pdf",
      "colours": [{"colour": "#c00000", "count": 3, "numbers": [1, 5, 9]},
                  {"colour": null, "count": 9, "numbers": [2, 3, 4, 6, 7, 8, 10, 11, 12]}]}
   ],
   "shape_groups": {"Head": ["face", "ear", "ear mirror"]},
+  "share_tolerance_mm": 1.0,
   "scale_model": null,
   "seam_pairs": [
     {"a": [{"file": "cad/ear-G1.dxf", "edge": "right"}],
@@ -228,6 +267,13 @@ footer `SCALE MODEL 1:n - <paper> - <turn> - print at 100 %`. A piece larger tha
 printable area is drawn whole on a page grown to hold it, with `LARGER THAN THE <PAPER>
 PRINTABLE AREA AT 1:n` in red (`fits_paper` false).
 
+`template` (format 6) is the template file a sheet is cut or marked from (the first page
+that draws it); `rim_page` and `trim_to_own_rim` are those of a standardized piece
+(above). A skin piece cut from another identical piece's template also has
+`shares_template_of` (that piece's DXF) and `turned_over` (true: a mirror image, cut with
+the template turned over); `share_tolerance_mm` is the largest difference allowed
+between the pieces' outlines.
+
 `shape_groups` lists the special shapes of every group (one object made of several
 shapes, ADR-0041) by name; it is empty when no shape is grouped, and each grouped shape's
 skin sheets name the object.
@@ -246,8 +292,12 @@ marks (checked per mark interval when the shape is designed).
 `envelopelab.export.qa.check_pack` checks a pack from its files alone (AGENTS.md §6.6):
 the index and the directory list the same files; every DXF is in mm; every calibration
 line, in every DXF and on every template page (across and along), measures what its
-label says; format 5: every template is in `print/` and `print/` holds nothing else;
-every piece is on one page of its own file, never split, listed with its
+label says; formats 5 and 6: every template is in `print/` and `print/` holds nothing
+else; format 6: a skin piece cut from another piece's template is that piece moved and
+turned (turned over when `turned_over`) within `share_tolerance_mm`, measured from both
+DXFs' sewn and cut outlines, and is on the same template file;
+every piece is on one page of its own file (format 6: or of the identical piece whose
+template it shares), never split, listed with its
 sheet, no wider than the roll across it (format 4: the page width; format 3: one side)
 or with the red larger-than-the-roll note
 (formats 1 and 2: every `pattern.pdf` page is as wide as the roll; a scale-model pack:

@@ -89,7 +89,7 @@ model says nothing about the full-size envelope's strength
 | `print/<name>-panel-H-gore-3.pdf`, … | Marking: one PDF per envelope panel that carries a special shape or a feed hole, with the lines where the shape is sewn on, the numbered marks and the feed holes drawn on it |
 | `<name>-assembly-envelope.pdf`, `<name>-assembly-<shape>.pdf` | Building: picture instructions, step by step, for the base envelope and for each special shape |
 | `<name>-<shape>-3d.html` | Each special shape in 3D, designed and inflated, with its simulation's metrics |
-| `print/<name>-<shape>-G1.pdf`, … | Cutting each special shape: one PDF per skin piece, the whole piece at 1:1 |
+| `print/<name>-<shape>-G1.pdf`, … | Cutting each special shape: one PDF per distinct skin piece, the whole piece at 1:1. Identical pieces share one (below) |
 | `print/<name>-parachute-panel.pdf`, `print/<name>-parachute-centre.pdf` | Cutting the parachute |
 | `<name>-panels.dxf`, `<name>-panel-templates.dxf`, `<name>-appendage-patterns.dxf` (+ PNG previews) | CAD: the whole envelope developed with its features, the panels on a grid, and the appendage and parachute pieces, in mm |
 | `cad/` | One DXF per piece (mm) and `index.json`, for CAD programs and the automatic checks |
@@ -112,6 +112,31 @@ panel PDF says under its header how many to cut in each colour and for which gor
 swatch per colour), a marking page names the colour of its one panel, and every special
 shape's skin piece names its colour. The DXFs carry the same line under their header and
 `cad/index.json` lists the colours of every sheet. The 3D view shows the colours.
+
+**Identical pieces share a template.** Special-shape skin pieces that are the same shape
+within 1 mm are printed once: a **mirrored appendage** is cut from its twin's templates
+turned over, a shape repeated round the envelope from the first one's, and a symmetric
+shape's left and right pieces from one template. The shared page's title says how many
+pieces it cuts (`EAR-G2 (4 PIECES)`), its cut count is the total, and its notes list every
+piece, marking each one to cut with the template **turned over (printed side down)**: a
+mirror image. Every piece's match marks and sewing directions are on the page, at the
+same places; where they differ the label gives each piece's in the order the notes state
+(`3 / 6`). Mark a turned-over piece through the paper (pin holes or a tracing wheel).
+Pieces in different fabrics or panel colours keep their own templates.
+
+**Standardized panels.** With *Standardize panels in the build pack* ticked for a
+special shape (Special shapes, *Placement & size*), its rim gores, which differ only
+where the rim crosses them, are all cut from **one template**: the deepest gore's, cut
+along all their outlines laid together, with the total cut count and, in its notes, which
+pieces to cut with the template turned over. Each rim then has a small **rim page**,
+`print/<name>-<shape>-G1A-rim-1.pdf`, `-rim-2.pdf`, …, *mark only*: the bottom of the
+template with that piece's own rim to sew (dashed red), its trim line (solid red) and
+its numbered match marks. Lay the rim page on the cut piece with its sides on the piece's
+sides (turned over too for a piece cut turned over, as its notes say), mark the rim and
+the marks, and trim along the solid red line. A mirror twin's gore shares the rim page
+of its partner when the rim and the numbers are the same. For a pair of 10-gore
+antennas (a shape and its mirror twin) this prints one 3 m template and ten rim pages (each about 0.2 x 0.46 m)
+instead of ten 3 m templates.
 
 **Before cutting**, print every 1:1 file at 100 % (never *fit to page*) and measure both
 calibration lines on every page (across and along): each must measure what its label

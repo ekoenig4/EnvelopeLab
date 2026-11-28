@@ -56,9 +56,13 @@ def shape_key(spec: ShapeSpec, host_hash: str) -> str:
     """Key of a shape result: its specification and the envelope it sits on.
 
     ``host_hash`` identifies everything of the envelope a shape reads (geometry, rows and
-    their fabrics); see ``WorkspaceController.shape_host_hash``.
+    their fabrics); see ``WorkspaceController.shape_host_hash``. Standardizing the panels
+    changes only the build pack (ADR-0067), so it is left out: ticking it neither places
+    the shape again nor makes its simulation stale.
     """
-    text = json.dumps(spec.model_dump(mode="json"), sort_keys=True) + host_hash
+    data = spec.model_dump(mode="json")
+    data.pop("standardize", None)
+    text = json.dumps(data, sort_keys=True) + host_hash
     return sha256(text.encode("utf-8")).hexdigest()
 
 

@@ -1539,6 +1539,14 @@ class ShapesPanel(QWidget):
 
         self.controller.edit_live(f"shape:{name}:placement", apply)
 
+    def _standardize_toggled(self, on: bool) -> None:
+        """Standardize the selected shape's panels in the build pack, or not (ADR-0067)."""
+        name = self.selected
+        if name is None or self.overlay(name) is not None:
+            return
+        if not self.controller.edit("update_shape", name, {"standardize": bool(on)}):
+            self.refresh()
+
     def set_value_live(self, path: tuple[str, ...], value: Any) -> None:
         """Change one value of the selected shape in real time (a spin box being spun or
         held: :meth:`WorkspaceController.edit_live`; the newest value wins, one undo
@@ -1607,10 +1615,12 @@ class ShapesPanel(QWidget):
         self._update_buttons()
         return started
 
-    def _pack_inputs(self) -> tuple[list[Any], dict[str, Any], dict[str, str]] | None:
-        """The placed shapes, their skin fabrics and their groups for a build pack; None
-        (with a message) while a shape is not placed, so a pack never silently leaves a
-        shape out."""
+    def _pack_inputs(
+        self,
+    ) -> tuple[list[Any], dict[str, Any], dict[str, str], list[str]] | None:
+        """The placed shapes, their skin fabrics, their groups and the standardized shapes
+        for a build pack; None (with a message) while a shape is not placed, so a pack
+        never silently leaves a shape out."""
         session = self.controller.session
         if session is None or session.design.gores is None:
             return None
@@ -1625,7 +1635,8 @@ class ShapesPanel(QWidget):
             placed.append(design)
             fabrics[spec.name] = shape_fabrics(spec, session.design, session.patterns, design)[1]
         groups = {s.name: s.group for s in session.state.shapes if s.group}
-        return placed, fabrics, groups
+        standardize = [s.name for s in session.state.shapes if s.standardize]
+        return placed, fabrics, groups, standardize
 
     def pack_sheets(self) -> list[Any] | None:
         """Every full-size sheet of the build pack
@@ -1636,7 +1647,7 @@ class ShapesPanel(QWidget):
         inputs = self._pack_inputs()
         if session is None or inputs is None:
             return None
-        placed, fabrics, groups = inputs
+        placed, fabrics, groups, standardize = inputs
         out = self.controller.attempt(
             pack_sheets,
             session.design,
@@ -1646,6 +1657,7 @@ class ShapesPanel(QWidget):
             groups=groups,
             colours=session.state.colours,
             overlays=session.state.overlays,
+            standardize=standardize,
         )
         return None if out is None else list(out[0])
 
@@ -1670,7 +1682,7 @@ class ShapesPanel(QWidget):
         inputs = self._pack_inputs()
         if session is None or inputs is None:
             return None
-        placed, fabrics, groups = inputs
+        placed, fabrics, groups, standardize = inputs
         index = self.controller.attempt(
             export_build_pack,
             session.design,
@@ -1684,6 +1696,7 @@ class ShapesPanel(QWidget):
             colours=session.state.colours,
             overlays=session.state.overlays,
             scale_model=scale_model,
+            standardize=standardize,
         )
         if index is not None:
             what = "Build pack" if scale_model is None else f"Scale model {scale_model.label()}"
@@ -1957,6 +1970,11 @@ class ShapesPanel(QWidget):
         self.feed_check.blockSignals(True)
         self.feed_check.setChecked(spec.feed_hole_radius is not None)
         self.feed_check.blockSignals(False)
+        self.standardize_check.blockSignals(True)
+        self.standardize_check.setChecked(spec.standardize)
+        # A mirror twin is kept the mirror image of its shape, setting included.
+        self.standardize_check.setEnabled(spec.mirror is None)
+        self.standardize_check.blockSignals(False)
         self.feed_radius.blockSignals(True)
         self.feed_radius.setEnabled(spec.feed_hole_radius is not None)
         if spec.feed_hole_radius is not None:
@@ -2079,6 +2097,15 @@ class ShapesPanel(QWidget):
             self.fields[field.path] = box
             set_hint(box, "shape:" + ".".join(field.path))
             self.form.addRow(field.label, box)
+        self.standardize_check = QCheckBox("Standardize panels in the build pack")
+        self.standardize_check.setObjectName("shapeStandardize")
+        self.standardize_check.setToolTip(
+            "Cut the rim gores or panels that differ only where the rim meets the envelope "
+            "from one template (the deepest), and mark each piece's own rim from a small "
+            "rim page. Changes only the build pack. A mirror twin follows its shape."
+        )
+        self.standardize_check.toggled.connect(self._standardize_toggled)
+        self.form.addRow("", self.standardize_check)
         self.feed_check = QCheckBox("Feed hole in the envelope")
         self.feed_radius = QDoubleSpinBox()
         self.feed_radius.setDecimals(3)
