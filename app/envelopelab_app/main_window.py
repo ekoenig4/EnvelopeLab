@@ -907,10 +907,14 @@ class MainWindow(QMainWindow):
             return None if got is None else fit_scale(got, model)
 
         def check(model: Any) -> list[str] | None:
-            from envelopelab.export.scale_model import oversize_pieces
+            from envelopelab.export.scale_model import oversize_pieces, tile_counts
 
             got = full_size()
-            return None if got is None else oversize_pieces(got, model)
+            if got is None:
+                return None
+            if model.tile:  # each piece split across sheets, with how many (ADR-0073)
+                return [f"{k} ({n} sheets)" for k, n in tile_counts(got, model).items()]
+            return oversize_pieces(got, model)
 
         def summary(model: Any) -> Any:
             from envelopelab.export.scale_model import model_summary

@@ -291,3 +291,44 @@ def test_pack_3d_views_have_every_part_of_the_3d_tab(
     np.testing.assert_allclose(decoded(small_sim), decoded(sim) / 20.0, rtol=1e-5, atol=1e-6)
     small_shape = next(p for p in (tmp_path / "model").glob("*Dome-3d.html"))
     assert state in [k for k, _t in read_scene(small_shape)["states"]]
+
+
+def test_large_model_pieces_can_be_split_across_sheets(
+    gore_window: MainWindow, qtbot: QtBot, tmp_path: Path
+) -> None:
+    """*Split pieces larger than the paper across several sheets* (ADR-0073): the status
+    lists the pieces split, the setting is saved, and the pack prints them tiled."""
+    import json
+
+    from envelopelab.export.scale_model import ScaleModel, fit_scale, tile_counts
+    from envelopelab_app.export_dialog import ExportPackDialog
+
+    sheets = gore_window.shapes.pack_sheets()
+    assert sheets
+
+    def check(m: ScaleModel) -> list[str]:
+        if m.tile:
+            return [f"{k} ({n} sheets)" for k, n in tile_counts(sheets, m).items()]
+        return []
+
+    dialog = ExportPackDialog(
+        gore_window, "/tmp/pack", fit=lambda m: fit_scale(sheets, m), check=check
+    )
+    qtbot.addWidget(dialog)
+    dialog.model_box.setChecked(True)
+    n = dialog.fit_to_paper()
+    assert n is not None
+    dialog.scale.setValue(max(1.0, round(n / 2.5)))
+    dialog.tile.setChecked(True)
+    assert "split across sheets" in dialog.model_status.text()
+    assert "sheets)" in dialog.model_status.text()
+    model = dialog.scale_model()
+    assert model is not None and model.tile
+    other = ExportPackDialog(gore_window, "/tmp/pack")
+    qtbot.addWidget(other)
+    other.set_model_state(dialog.model_state())
+    assert other.scale_model() == model
+    index = gore_window.export_scale_model(tmp_path / "model", model)
+    assert index is not None and check_pack(tmp_path / "model") == []
+    data = json.loads(index.read_text())
+    assert any("tile" in p for t in data["templates"] for p in t["pages"])

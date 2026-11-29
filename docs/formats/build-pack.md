@@ -8,7 +8,8 @@ case, words joined by hyphens), and the machine-readable files are in `cad/`. Fr
 format 5 (`envelopelab-build-pack/5`, ADR-0064) the printable templates are in their own
 folder, `print/`, and nothing else is: the files to send for printing are that folder.
 From format 6 (`envelopelab-build-pack/6`, ADR-0066) identical special-shape skin pieces
-share one template, so fewer files are printed.
+share one template, so fewer files are printed. From format 7 (`envelopelab-build-pack/7`,
+ADR-0073) a scale-model piece larger than the paper may be split across several sheets.
 
 **1:1 templates** (`envelopelab.export.templates`), in `print/` (format 3 and 4: at the
 top level): **one PDF per piece, one page each** (ADR-0038), except that identical
@@ -249,7 +250,8 @@ special shapes and overlays with every length divided by n, and records:
 ```json
 "scale_model": {"scale": "1:20", "denominator": 20.0, "factor": 0.05,
                 "paper": "US Letter (8.5 x 11 in)", "paper_width_mm": 215.9,
-                "paper_height_mm": 279.4, "margin_mm": 12.7, "seam_allowance_mm": 5.0}
+                "paper_height_mm": 279.4, "margin_mm": 12.7, "seam_allowance_mm": 5.0,
+                "tile": false, "tile_overlap_mm": 10.0}
 ```
 
 (`seam_allowance_mm` `null`: the design's allowance scaled with the piece;
@@ -265,7 +267,12 @@ wide, as long as the piece and at least 180 mm); its page record has `page_width
 Every sheet's first note is `SCALE MODEL 1:n - not a full-size pattern` and the page
 footer `SCALE MODEL 1:n - <paper> - <turn> - print at 100 %`. A piece larger than the
 printable area is drawn whole on a page grown to hold it, with `LARGER THAN THE <PAPER>
-PRINTABLE AREA AT 1:n` in red (`fits_paper` false).
+PRINTABLE AREA AT 1:n` in red (`fits_paper` false), unless `tile` (format 7) is true:
+then it is printed on several sheets of the paper, each a page of its own in the same file
+with the record's `tile` (1 to `tiles`, row by row from the bottom left), `tiles`,
+`tile_row` and `tile_column`, a `%TILE k n row column` comment, its own calibration lines,
+and the footer `SCALE MODEL 1:n - <paper> - SHEET k OF n ...`; neighbouring sheets overlap
+by `tile_overlap_mm`, with a dashed join line and crosses down the middle of each overlap.
 
 `template` (format 6) is the template file a sheet is cut or marked from (the first page
 that draws it); `rim_page` and `trim_to_own_rim` are those of a standardized piece

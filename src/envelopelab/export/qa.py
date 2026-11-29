@@ -23,6 +23,9 @@
   listed), and the DXF label and every template page of the sheet print the colour line
   generated from the index entry (``%COLOURS`` comment; a gore's marking page: that
   gore's colour);
+* format 7 (ADR-0073): a scale-model piece split across sheets is on numbered tiles 1 to
+  n, each naming its sheet (``%TILE`` comment), one sheet of the paper with its own
+  calibration lines;
 * format 6 (ADR-0066): a skin piece cut from another piece's template is that piece
   moved and turned (or turned over, as the index says) within the pack's tolerance,
   measured from both DXFs, and is on the same template file;
@@ -488,6 +491,7 @@ def _check_templates(root: Path, index: dict[str, Any], present: set[str]) -> li
     roll_pt = index["roll_width_mm"] / 1000.0 * PT_PER_M
     model = index.get("scale_model") or {}
     drawn: set[str] = set()
+    tiles: dict[str, list[int]] = {}
     by_sheet = {Path(e["file"]).stem: e for e in index["sheets"]}
     for t in templates:
         name = t["file"]
@@ -503,7 +507,14 @@ def _check_templates(root: Path, index: dict[str, Any], present: set[str]) -> li
             if want not in content:
                 findings.append(QAFinding(name, "template", f"page {k}: not {entry['sheet']}"))
             marked = bool(entry.get("markings"))
-            if not marked and entry["sheet"] in drawn:
+            tile = entry.get("tile")
+            if tile is not None:
+                # A scale-model piece split across sheets (format 7, ADR-0073): every
+                # sheet says which it is, and the sheets are numbered 1 to n in order.
+                if f"%TILE {tile} {entry['tiles']} " not in content:
+                    findings.append(QAFinding(name, "template", f"page {k}: not sheet {tile}"))
+                tiles.setdefault(str(entry["sheet"]), []).append(int(tile))
+            elif not marked and entry["sheet"] in drawn:
                 findings.append(QAFinding(name, "template", f"{entry['sheet']} on more pages"))
             drawn.add(entry["sheet"])
             drawn.update(entry.get("markings", []))
@@ -527,6 +538,9 @@ def _check_templates(root: Path, index: dict[str, Any], present: set[str]) -> li
             sheet_entry = by_sheet.get(str(entry["sheet"]))
             if sheet_entry is not None and "colours" in sheet_entry:
                 findings += _page_colours(sheet_entry, entry, content)
+    for sheet, got in tiles.items():
+        if got != list(range(1, len(got) + 1)):
+            findings.append(QAFinding(sheet, "template", f"sheets {got} are not 1 to {len(got)}"))
     for entry in index["sheets"]:
         if Path(entry["file"]).stem not in drawn:
             findings.append(QAFinding(entry["file"], "template", "on no template page"))
@@ -548,9 +562,14 @@ ROLL_FRAME_FORMATS = (
     "envelopelab-build-pack/4",
     "envelopelab-build-pack/5",
     "envelopelab-build-pack/6",
+    "envelopelab-build-pack/7",
 )
 #: Pack formats with every template in the print folder (ADR-0064).
-PRINT_FOLDER_FORMATS = ("envelopelab-build-pack/5", "envelopelab-build-pack/6")
+PRINT_FOLDER_FORMATS = (
+    "envelopelab-build-pack/5",
+    "envelopelab-build-pack/6",
+    "envelopelab-build-pack/7",
+)
 
 
 def _check_paper_page(

@@ -139,12 +139,17 @@ class ScaleModel:
     seam_allowance : float or None
         Seam (or glue-tab) allowance round every cut piece at model size, m; None scales
         the design's allowance with the piece (an exact 1:n copy of the cut outline).
+    tile : bool
+        Split a piece larger than the paper across several sheets that overlap by
+        :data:`TILE_OVERLAP` and are taped together (ADR-0073); False keeps it whole on
+        one enlarged page marked in red.
     """
 
     denominator: float
     paper: PaperSize = PAPER_SIZES["letter"]
     margin: float = DEFAULT_PAPER_MARGIN
     seam_allowance: float | None = None
+    tile: bool = False
 
     def __post_init__(self) -> None:
         if not (self.denominator > 0.0 and math.isfinite(self.denominator)):
@@ -316,6 +321,106 @@ def paper_fit(cut: FloatArray, printable: tuple[float, float]) -> PaperFit:
     else:
         i, landscape, room = best_l, True, float(room_l[best_l])
     return PaperFit(float(turns[i]), landscape, float(ws[i]), float(hs[i]), room >= 1.0)
+
+
+#: Overlap of neighbouring tiles of a piece split across sheets, m (source: assumed:
+#: room for the join line and its crosses, and for tape or glue).
+TILE_OVERLAP = 0.010
+
+
+@dataclass(frozen=True)
+class Tiling:
+    """How a piece larger than the paper is split across sheets (ADR-0073).
+
+    Attributes
+    ----------
+    angle : float
+        Turn of the piece, deg counter-clockwise.
+    landscape : bool
+        True when every sheet is turned landscape.
+    columns, rows : int
+        Sheets across and up the piece.
+    width, height : float
+        The turned cut outline's bounding box, m.
+    window : (float, float)
+        Printable width and height of each sheet as laid, m (the height ``inf`` for a
+        print size with only a width).
+    """
+
+    angle: float
+    landscape: bool
+    columns: int
+    rows: int
+    width: float
+    height: float
+    window: tuple[float, float]
+
+    @property
+    def count(self) -> int:
+        """Number of sheets."""
+        return self.columns * self.rows
+
+    def windows(self) -> list[tuple[int, int, float, float, float, float]]:
+        """Every sheet's window on the piece's bounding box, row by row from the bottom
+        left: (row, column, x0, y0, x1, y1), m from the box's lower-left corner. Each
+        window is a printable area; neighbours overlap by :data:`TILE_OVERLAP` and the
+        last row and column end on the box (or share its slack)."""
+        ww, wh = self.window
+        out = []
+        for r in range(self.rows):
+            y0 = 0.0 if not math.isfinite(wh) else r * (wh - TILE_OVERLAP)
+            y1 = self.height if not math.isfinite(wh) else y0 + wh
+            for c in range(self.columns):
+                x0 = c * (ww - TILE_OVERLAP)
+                out.append((r, c, x0, y0, x0 + ww, y1))
+        return out
+
+
+def _count(span: float, room: float) -> int:
+    """Sheets of printable length ``room`` overlapping by :data:`TILE_OVERLAP` that cover
+    ``span`` (m)."""
+    if span <= room or not math.isfinite(room):
+        return 1
+    return int(math.ceil((span - TILE_OVERLAP) / (room - TILE_OVERLAP) - 1e-9))
+
+
+def tiling(cut: FloatArray, model: ScaleModel) -> Tiling:
+    """The turn and sheet orientation that split cut outline ``cut`` (m, at model size)
+    across the fewest sheets of the model's paper (fewest, then the least paper area
+    printed on; a piece that fits takes one sheet). Every turn :func:`paper_fit` tries is
+    tried, portrait and landscape.
+
+    Raises
+    ------
+    BuildPackError
+        When the printable area is no longer than the overlap.
+    """
+    pw, ph = model.printable
+    if min(pw, ph) <= 2.0 * TILE_OVERLAP:
+        raise BuildPackError("the printable area is too small to split pieces across sheets")
+    turns, ws, hs = _spans(_hull(cut))
+    best: tuple[int, float, Tiling] | None = None
+    layouts = [(False, (pw, ph))] + ([] if not math.isfinite(ph) else [(True, (ph, pw))])
+    for landscape, (aw, ah) in layouts:
+        for t, w, h in zip(turns, ws, hs, strict=True):
+            cols, rows = _count(float(w), aw), _count(float(h), ah)
+            key = (cols * rows, float(w * h))
+            if best is None or key < best[:2]:
+                tile = Tiling(float(t), landscape, cols, rows, float(w), float(h), (aw, ah))
+                best = (key[0], key[1], tile)
+    assert best is not None
+    return best[2]
+
+
+def tile_counts(sheets: Sequence[Sheet], model: ScaleModel) -> dict[str, int]:
+    """Sheets each full-size piece larger than the paper is split across at the model's
+    scale (only the pieces that need more than one)."""
+    out = {}
+    for sheet in sheets:
+        n = tiling(model_cut(sheet, model.factor, model.seam_allowance), model).count
+        if n > 1:
+            out[sheet.name] = n
+    return out
 
 
 def _largest_factor(points: FloatArray, printable: tuple[float, float]) -> float:

@@ -3,6 +3,10 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Added: scale-model packs can split pieces larger than the paper across several sheets
+  (pack format 7, ADR-0073): tick *Split pieces larger than the paper across several
+  sheets* and print a larger model on the same paper. Sheets overlap by 10 mm with dashed
+  join lines and crosses; each has its own header, calibration lines and sheet number.
 - Changed: special shapes, overlays and symmetry axes keep their place on the balloon when
   the envelope's gore count, size or profile changes (ADR-0072): each keeps its share of
   the turn round the axis and of the tape from the mouth, in the same undo step. Before,

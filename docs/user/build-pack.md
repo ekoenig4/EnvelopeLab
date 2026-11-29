@@ -42,7 +42,17 @@ fit.
 * **Scale**: 1 : n. **Fit to paper** sets n to the largest whole number at which every
   piece fits one sheet (for example 1:20 on Letter). The line under the settings says
   whether every piece fits; when some do not, it names them in red. Such pieces are
-  still written, on a page enlarged to hold them and marked in red: choose a larger n.
+  still written, on a page enlarged to hold them and marked in red: choose a larger n,
+  or split them across sheets (below).
+* **Large pieces**: tick *Split pieces larger than the paper across several sheets* to
+  print a larger model on the same paper (ADR-0073). Type the scale you want; the line
+  under the settings lists the pieces that are split and into how many sheets. Each
+  such piece is printed on sheets of your paper that overlap by 10 mm, turned to use the
+  fewest. Every sheet has the piece's header, both calibration lines (check each one
+  after printing) and, in its footer, which sheet it is (*sheet 2 of 6, row 1 from the
+  bottom, column 2 from the left*); a small map in the top corner shows where it goes.
+  Trim one sheet along the dashed join line, lay it on its neighbour with the crosses on
+  top of each other and tape it, then cut the piece out.
 * **Paper**: US Letter (8.5 x 11 in), US Legal, Tabloid (11 x 17 in), A4, A3,
   **Custom width x height** (type both under *Print size*), or **Maximum width only**
   (type the width: for a roll or a strip, each page is that wide and as long as its

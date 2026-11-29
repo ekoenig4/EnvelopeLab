@@ -50,6 +50,21 @@ class PdfCanvas:
         """Add a comment line to the page's content stream (ignored by viewers)."""
         self._ops.append(f"%{text}")
 
+    def begin_window(
+        self, clip: tuple[float, float, float, float], shift: tuple[float, float]
+    ) -> None:
+        """Draw what follows moved by ``shift`` (points) and clipped to the rectangle
+        ``clip`` (x, y, width, height; points, page coordinates), until
+        :meth:`end_window`."""
+        x, y, w, h = clip
+        self._ops.append(
+            f"q {x:.2f} {y:.2f} {w:.2f} {h:.2f} re W n 1 0 0 1 {shift[0]:.2f} {shift[1]:.2f} cm"
+        )
+
+    def end_window(self) -> None:
+        """End the window :meth:`begin_window` started."""
+        self._ops.append("Q")
+
     @property
     def _ops(self) -> list[str]:
         return self.pages[-1]

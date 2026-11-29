@@ -220,6 +220,14 @@ class ExportPackDialog(QDialog):
         allowance_row = QHBoxLayout()
         allowance_row.addWidget(self.fixed_allowance)
         allowance_row.addWidget(self.allowance, 1)
+        self.tile = QCheckBox("Split pieces larger than the paper across several sheets")
+        self.tile.setObjectName("modelTile")
+        self.tile.setToolTip(
+            "Checked: a piece larger than the paper at this scale is printed on several "
+            "sheets that overlap by 10 mm, each with its own calibration line, to tape "
+            "together on the join lines and crosses, so a larger model prints on the same "
+            "paper. Unchecked: it stays whole on one enlarged page marked in red."
+        )
         self.model_size = QLabel("")
         self.model_size.setObjectName("modelSize")
         self.model_size.setWordWrap(True)
@@ -239,11 +247,13 @@ class ExportPackDialog(QDialog):
         form.addRow("Print size", size_row)
         form.addRow("Margin", self.margin)
         form.addRow("Seam allowance", allowance_row)
+        form.addRow("Large pieces", self.tile)
         form.addRow("Model", self.model_size)
         form.addRow(self.model_status)
         form.addRow(note)
         box.toggled.connect(self._model_toggled)
         self.fixed_allowance.toggled.connect(self.allowance.setEnabled)
+        self.tile.toggled.connect(self.update_model_status)
         for spin in (self.scale, self.margin, self.allowance, self.print_width, self.print_height):
             spin.valueChanged.connect(self.update_model_status)
         self.paper.currentIndexChanged.connect(self._paper_changed)
@@ -281,7 +291,13 @@ class ExportPackDialog(QDialog):
 
     def _paper_model(self, denominator: float) -> ScaleModel:
         allowance = self.allowance.value() * MM if self.fixed_allowance.isChecked() else None
-        return ScaleModel(denominator, self.paper_size(), self.margin.value() * MM, allowance)
+        return ScaleModel(
+            denominator,
+            self.paper_size(),
+            self.margin.value() * MM,
+            allowance,
+            tile=self.tile.isChecked(),
+        )
 
     def fit_to_paper(self) -> float | None:
         """*Fit to paper*: set the scale to the largest whole-number 1:n at which every
@@ -328,6 +344,13 @@ class ExportPackDialog(QDialog):
             return
         if big is None:
             self._status("", ok=True)
+        elif big and model.tile:
+            names = ", ".join(big[:4]) + (f" and {len(big) - 4} more" if len(big) > 4 else "")
+            self._status(
+                f"{len(big)} piece(s) larger than the paper at {model.label()} are split "
+                f"across sheets: {names}.",
+                ok=True,
+            )
         elif big:
             names = ", ".join(big[:4]) + (f" and {len(big) - 4} more" if len(big) > 4 else "")
             self._status(
@@ -367,6 +390,7 @@ class ExportPackDialog(QDialog):
         self.allowance.setValue(number("allowance_mm", self.allowance.value()))
         fixed = str(state.get("fixed", "true")).lower()
         self.fixed_allowance.setChecked(fixed in ("1", "true"))
+        self.tile.setChecked(str(state.get("tile", "")).lower() in ("1", "true"))
         self.model_box.setChecked(str(state.get("enabled", "")).lower() in ("1", "true"))
 
     def model_state(self) -> dict[str, object]:
@@ -380,6 +404,7 @@ class ExportPackDialog(QDialog):
             "margin_mm": self.margin.value(),
             "fixed": self.fixed_allowance.isChecked(),
             "allowance_mm": self.allowance.value(),
+            "tile": self.tile.isChecked(),
         }
 
     def _browse(self) -> None:

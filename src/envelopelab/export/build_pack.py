@@ -73,7 +73,7 @@ if TYPE_CHECKING:
 
 MM = 1000.0  # mm per m
 PT_PER_M = 72.0 / 0.0254  # PDF points per m
-PACK_FORMAT = "envelopelab-build-pack/6"
+PACK_FORMAT = "envelopelab-build-pack/7"
 CAD_DIR = "cad"
 INDEX = "index.json"
 DEFAULT_ROLL_WIDTH = 60 * 0.0254  # m (60 in roll, AGENTS.md example)
@@ -1594,7 +1594,10 @@ def write_pack(
 
 
 def _scale_entry(model: ScaleModel) -> dict[str, Any]:
-    """The ``scale_model`` record of the index: the scale and the paper (mm)."""
+    """The ``scale_model`` record of the index: the scale, the paper (mm) and whether
+    pieces larger than the paper are split across sheets (format 7)."""
+    from envelopelab.export.scale_model import TILE_OVERLAP
+
     allowance = model.seam_allowance
     return {
         "scale": model.label(),
@@ -1607,6 +1610,8 @@ def _scale_entry(model: ScaleModel) -> dict[str, Any]:
         else round(model.paper.height * MM, 3),
         "margin_mm": round(model.margin * MM, 3),
         "seam_allowance_mm": None if allowance is None else round(allowance * MM, 3),
+        "tile": model.tile,
+        "tile_overlap_mm": round(TILE_OVERLAP * MM, 3),
     }
 
 

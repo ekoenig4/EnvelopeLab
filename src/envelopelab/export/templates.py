@@ -64,10 +64,13 @@ from envelopelab.solvers.membrane import FloatArray
 
 if TYPE_CHECKING:
     from envelopelab.export.build_pack import Sheet
-    from envelopelab.export.scale_model import ScaleModel
+    from envelopelab.export.scale_model import ScaleModel, Tiling
     from envelopelab.features.primitives import DesignCheck
+    from envelopelab.report.pdf import PdfCanvas
 
 PT_PER_M = 72.0 / 0.0254
+#: Points per millimetre.
+MM_PT = PT_PER_M / 1000.0
 #: Folder of a pack that holds every printable 1:1 template (pack format 5, ADR-0064): the
 #: files to send to the printer, and nothing else.
 PRINT_DIR = "print"
@@ -766,6 +769,10 @@ def write_template_pdf(
     for tpage in tfile.pages:
         sheet = tpage.sheet
         lay = layout(sheet, roll_width) if model is None else paper_layout(sheet, model)
+        if model is not None and model.tile and not lay.fits:
+            # A piece larger than the paper, split across overlapping sheets (ADR-0073).
+            canvas = _write_tiles(canvas, tpage, model, written)
+            continue
         size = (lay.width * PT_PER_M, lay.height * PT_PER_M)
         if canvas is None:
             canvas = PdfCanvas(size)
@@ -803,6 +810,141 @@ def write_template_pdf(
         raise ValueError(f"template {tfile.name} has no pages")
     canvas.save(path)
     return written
+
+
+def _write_tiles(
+    canvas: PdfCanvas | None,
+    tpage: TemplatePage,
+    model: ScaleModel,
+    written: list[dict[str, object]],
+) -> PdfCanvas:
+    """Write a scale-model piece larger than the paper as overlapping sheets (ADR-0073,
+    :func:`envelopelab.export.scale_model.tiling`): the piece is laid out once with the
+    margin round it, and each sheet prints one printable-area window of that layout with
+    its own header, calibration lines and legend, the join lines and crosses where it
+    overlaps its neighbours, and which sheet it is. Appends a record per sheet."""
+    from envelopelab.export.scale_model import TILE_OVERLAP, tiling
+    from envelopelab.report.pdf import PdfCanvas
+
+    sheet = tpage.sheet
+    tl = tiling(sheet.cut, model)
+    m = model.margin
+    lo = turn_points(sheet.cut, tl.angle).min(axis=0)
+    whole = PageLayout(
+        tl.angle, tl.width + 2 * m, tl.height + 2 * m, (float(lo[0]), float(lo[1])), (m, m)
+    )
+    paper_w = model.paper.width
+    paper_h = model.paper.height
+    if paper_h is None:  # only a width: each sheet as long as the piece and its margins
+        page = (paper_w, max(STRIP_MIN_LENGTH, tl.height + 2 * m))
+    else:
+        page = (paper_h, paper_w) if tl.landscape else (paper_w, paper_h)
+    size = (page[0] * PT_PER_M, page[1] * PT_PER_M)
+    room = (page[0] - 2 * m, page[1] - 2 * m)
+    over = ",".join(o.source for o in tpage.overlays if o.source) or "-"
+    windows = tl.windows()
+    for k, (r, c, x0, y0, _x1, _y1) in enumerate(windows, 1):
+        if canvas is None:
+            canvas = PdfCanvas(size)
+        else:
+            canvas.new_page(size)
+        canvas.comment(f"PAGE {sheet.name} 1 1 {tl.angle:g} {over}")
+        canvas.comment(f"TILE {k} {tl.count} {r + 1} {c + 1}")
+        written.append(
+            {
+                "sheet": sheet.name,
+                "band": 1,
+                "bands": 1,
+                "turn_deg": tl.angle,
+                "page_width_mm": round(page[0] * 1000.0, 1),
+                "page_height_mm": round(page[1] * 1000.0, 1),
+                "fits_paper": True,
+                "tile": k,
+                "tiles": tl.count,
+                "tile_row": r + 1,
+                "tile_column": c + 1,
+                "markings": [o.source for o in tpage.overlays if o.source],
+            }
+        )
+        if tpage.gore is not None:
+            written[-1]["gore"] = tpage.gore
+        # The window of the whole layout this sheet prints, in its pt.
+        wx0, wy0 = (m + x0) * PT_PER_M, (m + y0) * PT_PER_M
+        mp = m * PT_PER_M
+        frame = (wx0, wy0, wx0 + room[0] * PT_PER_M, wy0 + room[1] * PT_PER_M)
+        canvas.begin_window((mp, mp, room[0] * PT_PER_M, room[1] * PT_PER_M), (mp - wx0, mp - wy0))
+        whole_size = (whole.width * PT_PER_M, whole.height * PT_PER_M)
+        _draw_page(canvas, tpage, whole.to_page, whole_size, 0, 1, frame)
+        _draw_joins(canvas, tl, m)
+        canvas.end_window()
+        _draw_tile_footer(canvas, size, model, tl, k, r, c, TILE_OVERLAP)
+    assert canvas is not None
+    return canvas
+
+
+def _draw_joins(canvas: PdfCanvas, tl: Tiling, m: float) -> None:
+    """The join lines (dashed, down the middle of each overlap) and the crosses along
+    them, in the whole layout's pt: they print on both sheets that overlap there."""
+    from envelopelab.export.scale_model import TILE_OVERLAP
+
+    ww, wh = tl.window
+    arm = 3.0 * MM_PT
+    step = 0.04  # m between crosses along a join (source: assumed)
+    for c in range(1, tl.columns):
+        x = (m + c * (ww - TILE_OVERLAP) + 0.5 * TILE_OVERLAP) * PT_PER_M
+        y0, y1 = m * PT_PER_M, (m + tl.height) * PT_PER_M
+        canvas.polygon([(x, y0), (x, y1)], stroke=GREY, width=0.4, dash=(3.0, 2.0), closed=False)
+        for y in np.arange(y0, y1 + 1e-9, step * PT_PER_M):
+            canvas.line(x - arm, y, x + arm, y, color=GREY, width=0.4)
+            canvas.line(x, y - arm, x, y + arm, color=GREY, width=0.4)
+    if math.isfinite(wh):
+        for r in range(1, tl.rows):
+            y = (m + r * (wh - TILE_OVERLAP) + 0.5 * TILE_OVERLAP) * PT_PER_M
+            x0, x1 = m * PT_PER_M, (m + tl.width) * PT_PER_M
+            canvas.polygon(
+                [(x0, y), (x1, y)], stroke=GREY, width=0.4, dash=(3.0, 2.0), closed=False
+            )
+            for x in np.arange(x0, x1 + 1e-9, step * PT_PER_M):
+                canvas.line(x - arm, y, x + arm, y, color=GREY, width=0.4)
+                canvas.line(x, y - arm, x, y + arm, color=GREY, width=0.4)
+
+
+def _draw_tile_footer(
+    canvas: PdfCanvas,
+    size: tuple[float, float],
+    model: ScaleModel,
+    tl: Tiling,
+    k: int,
+    r: int,
+    c: int,
+    overlap: float,
+) -> None:
+    """Which sheet this is and how the sheets join, in the bottom margin, and a small map
+    of the sheets (this one filled) in the top margin."""
+    pw, ph = size
+    s = min(max(0.3 * model.margin * PT_PER_M, 5.0), 9.0)
+    y = max(0.35 * model.margin * PT_PER_M, 2.0)
+    text = (
+        f"SCALE MODEL {model.label()} - {model.paper.name} - SHEET {k} OF {tl.count} "
+        f"(row {r + 1} of {tl.rows} from the bottom, column {c + 1} of {tl.columns} from the "
+        f"left) - print at 100 %; sheets overlap {overlap * 1000:.0f} mm: trim one on the "
+        "dashed line, lay it on the next matching the crosses, tape"
+    )
+    size_t = min(s, 0.9 * (pw - 16.0) / max(len(text), 1) / 0.5)
+    canvas.text(8.0, y, text, size=size_t, bold=True, color=BLUE)
+    cell = min(0.25 * model.margin * PT_PER_M, 8.0)
+    top = ph - 0.5 * model.margin * PT_PER_M + 0.5 * cell * tl.rows
+    x0 = pw - 8.0 - cell * tl.columns
+    for rr in range(tl.rows):
+        for cc in range(tl.columns):
+            canvas.rect(
+                x0 + cc * cell,
+                top - (rr + 1) * cell,
+                cell,
+                cell,
+                fill=BLUE if (rr, cc) == (tl.rows - 1 - r, c) else None,
+                stroke=GREY,
+            )
 
 
 def _draw_roll(canvas: object, lay: PageLayout, size: tuple[float, float], roll: float) -> None:

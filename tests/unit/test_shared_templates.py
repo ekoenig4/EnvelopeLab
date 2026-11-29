@@ -67,7 +67,7 @@ def test_a_mirrored_appendage_is_cut_from_its_twins_templates(
     pack: tuple[Path, dict[str, object]],
 ) -> None:
     out, index = pack
-    assert index["format"] == PACK_FORMAT == "envelopelab-build-pack/6"
+    assert index["format"] == PACK_FORMAT == "envelopelab-build-pack/7"
     sheets = index["sheets"]
     assert isinstance(sheets, list)
     skin = [s for s in sheets if s["kind"] == "skin piece"]
