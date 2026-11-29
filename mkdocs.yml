@@ -134,6 +134,7 @@ nav:
       - ADR-0069: adr/ADR-0069-horizontal-splits-of-mesh-shapes.md
       - ADR-0070: adr/ADR-0070-split-lines.md
       - ADR-0071: adr/ADR-0071-feed-holes-from-the-base-point.md
+      - ADR-0072: adr/ADR-0072-placements-follow-the-envelope.md
 theme:
   name: material
 markdown_extensions:

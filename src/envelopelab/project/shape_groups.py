@@ -79,6 +79,53 @@ def _tape(s: float, tape_length: float, what: str) -> float:
     return round(s, 6)
 
 
+def follow_envelope(
+    placements: list[dict[str, Any]],
+    axes: list[dict[str, Any]],
+    old: tuple[int, float],
+    new: tuple[int, float],
+) -> bool:
+    r"""Keep shapes, overlays and symmetry axes in the same place on the balloon when its
+    gore count or load-tape length changes (ADR-0072), in place.
+
+    A placement keeps its share of the turn round the axis and of the tape from the mouth,
+
+    .. math:: g' = g\,N'/N, \qquad s' = s\,L'/L,
+
+    (gore position :math:`g` in gore widths from the first seam, tape position :math:`s`,
+    m), and an axis's line :math:`\ell' = \ell\,N'/N`. Sizes, leans, seam turns and feed
+    holes (placed from the base point) are kept.
+
+    Parameters
+    ----------
+    placements : list of dict
+        JSON data of every shape and overlay (each with a ``placement``).
+    axes : list of dict
+        JSON data of the symmetry axes.
+    old, new : (int, float)
+        Gore count and load-tape length (m) before and after the change.
+
+    Returns
+    -------
+    bool
+        Whether anything moved (False when the count and the length are unchanged).
+    """
+    (n0, l0), (n1, l1) = old, new
+    turn = n1 / n0
+    stretch = l1 / l0 if l0 > 0.0 else 1.0
+    if n0 == n1 and abs(stretch - 1.0) < 1e-12:
+        return False
+    for item in placements:
+        pl = item["placement"]
+        if n0 != n1:
+            g = _gore_position(int(pl["gore"]), float(pl.get("across", 0.0))) * turn
+            pl["gore"], pl["across"] = _from_gore_position(g, n1)
+        pl["tape_position"] = round(float(pl["tape_position"]) * stretch, 6)
+    for axis in axes:
+        axis["line"] = round((float(axis["line"]) * turn) % n1, 6)
+    return True
+
+
 def moved(
     spec: ShapeSpec, d_gore: float, d_tape: float, gores: int, tape_length: float
 ) -> dict[str, Any]:

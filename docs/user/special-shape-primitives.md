@@ -81,6 +81,11 @@ in the editor next to them, and you can move the selected shape on either:
    direction in degrees), sizes in m,
    the number of skin gores or panels, match marks per piece, seam allowance and the
    skin fabric (by default the fabric of the envelope row the shape sits on).
+   When you change the envelope's gore count, size or profile, every shape, overlay and
+   symmetry axis keeps its place on the balloon: the same angle round it and the same
+   share of the tape from the mouth (ADR-0072). Its size, lean and feed holes stay as
+   they are. A shape centred on a gore may then land between gores; move it on if it
+   should be centred.
    **Standardize panels in the build pack**: a shape on the curved envelope (an antenna,
    say, even with no lean) has gores that are the same except where the rim crosses
    them, because the envelope curves away under some of them, so a few panels are

@@ -3,6 +3,10 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Changed: special shapes, overlays and symmetry axes keep their place on the balloon when
+  the envelope's gore count, size or profile changes (ADR-0072): each keeps its share of
+  the turn round the axis and of the tape from the mouth, in the same undo step. Before,
+  they kept their gore number and their tape position in metres.
 - Changed: a special shape's extra feed holes are placed from its base point (m round the
   envelope and up the tape, project format 14, ADR-0071), so moving the shape, its group
   or its mirror twin carries them. Older projects have their holes converted where they
