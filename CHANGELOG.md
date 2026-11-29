@@ -3,6 +3,11 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Added: a horizontal split can follow a **circle**, **the footprint**, or a **custom**
+  line set by its height at every seam (project format 13, ADR-0070), for revolved and
+  mesh shapes, chosen in the splits table. A leaning shape can now be split low down (a
+  20° dome at 10 % of its profile, refused as a circle). Patterns, checks, simulation,
+  3D view, sewing guide and build pack follow the line; circle splits are unchanged.
 - Added: mesh-form special shapes can be split across into tiers, like revolved profiles
   (ADR-0069): **Add split** in the layout tab cuts every panel by a plane square to the
   shape's axis, in per cent of its height (pieces `P3A`, `P3B`, ...). The patterns, checks,

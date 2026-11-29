@@ -138,6 +138,34 @@ lengths. For a 12-gore half-spheroid dome of radius 0.8 m and height 0.6 m, one 
 −3.1 % in the top tier instead of −2.0 % along the whole gore; the preview simulation
 then predicts a slightly lower dome (0.568 m against 0.592 m, mesh 70 mm). The area
 distortion check reports the worst piece and the simulation shows the shape that follows.
+
+#### Split lines
+
+A split need not be a circle (ADR-0070, `split_curve`, `split_shares`). A split that
+**follows the footprint** lies at its fraction \(f\) of every meridian's length from the
+rim,
+
+\[
+u_i(\phi) = u_0(\phi) + f_i\,\bigl(u_{top}(\phi) - u_0(\phi)\bigr),
+\]
+
+with \(u_0(\phi)\) the footprint and \(u_{top}(\phi)\) the cap's edge under a moved cap
+(else the tip), so it runs parallel to the rim near it and becomes a circle towards the
+top. A **custom** split has its own fraction \(f_{ij}\) at every seam \(\phi_j\) (on the
+rim), and \(f_i(\phi)\) is the periodic cubic spline through them in the angle. A tier is
+then a band between two such functions; a gore whose top or bottom rises more than 1 mm
+across it is developed between its lowest and highest parallels and cut along the
+slanted edges, and its seams and both edges are laid at their true lengths by the warp
+
+\[
+x' = x\,\bigl(1 + \beta t^2 + \delta (1 - t)^2\bigr) + \kappa y, \qquad
+y' = \bigl(1 + \alpha + \gamma x/X\bigr)\,y,
+\]
+
+with \(t\) the tier's own parameter (0 on its lower edge, 1 on its upper), solved by
+least-norm Gauss-Newton steps (five unknowns, four lengths). Each split must lie 2 % of
+the profile above the footprint (or the split below) and below the top all round; a
+custom height lies within 3 % and 97 %. Circle splits are unchanged.
 Unequal widths make the wide gores more distorted (the distortion of a gore grows with
 its width squared, see below); the narrowest piece sets the automatic cap diameter
 \( d = w_{top} \sum w / (\pi \min w) \).
@@ -373,6 +401,19 @@ otherwise the shape says between which percentages it may lie. The sub-model sha
 nodes of every split between the pieces above and below it (seams `split 1`, ...), as for
 the parametric shapes. Splitting changes no designed surface: the pieces' 3D areas add
 up to the unsplit skin's (a test).
+
+A split that follows the footprint or is set per seam (ADR-0070) is the level set
+
+\[
+g_i(\mathbf{x}) = z(\mathbf{x}) - \Bigl(z_{rim}(\phi) + f_i(\phi)\,\bigl(H - z_{rim}(\phi)\bigr)\Bigr) = 0,
+\]
+
+with \(z\) the height along the axis, \(\phi\) the angle round the seam line and
+\(z_{rim}(\phi)\) the footprint's height there (interpolated round the rim). The skin is
+cut along it by bisection on each crossed edge, triangles go to the tier given by the
+signs of all \(g_i\), and the split must stay 1 % of \(H\) above the footprint (or the
+split below) and below the cap all round. A 35° leaning test ellipsoid, whose footprint
+climbs to 63 % of its height, takes a footprint split at 30 %.
 
 **Moved meeting point (ADR-0053).** With plan fractions \( (a, u) \) the seam line is moved
 off the axis to \( \mathbf{c} = \mathbf{P}_0 + R\,(u\,\mathbf{b}_1 - a\,\mathbf{b}_2) \),

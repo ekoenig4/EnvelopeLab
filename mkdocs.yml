@@ -132,6 +132,7 @@ nav:
       - ADR-0067: adr/ADR-0067-standardized-special-shape-panels.md
       - ADR-0068: adr/ADR-0068-special-shape-sewing-guide-and-check.md
       - ADR-0069: adr/ADR-0069-horizontal-splits-of-mesh-shapes.md
+      - ADR-0070: adr/ADR-0070-split-lines.md
 theme:
   name: material
 markdown_extensions:

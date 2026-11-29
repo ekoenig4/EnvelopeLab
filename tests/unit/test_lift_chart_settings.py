@@ -76,7 +76,7 @@ def test_default_settings_leave_file_and_fingerprints_unchanged(session: Project
     before = session.fingerprints()
     data = json.loads(dump_project(session.project))
     assert "lift_chart" not in data["state"]
-    assert data["format_version"] == 12
+    assert data["format_version"] == 13
     edits.set_lift_chart(session, CUSTOM)
     assert session.fingerprints()["export"] != before["export"]
     assert session.fingerprints()["simulation"] == before["simulation"]
@@ -99,7 +99,7 @@ def test_version_8_files_read_with_default_settings(session: ProjectSession) -> 
     data = json.loads(dump_project(session.project))
     data["format_version"] = 8
     project = load_project_text(json.dumps(data))
-    assert project.format_version == 12
+    assert project.format_version == 13
     assert project.state.lift_chart.is_default()
 
 
@@ -206,7 +206,7 @@ def test_crown_limit_survives_save_and_old_files_take_the_fabrics(
     edits.set_lift_chart(session, limited)
     path = session.save(tmp_path / "limit.elproj")
     data = json.loads(path.read_text(encoding="utf-8"))
-    assert data["format_version"] == 12
+    assert data["format_version"] == 13
     assert data["state"]["lift_chart"]["top_limit"]["value"] == 383.15
     assert ProjectSession.open(path).project.state.lift_chart == limited
     del data["state"]["lift_chart"]["top_limit"]

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import numpy as np
@@ -47,6 +48,9 @@ CAP_PANEL_TOP_WIDTH = 0.10
 CAP_MAX_FRACTION = 0.5
 #: Most horizontal splits of a shape (one tier letter each, A to Z).
 MAX_SPLITS = 25
+#: Range of a custom split line's seam heights, fractions (source: assumed; the
+#: primitive's least split gap from the rim and the top, ADR-0070).
+SPLIT_SEAM_RANGE = (0.03, 0.97)
 
 
 class ShapePlacement(BaseModel):
@@ -98,6 +102,39 @@ class FeedHole(BaseModel):
     radius: float = Field(gt=0.0)
 
 
+class SplitLineSpec(BaseModel):
+    """The line a horizontal split follows round the shape (ADR-0070).
+
+    Attributes
+    ----------
+    kind : {"circle", "footprint", "custom"}
+        ``circle``: at the split's fraction of the profile from the base circle (a mesh
+        shape: a plane square to its axis), as without a line; ``footprint``: at that
+        fraction of every seam's length from the rim (a mesh shape: of the height above
+        the rim), parallel to the rim; ``custom``: at its own fraction at every seam.
+    seams : list of float
+        For ``custom``: the split's fraction at every seam from the rim, seam 1 (the left
+        of piece 1) first, each in (0, 1); the split runs smoothly round between them.
+        Empty otherwise.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["circle", "footprint", "custom"] = "circle"
+    seams: list[float] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _seams_for_custom(self) -> SplitLineSpec:
+        if self.kind == "custom":
+            if not self.seams:
+                raise ValueError("seams: a custom split line needs a height at every seam")
+            if any(not 0.0 < f < 1.0 for f in self.seams):
+                raise ValueError("seams: every height must lie within (0, 1)")
+        elif self.seams:
+            raise ValueError("seams: only a custom split line has seam heights")
+        return self
+
+
 class _ShapeBase(BaseModel):
     """Fields every shape has.
 
@@ -138,6 +175,10 @@ class _ShapeBase(BaseModel):
         its top above the base point along its axis, ADR-0069), increasing in (0, 1). The
         tiers are sewn edge to edge; their pieces are labelled ``A`` (at the rim), ``B``,
         ...
+    split_lines : list of SplitLineSpec
+        The line every split follows round the shape, one per split (ADR-0070; empty:
+        all circles). A custom line's split fraction is the mean of its seam heights.
+        Left out of the data while empty.
     crown_seam_offset_deg : float or None
         Where the seams meet the cap (or the tip) round the axis: the seam turn there, deg,
         as ``seam_offset_deg`` at the rim (None: the same as at the rim). The seams turn
@@ -190,6 +231,7 @@ class _ShapeBase(BaseModel):
     seam_offset_deg: float = Field(default=0.0, ge=-180.0, le=180.0)
     panel_widths: list[float] = Field(default_factory=list)
     splits: list[float] = Field(default_factory=list, max_length=MAX_SPLITS)
+    split_lines: list[SplitLineSpec] = Field(default_factory=list, max_length=MAX_SPLITS)
     crown_seam_offset_deg: float | None = Field(default=None, ge=-180.0, le=180.0)
     crown_panel_widths: list[float] = Field(default_factory=list)
     cap_shift: float = Field(default=0.0, ge=0.0)
@@ -210,6 +252,8 @@ class _ShapeBase(BaseModel):
         data: dict[str, Any] = handler(self)
         if not data.get("standardize", True):
             data.pop("standardize")
+        if not data.get("split_lines", True):  # all circles (ADR-0070)
+            data.pop("split_lines")
         return data
 
     @model_validator(mode="after")
@@ -225,6 +269,16 @@ class _ShapeBase(BaseModel):
             b <= a for a, b in zip(self.splits, self.splits[1:], strict=False)
         ):
             raise ValueError("splits: fractions must increase within (0, 1)")
+        if self.split_lines and len(self.split_lines) != len(self.splits):
+            raise ValueError(
+                f"split_lines: {len(self.split_lines)} lines for {len(self.splits)} splits"
+            )
+        for k, line in enumerate(self.split_lines):
+            if line.kind == "custom" and len(line.seams) != count:
+                raise ValueError(
+                    f"split_lines: split {k + 1} has {len(line.seams)} seam heights for "
+                    f"{count} seams"
+                )
         if self.crown_panel_widths and len(self.crown_panel_widths) != count:
             raise ValueError(
                 f"crown_panel_widths: {len(self.crown_panel_widths)} widths for {count} gores "
@@ -456,6 +510,7 @@ def to_primitive(spec: ShapeSpec) -> Primitive:
         FreeformShape,
         Placement,
         Revolved,
+        SplitLine,
         Tube,
     )
     from envelopelab.io.reference_mesh import ReferenceMesh
@@ -480,6 +535,9 @@ def to_primitive(spec: ShapeSpec) -> Primitive:
         "cap_direction": math.radians(spec.cap_direction_deg),
     }
     splits = tuple(float(f) for f in spec.splits)
+    split_lines = tuple(
+        SplitLine(line.kind, tuple(float(f) for f in line.seams)) for line in spec.split_lines
+    )
     if isinstance(spec, DomeShape):
         return _meeting_point(
             spec,
@@ -492,6 +550,7 @@ def to_primitive(spec: ShapeSpec) -> Primitive:
                 marks,
                 rc,
                 splits=splits,
+                split_lines=split_lines,
                 **layout,  # type: ignore[arg-type]
                 **crown,  # type: ignore[arg-type]
                 **cap,
@@ -509,6 +568,7 @@ def to_primitive(spec: ShapeSpec) -> Primitive:
                 spec.panels,
                 marks,
                 splits=splits,
+                split_lines=split_lines,
                 **layout,  # type: ignore[arg-type]
                 **crown,  # type: ignore[arg-type]
             )
@@ -521,6 +581,7 @@ def to_primitive(spec: ShapeSpec) -> Primitive:
             spec.panels,
             marks,
             splits=splits,
+            split_lines=split_lines,
             **layout,  # type: ignore[arg-type]
             **crown,  # type: ignore[arg-type]
         )
@@ -536,6 +597,7 @@ def to_primitive(spec: ShapeSpec) -> Primitive:
                 marks,
                 rc,
                 splits=splits,
+                split_lines=split_lines,
                 **layout,  # type: ignore[arg-type]
                 **crown,  # type: ignore[arg-type]
                 **cap,
@@ -554,6 +616,7 @@ def to_primitive(spec: ShapeSpec) -> Primitive:
         marks,
         rc,
         splits=splits,
+        split_lines=split_lines,
         **layout,  # type: ignore[arg-type]
     )
     if spec.crown_shape is not None:
@@ -624,10 +687,81 @@ def split_piece(spec: ShapeSpec, index: int) -> dict[str, Any]:
         values["seam_offset_deg"] = round(turned(spec.seam_offset_deg, rim), 9)
     if spec.crown_panel_widths:
         values["crown_panel_widths"] = halved(list(spec.crown_panel_widths))
+    if any(line.kind == "custom" for line in spec.split_lines):
+        # The new seam (in the middle of the piece) at the mean of its neighbours' heights.
+        lines = [line.model_dump(mode="json") for line in spec.split_lines]
+        for line in lines:
+            seams = line["seams"]
+            if seams:
+                mid = 0.5 * (seams[index] + seams[(index + 1) % count])
+                line["seams"] = [*seams[: index + 1], round(mid, 4), *seams[index + 1 :]]
+        values["split_lines"] = lines
     if spec.crown_seam_offset_deg is not None and index == 0:
         crown = list(spec.crown_panel_widths) or rim
         values["crown_seam_offset_deg"] = round(turned(spec.crown_seam_offset_deg, crown), 9)
     return values
+
+
+def split_values(
+    splits: Sequence[float], lines: Sequence[SplitLineSpec | dict[str, Any]] = ()
+) -> dict[str, Any]:
+    """Field values for a shape's horizontal splits and the lines they follow (ADR-0070):
+    sorted by height together, a custom line's split at the mean of its seam heights, and
+    ``split_lines`` empty when every line is a circle.
+
+    Parameters
+    ----------
+    splits : sequence of float
+        Split fractions (of the profile, or of a mesh shape's height).
+    lines : sequence of SplitLineSpec or dict
+        One line per split (empty or short: circles for the rest).
+
+    Returns
+    -------
+    dict
+        ``{"splits": [...], "split_lines": [...]}``.
+    """
+    pairs = []
+    for i, f in enumerate(splits):
+        raw = lines[i] if i < len(lines) else {}
+        line = SplitLineSpec.model_validate(raw)
+        frac = (
+            sum(line.seams) / len(line.seams) if line.kind == "custom" and line.seams else float(f)
+        )
+        pairs.append((round(frac, 4), line.model_dump(mode="json")))
+    pairs.sort(key=lambda p: p[0])
+    out_lines = [line for _f, line in pairs]
+    if all(line["kind"] == "circle" for line in out_lines):
+        out_lines = []
+    return {"splits": [f for f, _l in pairs], "split_lines": out_lines}
+
+
+def moved_split_values(spec: ShapeSpec, index: int, splits: Sequence[float]) -> dict[str, Any]:
+    """Field values after split ``index`` moved to ``splits[index]`` (the others as
+    given): a custom line's seam heights move with it by the same share, within
+    :data:`SPLIT_SEAM_RANGE` (ADR-0070)."""
+    lines = [line.model_dump(mode="json") for line in spec.split_lines]
+    if index < len(lines) and lines[index]["kind"] == "custom":
+        delta = float(splits[index]) - float(spec.splits[index])
+        lo, hi = SPLIT_SEAM_RANGE
+        lines[index]["seams"] = [
+            round(min(max(f + delta, lo), hi), 4) for f in lines[index]["seams"]
+        ]
+    return split_values(splits, lines)
+
+
+def resample_seams(seams: Sequence[float], count: int) -> list[float]:
+    """A custom split line's seam heights for ``count`` seams (fractions): the heights
+    read round the shape as a periodic function of the seam's share of the turn and
+    sampled at the new seams, so a line keeps its shape when gores or panels are added or
+    removed."""
+    vals = np.asarray(seams, dtype=np.float64)
+    n = len(vals)
+    if n == count or n == 0:
+        return [float(v) for v in vals]
+    x = np.arange(count) * n / count
+    out = np.interp(x, np.arange(n + 1), np.concatenate([vals, vals[:1]]))
+    return [round(float(v), 4) for v in out]
 
 
 def piece_count(spec: ShapeSpec) -> int:

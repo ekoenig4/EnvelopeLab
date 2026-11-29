@@ -1422,3 +1422,58 @@ def test_a_mesh_shape_is_split_across_in_the_layout_tab(
     labels = [p.label for p in design.pieces]
     assert "pod-P1A" in labels and "pod-P1B" in labels
     assert "2 tiers" in panel.layout_note.text()
+
+
+def test_a_split_follows_a_circle_the_footprint_or_heights_set_per_seam(
+    gore_window: MainWindow,
+) -> None:
+    """Each split's line is chosen in the splits table (ADR-0070); a custom line shows a
+    table of heights, one per seam, that follows the gores when they change."""
+    from PySide6.QtWidgets import QComboBox
+
+    gore_window.show_panel("shapes")
+    panel = gore_window.shapes
+    panel.add_shape("dome")
+    assert panel.set_value(("gores",), 8)
+    assert panel.add_split()
+    _placed(gore_window)
+    session = gore_window.controller.session
+    assert session is not None
+    box = panel.splits_table.cellWidget(0, 1)
+    assert isinstance(box, QComboBox) and box.currentData() == "circle"
+    assert panel.split_seams_table.isHidden()
+
+    box.setCurrentIndex(box.findData("footprint"))
+    _placed(gore_window)
+    assert session.state.shapes[0].split_lines[0].kind == "footprint"
+    assert "split across" not in panel.layout_note.text()
+
+    assert panel.set_split_line(0, "custom")
+    _placed(gore_window)
+    line = session.state.shapes[0].split_lines[0]
+    assert line.kind == "custom" and line.seams == [0.5] * 8
+    assert not panel.split_seams_table.isHidden()
+    assert panel.split_seams_table.rowCount() == 8
+    item = panel.split_seams_table.item(2, 0)
+    assert item is not None
+    item.setText("60")
+    _placed(gore_window)
+    shape = session.state.shapes[0]
+    assert shape.split_lines[0].seams[2] == pytest.approx(0.6)
+    assert shape.splits[0] == pytest.approx(0.5125)  # the mean of the seam heights
+    value = panel.splits_table.item(0, 0)
+    assert value is not None and not (value.flags() & Qt.ItemFlag.ItemIsEditable)
+    design = _placed(gore_window).placed(shape.name)
+    assert design is not None and any(p.label.endswith("B") for p in design.pieces)
+
+    # More gores: the heights are read round the shape at the new seams.
+    assert panel.set_value(("gores",), 16)
+    _placed(gore_window)
+    assert len(session.state.shapes[0].split_lines[0].seams) == 16
+    assert panel.set_split_line(0, "circle")
+    _placed(gore_window)
+    assert session.state.shapes[0].split_lines == []
+    gore_window.undo()
+    _placed(gore_window)
+    kinds = [line.kind for line in session.state.shapes[0].split_lines]
+    assert kinds == ["custom"]

@@ -56,7 +56,7 @@ def test_version_1_file_reads_without_shapes() -> None:
     raw = json.loads(FIXTURE.read_text(encoding="utf-8"))
     assert raw["format_version"] == 1
     project = load_project(FIXTURE)
-    assert project.format_version == PROJECT_FORMAT_VERSION == 12
+    assert project.format_version == PROJECT_FORMAT_VERSION == 13
     assert project.shape_runs == []
     assert project.state.shapes == []
 

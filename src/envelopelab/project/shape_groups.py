@@ -165,6 +165,10 @@ def mirrored(spec: ShapeSpec, line: float, gores: int) -> dict[str, Any]:
     widths = data["panel_widths"]
     if widths:
         data["panel_widths"] = [widths[0], *widths[1:][::-1]]
+    for split in data.get("split_lines") or []:
+        seams = split.get("seams") or []
+        if seams:  # seam j lands where seam 1 - j was (ADR-0070)
+            split["seams"] = [seams[(1 - j) % len(seams)] for j in range(len(seams))]
     if data.get("crown_seam_offset_deg") is not None:
         data["crown_seam_offset_deg"] = _angle(-float(data["crown_seam_offset_deg"]))
     crown = data.get("crown_panel_widths") or []

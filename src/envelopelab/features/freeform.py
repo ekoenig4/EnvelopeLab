@@ -516,6 +516,9 @@ class _MeshSkin:
     heights: tuple[float, ...] = ()
     #: The placement's base point (heights are measured along the axis from it), m.
     origin: FloatArray = field(default_factory=lambda: np.zeros(3))
+    #: Every split's level function, positive above it (ADR-0070; empty: planes at
+    #: ``heights``).
+    split_fields: tuple[Any, ...] = ()
 
     @property
     def m(self) -> int:
@@ -533,7 +536,13 @@ class _MeshSkin:
 
     def tier_of(self, points: FloatArray) -> IntArray:
         """Tier of points by their height along the axis (0 at the rim)."""
-        z = (np.asarray(points).reshape(-1, 3) - self.origin) @ self.axis
+        pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+        if self.split_fields:
+            tiers: IntArray = np.zeros(len(pts), dtype=np.int64)
+            for f in self.split_fields:
+                tiers += (f(pts) > 0.0).astype(np.int64)
+            return tiers
+        z = (pts - self.origin) @ self.axis
         out: IntArray = np.searchsorted(np.asarray(self.heights), z, side="right").astype(np.int64)
         return out
 
@@ -711,30 +720,103 @@ def build_mesh_skin(
         cap_tri = cap_tri[np.asarray(parents, dtype=np.int64)]
 
     # Horizontal splits (ADR-0069): planes square to the axis at fractions of the height of
-    # the top (where the axis leaves the mesh) above the base point.
+    # the top (where the axis leaves the mesh) above the base point; or (ADR-0070) lines at
+    # fractions of the height above the rim at every angle round the seam line, the same
+    # fraction all round (``footprint``) or one per seam joined smoothly (``custom``).
     heights: list[float] = []
+    fields: list[Any] = []
     if shape.splits:
+        from envelopelab.features.primitives import split_line, split_shares
+
         z = (x - base) @ axis
         top_z = float(z[pole_index])
-        rim_z = float(z[list(rim0)].max())
+        rim_ids = list(rim0)
+        rim_z = float(z[rim_ids].max())
         if rc > 0.0:
             cap_edge = _boundary_loops(tri[cap_tri])
             ceiling = float(z[cap_edge[0]].min()) if cap_edge else top_z
         else:
             ceiling = top_z
-        heights = [float(f) * top_z for f in shape.splits]
         margin = 0.01 * top_z
-        if heights[0] <= rim_z + margin or heights[-1] >= ceiling - margin:
-            lo = 100.0 * (rim_z + margin) / top_z
-            hi = 100.0 * (ceiling - margin) / top_z
+        heights = [float(f) * top_z for f in shape.splits]
+        rim_rel = x[rim_ids] - centre
+        rim_ang = np.arctan2(rim_rel @ b2, rim_rel @ b1)
+        order = np.argsort(rim_ang)
+        rim_ang, rim_h = rim_ang[order], z[rim_ids][order]
+
+        def rim_height(ang: FloatArray) -> FloatArray:
+            out: FloatArray = np.interp(ang, rim_ang, rim_h, period=2.0 * math.pi)
+            return out
+
+        def level(i: int) -> Any:
+            if split_line(shape, i).kind == "circle":
+                h = heights[i]
+                return lambda p: (np.asarray(p, float).reshape(-1, 3) - base) @ axis - h
+
+            def f(p: FloatArray) -> FloatArray:
+                q = np.asarray(p, float).reshape(-1, 3)
+                rel = q - centre
+                ang = np.arctan2(rel @ b2, rel @ b1)
+                lo = rim_height(ang)
+                out: FloatArray = (q - base) @ axis - (
+                    lo + split_shares(shape, i, ang) * (top_z - lo)
+                )
+                return out
+
+            return f
+
+        fields = [level(i) for i in range(len(shape.splits))]
+        # Each split above the footprint and below the cap (or the top) all round, and
+        # above the split below it.
+        ring = np.linspace(-math.pi, math.pi, 721, endpoint=False)
+        lo_ring = rim_height(ring)
+        level_ring = [
+            np.full(len(ring), heights[i])
+            if split_line(shape, i).kind == "circle"
+            else lo_ring + split_shares(shape, i, ring) * (top_z - lo_ring)
+            for i in range(len(heights))
+        ]
+        below = np.full(len(ring), rim_z) if split_line(shape, 0).kind == "circle" else lo_ring
+        bad = (
+            float(np.min(level_ring[0] - below)) <= margin
+            or float(np.max(level_ring[-1])) >= ceiling - margin
+        )
+        bad = bad or any(
+            float(np.min(b - a)) <= margin for a, b in zip(level_ring, level_ring[1:], strict=False)
+        )
+        if bad:
+            if all(split_line(shape, i).kind == "circle" for i in range(len(heights))):
+                lo = 100.0 * (rim_z + margin) / top_z
+                hi = 100.0 * (ceiling - margin) / top_z
+                raise FeatureBuildError(
+                    f"{name}: horizontal splits must lie above the footprint and below the "
+                    f"{'cap' if rc > 0.0 else 'top'}: between {lo:.0f}% and {hi:.0f}% of the "
+                    "shape's height"
+                )
             raise FeatureBuildError(
-                f"{name}: horizontal splits must lie above the footprint and below the "
-                f"{'cap' if rc > 0.0 else 'top'}: between {lo:.0f}% and {hi:.0f}% of the "
-                "shape's height"
+                f"{name}: horizontal splits must lie above the footprint, apart, and below "
+                f"the {'cap' if rc > 0.0 else 'top'} all round the shape; move them apart "
+                "where they meet"
             )
-        for h in heights:
+        for f in fields:
+
+            def crossing(a: FloatArray, b: FloatArray, s0: FloatArray, f: Any = f) -> FloatArray:
+                """The split's crossing of edges ``ab``, by bisection (it is not a plane)."""
+                lo, hi = np.zeros(len(a)), np.ones(len(a))
+                fa = f(a) > 0.0
+                for _ in range(50):
+                    mid = 0.5 * (lo + hi)
+                    same = (f(a + mid[:, None] * (b - a)) > 0.0) == fa
+                    lo = np.where(same, mid, lo)
+                    hi = np.where(same, hi, mid)
+                out: FloatArray = a + (0.5 * (lo + hi))[:, None] * (b - a)
+                return out
+
             parents = []
-            x, tri = _cut(x, tri, (x - base) @ axis - h, "both", tol, parents=parents)
+            planar = split_line(shape, fields.index(f)).kind == "circle"
+            x, tri = _cut(
+                x, tri, f(x), "both", tol, point=None if planar else crossing, parents=parents
+            )
             cap_tri = cap_tri[np.asarray(parents, dtype=np.int64)]
 
     rim = _boundary_loops(tri)[0]
@@ -748,6 +830,8 @@ def build_mesh_skin(
     skin = _MeshSkin(shape, surface, centre, axis, b1, b2, x, tri, rim, phi[rim])
     skin.cap_mask = cap_tri
     skin.heights = tuple(heights)
+    if any(split_line_kind != "circle" for split_line_kind in _kinds(shape)):
+        skin.split_fields = tuple(fields)
     skin.origin = np.asarray(base, dtype=np.float64)
     if rc > 0.0 and shape.crown is not None:
         skin.crown_outline = outline
@@ -774,8 +858,7 @@ def build_mesh_skin(
     tier = skin.tier_of(x[tri].mean(axis=1))
     on_rim = np.zeros(len(x), dtype=bool)
     on_rim[rim] = True
-    z_all = (x - base) @ axis
-    on_split = [np.abs(z_all - h) <= 1e-7 * scale for h in heights]
+    on_split = [np.abs(f(x)) <= 1e-7 * scale for f in fields]
     letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
     for i in range(len(heights) + 1):
         bottom_mask = on_rim if i == 0 else on_split[i - 1]
@@ -810,6 +893,13 @@ def build_mesh_skin(
         skin.cap = _flatten_cap(name, x, tri[cap_tri], centre, b1, b2, axis, skin.panels[-m])
         skin.cap_floor = float(((x[on_top] - base) @ axis).min())
     return skin
+
+
+def _kinds(shape: FreeformShape) -> list[str]:
+    """The kind of every split's line (a circle unless set, ADR-0070)."""
+    from envelopelab.features.primitives import split_line
+
+    return [split_line(shape, i).kind for i in range(len(shape.splits))]
 
 
 def _extract_panel(

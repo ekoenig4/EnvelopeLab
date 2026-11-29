@@ -496,6 +496,7 @@ class Dome:
     seam_offset: float = 0.0
     panel_widths: tuple[float, ...] = ()
     splits: tuple[float, ...] = ()
+    split_lines: tuple[SplitLine, ...] = ()
     crown_offset: float | None = None
     crown_widths: tuple[float, ...] = ()
     cap_shift: float = 0.0
@@ -589,6 +590,7 @@ class Tube:
     seam_offset: float = 0.0
     panel_widths: tuple[float, ...] = ()
     splits: tuple[float, ...] = ()
+    split_lines: tuple[SplitLine, ...] = ()
     crown_offset: float | None = None
     crown_widths: tuple[float, ...] = ()
 
@@ -691,6 +693,7 @@ class Revolved:
     seam_offset: float = 0.0
     panel_widths: tuple[float, ...] = ()
     splits: tuple[float, ...] = ()
+    split_lines: tuple[SplitLine, ...] = ()
     crown_offset: float | None = None
     crown_widths: tuple[float, ...] = ()
     cap_shift: float = 0.0
@@ -833,6 +836,7 @@ class FreeformShape:
     seam_centre: tuple[float, float] = (0.0, 0.0)
     crown: CrownShape | None = None
     splits: tuple[float, ...] = ()
+    split_lines: tuple[SplitLine, ...] = ()
 
     kind: PrimitiveKind = field(default="mesh", init=False)
 
@@ -936,6 +940,25 @@ def _check_layout(primitive: Primitive) -> None:
     if primitive.splits:
         if len(primitive.splits) >= len(TIER_LETTERS):
             raise PrimitiveError(f"{name}: at most {len(TIER_LETTERS) - 1} horizontal splits")
+        lines = getattr(primitive, "split_lines", ())
+        if lines and len(lines) != len(primitive.splits):
+            raise PrimitiveError(f"{name}: one split line per horizontal split")
+        for k, line in enumerate(lines):
+            if line.kind == "custom":
+                v = np.asarray(line.seams, dtype=np.float64)
+                if len(v) != m:
+                    raise PrimitiveError(
+                        f"{name}: split {k + 1} needs a height at each of the {m} seams"
+                    )
+                if (
+                    not np.all(np.isfinite(v))
+                    or np.any(v <= MIN_SPLIT_GAP)
+                    or np.any(v >= 1.0 - MIN_SPLIT_GAP)
+                ):
+                    raise PrimitiveError(
+                        f"{name}: split {k + 1}'s seam heights must lie within "
+                        f"{MIN_SPLIT_GAP:.0%} and {1 - MIN_SPLIT_GAP:.0%}"
+                    )
         edges = np.concatenate([[0.0], np.asarray(primitive.splits, dtype=np.float64), [1.0]])
         if not np.all(np.isfinite(edges)) or np.any(np.diff(edges) < MIN_SPLIT_GAP):
             raise PrimitiveError(
@@ -1101,6 +1124,56 @@ def meeting_point_plan(
     s, r, widest = _from_tip(rho, zeta)
     h = float(np.interp(shift, s, r)) / widest
     return h * math.sin(direction), h * math.cos(direction)
+
+
+SplitKind = Literal["circle", "footprint", "custom"]
+
+
+@dataclass(frozen=True)
+class SplitLine:
+    """The line a horizontal split follows round the skin (ADR-0070).
+
+    Attributes
+    ----------
+    kind : {"circle", "footprint", "custom"}
+        ``circle``: at its fraction of the profile's length from the base circle (a mesh
+        shape: a plane square to its axis), as before; ``footprint``: at its fraction of
+        every seam's length from the rim up (a mesh shape: of the height above the rim),
+        so it runs parallel to the rim and becomes a circle towards the top; ``custom``:
+        at its own fraction at every seam, smoothly between them.
+    seams : tuple of float
+        For ``custom``: the fraction at every seam, seam 1 first, each in (0, 1).
+    """
+
+    kind: SplitKind = "circle"
+    seams: tuple[float, ...] = ()
+
+
+def split_line(primitive: Primitive, i: int) -> SplitLine:
+    """The line of split ``i`` (a circle unless set)."""
+    lines = getattr(primitive, "split_lines", ())
+    return lines[i] if i < len(lines) else SplitLine()
+
+
+def split_shares(primitive: Primitive, i: int, phi: FloatArray) -> FloatArray:
+    """Fraction of the seam length above the rim at which split ``i`` (not a circle)
+    crosses the skin's meridians ``phi`` (rad): the split's own fraction for
+    ``footprint``; for ``custom`` its seam values, joined by a periodic cubic spline in
+    the angle round the axis (a constant for a single seam)."""
+    phi = np.asarray(phi, dtype=np.float64)
+    line = split_line(primitive, i)
+    if line.kind != "custom" or not line.seams:
+        return np.full(np.shape(phi), float(primitive.splits[i]))
+    vals = np.asarray(line.seams, dtype=np.float64)
+    if len(vals) == 1:
+        return np.full(np.shape(phi), float(vals[0]))
+    from scipy.interpolate import CubicSpline
+
+    seams = np.asarray(_seams(primitive)[:-1], dtype=np.float64)
+    x = np.concatenate([seams, [seams[0] + 2.0 * math.pi]])
+    spline = CubicSpline(x, np.concatenate([vals, vals[:1]]), bc_type="periodic")
+    out: FloatArray = spline(seams[0] + np.mod(phi - seams[0], 2.0 * math.pi))
+    return out
 
 
 def split_heights(primitive: Primitive, total: float) -> FloatArray:
@@ -2002,26 +2075,49 @@ class _Skin:
 
 
 class _Band:
-    """One tier of the skin: from the footprint (``u_lo`` None) or the split circle at
-    meridian arc length ``u_lo`` up to ``u_hi``, m, with the skin's interface. Its
-    parameter ``t`` runs from 0 on the lower edge to 1 on the upper edge."""
+    """One tier of the skin: from the footprint (``lo`` None) or a split up to the next
+    split or the top (``hi`` None), with the skin's interface. A split is a path position
+    (a circle, m) or a function of the meridian angle (a split that follows the
+    footprint or is set per seam, ADR-0070). Its parameter ``t`` runs from 0 on the lower
+    edge to 1 on the upper edge."""
 
-    def __init__(self, skin: _Skin, u_lo: float | None, u_hi: float, tier: int) -> None:
+    def __init__(
+        self,
+        skin: _Skin,
+        lo: float | Callable[[FloatArray], FloatArray] | None,
+        hi: float | Callable[[FloatArray], FloatArray] | None,
+        tier: int,
+    ) -> None:
         self.skin = skin
-        self.u_lo, self.u_hi, self.tier = u_lo, u_hi, tier
+        self._lo, self._hi, self.tier = lo, hi, tier
         #: The top band of a skin with a moved cap ends on the cap's edge, not a circle.
-        self.to_top = skin._top is not None and u_hi >= skin.total
+        self.to_top = hi is None and skin._top is not None
+
+    @staticmethod
+    def _value(edge: float | Callable[[FloatArray], FloatArray], phi: FloatArray) -> FloatArray:
+        if callable(edge):
+            return np.asarray(edge(np.asarray(phi, float)), dtype=np.float64)
+        return np.full(np.shape(phi), float(edge))
 
     def u0_at(self, phi: FloatArray) -> FloatArray:
         """Path position of the lower edge on meridians ``phi`` (rad), m."""
-        if self.u_lo is None:
+        if self._lo is None:
             return self.skin.u0_at(phi)
-        out: FloatArray = np.full(np.shape(phi), self.u_lo)
-        return out
+        return self._value(self._lo, phi)
 
-    def hi_at(self, phi: FloatArray) -> FloatArray | float:
+    def hi_at(self, phi: FloatArray) -> FloatArray:
         """Path position of the upper edge on meridians ``phi``, m."""
-        return self.skin.top_at(phi) if self.to_top else self.u_hi
+        if self.to_top:
+            return self.skin.top_at(phi)
+        if self._hi is None:
+            return np.full(np.shape(phi), self.skin.total)
+        return self._value(self._hi, phi)
+
+    def rise(self, phi_a: float, phi_b: float, upper: bool) -> float:
+        """How far the lower (or upper) edge rises between two meridians, m."""
+        ph = np.linspace(phi_a, phi_b, 97)
+        u = self.hi_at(ph) if upper else self.u0_at(ph)
+        return float(np.max(u) - np.min(u))
 
     def u_of(self, t: FloatArray, phi: FloatArray) -> FloatArray:
         """Path position of band parameter ``t`` in [0, 1] on meridians ``phi``, m."""
@@ -2041,11 +2137,29 @@ class _Band:
         return self.skin.at_u(self.u_of(t.ravel(), phi.ravel()), phi.ravel())
 
 
+def split_curve(
+    primitive: RevolvedPrimitive, skin: _Skin, i: int
+) -> float | Callable[[FloatArray], FloatArray]:
+    r"""Path position of split ``i`` (m): a constant for a circle, else a function of the
+    meridian angle, :math:`u_0(\phi) + f(\phi)\,(u_{top}(\phi) - u_0(\phi))`
+    (:func:`split_shares`, ADR-0070)."""
+    if split_line(primitive, i).kind == "circle":
+        return float(primitive.splits[i]) * skin.total
+
+    def curve(phi: FloatArray) -> FloatArray:
+        u0 = skin.u0_at(phi)
+        top = skin.top_at(phi) if skin._top is not None else np.full(np.shape(phi), skin.total)
+        out: FloatArray = u0 + split_shares(primitive, i, phi) * (top - u0)
+        return out
+
+    return curve
+
+
 def _bands(skin: _Skin, primitive: RevolvedPrimitive) -> list[_Band]:
     """The tiers of the skin from the footprint up, cut at the horizontal splits."""
-    cuts = [float(u) for u in split_heights(primitive, skin.total)]
-    lows: list[float | None] = [None, *cuts]
-    highs = [*cuts, skin.total]
+    cuts = [split_curve(primitive, skin, i) for i in range(len(primitive.splits))]
+    lows: list[Any] = [None, *cuts]
+    highs: list[Any] = [*cuts, None]
     return [_Band(skin, lo, hi, i) for i, (lo, hi) in enumerate(zip(lows, highs, strict=True))]
 
 
@@ -2208,16 +2322,25 @@ class _ClippedGore(_Piece):
     developed gore where it lies.
     """
 
-    def __init__(self, band: _Band, phi_a: float, phi_b: float, bottom: bool = False) -> None:
+    def __init__(
+        self,
+        band: _Band,
+        phi_a: float,
+        phi_b: float,
+        bottom: bool = False,
+        top: bool | None = None,
+    ) -> None:
         super().__init__(band, phi_a, phi_b)
         ph = np.linspace(phi_a, phi_b, 97)
-        self.top_clipped = band.to_top
+        # A slanted top: under a moved cap, or a split that is not a circle (ADR-0070).
+        self.top_clipped = band.to_top if top is None else top
         self.bottom_clipped = bottom
-        u_max = float(np.max(band.skin.top_at(ph))) if band.to_top else band.u_hi
-        u_min = float(np.min(band.u0_at(ph))) if bottom else band.u_lo
+        u_max = float(np.max(band.hi_at(ph)))
+        u_min = float(np.min(band.u0_at(ph)))
         self.inner_band = _Band(band.skin, u_min, u_max, band.tier)
-        self.inner_band.to_top = False
         self.inner = _GorePiece(self.inner_band, phi_a, phi_b)
+        #: A tier cut by a split that is not a circle (ADR-0070).
+        self._split_tier = callable(band._lo) or callable(band._hi)
         # Both sides of every skin seam laid at the seam's true 3D length, edge to edge.
         t = np.linspace(0.0, 1.0, 241)
         self.seam_3d = tuple(_length(band.at(t, np.full(len(t), p))) for p in (phi_a, phi_b))
@@ -2246,11 +2369,23 @@ class _ClippedGore(_Piece):
         and the footprint, sewn to the line on the envelope, get their true lengths, and
         the top stays straight, so a top on a parallel keeps its true length (it is sewn
         to the next tier or a cap). Newton iteration on as many lengths as unknowns.
+
+        In a tier cut by a split that is not a circle (ADR-0070) the widenings grow
+        towards each edge along the tier itself: :math:`y/Y` is replaced by the tier's
+        own parameter :math:`t` (0 on its lower edge, 1 on its upper edge), so a thin
+        tier whose two edges slant alike keeps the two widenings apart; a keystone
+        :math:`y' = (1 + \alpha + \gamma x/X)\,y` lets its two seams differ in length,
+        and the one more unknown than lengths is solved by least-norm Gauss-Newton steps.
         """
         inner = self.inner
         x, y = inner.classic[..., 0], inner.classic[..., 1]
         height = max(float(y.max()), 1e-9)
         width = max(float(np.abs(x).max()), 1e-9)
+        up = y / height  # where the widenings grow from the bottom to the top
+        if self._split_tier:
+            tt, pp = np.meshgrid(inner.t, inner.ph, indexing="ij")
+            u = self.inner_band.u_of(tt.ravel(), pp.ravel())
+            up = np.clip(self.skin.t_of(u, pp.ravel()), 0.0, 1.0).reshape(tt.shape)
         n = 241
         t = np.linspace(0.0, 1.0, n)
         ph = np.linspace(self.phi_a, self.phi_b, n)
@@ -2265,15 +2400,18 @@ class _ClippedGore(_Piece):
             if not self.bottom_clipped:  # stretch, shear, top widening, keystone
                 return np.stack(
                     [
-                        x * (1.0 + c[2] * (y / height) ** 2) + c[1] * y,
+                        x * (1.0 + c[2] * up**2) + c[1] * y,
                         y * (1.0 + c[0] + c[3] * x / width),
                     ],
                     axis=2,
                 )
-            widen = c[-1] * (1.0 - y / height) ** 2  # stretch, shear, [top], bottom
+            widen = c[-1] * (1.0 - up) ** 2  # stretch, shear, [top], [keystone], bottom
             if self.top_clipped:
-                widen = widen + c[2] * (y / height) ** 2
-            return np.stack([x * (1.0 + widen) + c[1] * y, y * (1.0 + c[0])], axis=2)
+                widen = widen + c[2] * up**2
+            # A split tier's seams can differ in length more than the shear allows: a
+            # keystone stretches one side more than the other.
+            key = c[-2] * x / width if self._split_tier else 0.0
+            return np.stack([x * (1.0 + widen) + c[1] * y, y * (1.0 + c[0] + key)], axis=2)
 
         def lengths(c: FloatArray) -> FloatArray:
             inner._set(warp(c))
@@ -2288,14 +2426,14 @@ class _ClippedGore(_Piece):
             out: FloatArray = np.array(got) - target
             return out
 
-        size = len(targets) if self.bottom_clipped else 4
+        size = len(targets) + int(self._split_tier) if self.bottom_clipped else 4
         c = np.zeros(size)
         for _ in range(40):
             f = lengths(c)
             if float(np.abs(f).max()) < 1e-9:
                 break
             jac = np.column_stack([(lengths(c + h) - f) / 1e-7 for h in np.eye(size) * 1e-7])
-            if self.bottom_clipped:
+            if self.bottom_clipped and not self._split_tier:
                 c = c - _newton_step(jac, f)
             else:
                 c = c - np.linalg.lstsq(jac, f, rcond=None)[0]
@@ -2422,10 +2560,13 @@ def _pieces(skin: _Skin, primitive: RevolvedPrimitive) -> list[_Piece]:
         else:
             gores: list[_GorePiece | _ClippedGore] = []
             for a, b in pairs:
-                slanted = band.u_lo is None and _footprint_slant(band, a, b) > FOOTPRINT_SLANT
+                # A slanted bottom: a leaning shape's footprint, or a split that is not a
+                # circle; a slanted top: a moved cap or such a split (ADR-0070).
+                slanted = band.rise(float(a), float(b), upper=False) > FOOTPRINT_SLANT
+                top = band.to_top or band.rise(float(a), float(b), upper=True) > FOOTPRINT_SLANT
                 gores.append(
-                    _ClippedGore(band, float(a), float(b), bottom=slanted)
-                    if band.to_top or slanted
+                    _ClippedGore(band, float(a), float(b), bottom=slanted, top=top)
+                    if top or slanted
                     else _GorePiece(band, float(a), float(b))
                 )
             # Both sides of every skin seam are laid at the seam's true 3D length.
@@ -3139,23 +3280,48 @@ def _piece_at(primitive: Primitive, seams: FloatArray, phi: float) -> int:
 
 
 def _check_splits(primitive: RevolvedPrimitive, skin: _Skin) -> None:
-    """Raise :class:`PrimitiveError` when the lowest horizontal split is not above the
-    footprint all round (it would cut the rim)."""
+    """Raise :class:`PrimitiveError` when a horizontal split is not above the footprint
+    all round (it would cut the rim), reaches the top, or crosses another split."""
     if not primitive.splits:
         return
-    heights = split_heights(primitive, skin.total)
-    if float(heights[-1]) >= skin.top_min() - MIN_SPLIT_GAP * skin.total:
+    gap = MIN_SPLIT_GAP * skin.total
+    if all(split_line(primitive, i).kind == "circle" for i in range(len(primitive.splits))):
+        heights = split_heights(primitive, skin.total)
+        if float(heights[-1]) >= skin.top_min() - gap:
+            raise PrimitiveError(
+                f"{primitive.name}: the highest horizontal split reaches the moved cap; lower "
+                "it or move the cap less"
+            )
+        lowest = float(heights[0])
+        top = float(np.max(skin.u0))
+        if lowest <= top + gap:
+            need = (top / skin.total + MIN_SPLIT_GAP) if skin.total > 0 else 1.0
+            raise PrimitiveError(
+                f"{primitive.name}: the lowest horizontal split ({primitive.splits[0]:.0%} of "
+                f"the profile) is not above the footprint all round; raise it above {need:.0%}"
+            )
+        return
+    # Splits that follow the footprint or are set per seam (ADR-0070): checked all round.
+    ph = np.linspace(0.0, 2.0 * math.pi, 721)
+    rim = skin.u0_at(ph)
+    top_u = skin.top_at(ph) if skin._top is not None else np.full(len(ph), skin.total)
+    below = rim
+    for i in range(len(primitive.splits)):
+        edge = split_curve(primitive, skin, i)
+        u = edge(ph) if callable(edge) else np.full(len(ph), float(edge))
+        what = "the footprint" if i == 0 else f"split {i}"
+        if float(np.min(u - below)) <= gap:
+            raise PrimitiveError(
+                f"{primitive.name}: horizontal split {i + 1} comes within "
+                f"{MIN_SPLIT_GAP:.0%} of the profile of {what} somewhere round the shape; "
+                "raise it there"
+            )
+        below = u
+    if float(np.min(top_u - below)) <= gap:
         raise PrimitiveError(
-            f"{primitive.name}: the highest horizontal split reaches the moved cap; lower it "
-            "or move the cap less"
-        )
-    lowest = float(heights[0])
-    top = float(np.max(skin.u0))
-    if lowest <= top + MIN_SPLIT_GAP * skin.total:
-        need = (top / skin.total + MIN_SPLIT_GAP) if skin.total > 0 else 1.0
-        raise PrimitiveError(
-            f"{primitive.name}: the lowest horizontal split ({primitive.splits[0]:.0%} of the "
-            f"profile) is not above the footprint all round; raise it above {need:.0%}"
+            f"{primitive.name}: the highest horizontal split comes within "
+            f"{MIN_SPLIT_GAP:.0%} of the profile of the top somewhere round the shape; lower "
+            "it there"
         )
 
 
@@ -3656,9 +3822,10 @@ class _SkinFactory:
             tip_per, tip_phi = ring(prim.tip_radius)
         splits = []  # per split: (nodes per piece, angles, path position u)
         for band in bands[1:]:
-            assert band.u_lo is not None
-            rho, _ = skin._rz(np.array([band.u_lo]))
-            splits.append((*ring(float(rho[0])), band.u_lo))
+            # Nodes spaced for the split's mean radius (a split need not be a circle).
+            u_mean = float(np.mean(band.u0_at(np.linspace(0.0, 2.0 * math.pi, 73))))
+            rho, _ = skin._rz(np.array([u_mean]))
+            splits.append((*ring(float(rho[0])), u_mean))
 
         keys: dict[tuple[Any, ...], int] = {}
         positions: list[FloatArray] = []

@@ -161,6 +161,17 @@ in the editor next to them, and you can move the selected shape on either:
      (where the axis leaves the mesh) above the base point (ADR-0069): the split must lie
      above the footprint all round and below the cap, and the shape says between which
      percentages if it does not.
+
+     Each split's **Line** (ADR-0070) is a **Circle** round the shape (as above),
+     **Follow the footprint** (the same share of every seam from the rim, so it runs
+     parallel to the rim: a leaning shape can be split low down, where a circle would cut
+     the rim) or **Custom**: a table under the splits gives the split's height at every
+     seam, in per cent of the seam from the rim (a mesh shape: of its height above the
+     rim), and the split runs smoothly round the shape between them. A custom split's
+     value in the splits table is the mean of its seam heights; dragging it in the
+     profile editor moves every seam height alike. Splits that are not circles are always
+     shown in per cent. A mirror twin gets the heights mirrored, and changing the number
+     of gores keeps the line's shape round the shape.
    * **Where the panels meet (crown)** sets where the pieces meet at the top.
 
      **Where the panels meet** is the point every gore runs to (the centre of the cap).

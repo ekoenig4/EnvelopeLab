@@ -16,7 +16,8 @@ JSON file that wraps one design document (unchanged, in the design schema) with
   intended inflated tape line) while the profile is compensated for the solved shape;
 * the **special shapes** placed on the envelope (domes, tubes, revolved and mesh shapes,
   :mod:`envelopelab.project.shapes`), part of the design state since version 2, with
-  their panel layouts (seam turn, panel widths, horizontal splits) since version 4;
+  their panel layouts (seam turn, panel widths, horizontal splits) since version 4 and
+  the lines their splits follow since version 13;
 * the **panel colours** (a visual layer: the display colour of envelope panels and
   special-shape pieces, :mod:`envelopelab.project.colours`) and the **overlays**
   (appliqué patches sewn on top of the envelope, :mod:`envelopelab.project.overlays`)
@@ -50,9 +51,9 @@ from envelopelab.project.shapes import ShapeSpec
 from envelopelab.project.symmetry import SymmetryAxis
 
 PROJECT_FORMAT: Literal["envelopelab.project"] = "envelopelab.project"
-PROJECT_FORMAT_VERSION: Literal[12] = 12
+PROJECT_FORMAT_VERSION: Literal[13] = 13
 #: Older versions :func:`load_project_text` still reads (see :func:`migrate_project_data`).
-READABLE_FORMAT_VERSIONS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
+READABLE_FORMAT_VERSIONS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13)
 PROJECT_SUFFIX = ".elproj"
 
 NotchEdge = Literal["left", "right", "bottom", "top"]
@@ -533,7 +534,7 @@ class Project(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     format: Literal["envelopelab.project"] = PROJECT_FORMAT
-    format_version: Literal[12] = PROJECT_FORMAT_VERSION
+    format_version: Literal[13] = PROJECT_FORMAT_VERSION
     state: DesignState
     locks: ConstraintLocks = Field(default_factory=ConstraintLocks)
     profile_target: ProfileTarget | None = None
@@ -601,7 +602,8 @@ def migrate_project_data(raw: dict[str, Any]) -> dict[str, Any]:
     Versions 1 to 10 have no crown temperature limit setting (``lift_chart.top_limit``);
     they read with the limit from the fabrics (ADR-0061).
     Versions 1 to 11 have no panel standardization (a shape's ``standardize``); their
-    shapes read as not standardized (ADR-0067).
+    shapes read as not standardized (ADR-0067). Versions 1 to 12 have no split lines (a
+    shape's ``split_lines``); their horizontal splits read as circles (ADR-0070).
 
     Raises
     ------

@@ -116,10 +116,13 @@ from envelopelab.project.shapes import (
     default_shape,
     mesh_shape,
     mesh_size,
+    moved_split_values,
     piece_count,
     placement_at,
     pointed,
+    resample_seams,
     shape_fabrics,
+    split_values,
     widest_radius,
 )
 from envelopelab.project.symmetry import axis_gore_label
@@ -138,6 +141,8 @@ from envelopelab_app.refresh import Refresher
 from envelopelab_app.shape_profile_view import ShapeProfileView
 from envelopelab_app.view_tools import FitButton
 
+#: The lines a horizontal split can follow, as the splits table names them (ADR-0070).
+SPLIT_LINE_LABELS = {"circle": "Circle", "footprint": "Follow the footprint", "custom": "Custom"}
 FAIL_COLOR = "#b00020"
 #: The gore or panel being edited in the Panel layout (as the balloon views' amber).
 EDITED_FILL = "#ffc062"
@@ -893,16 +898,37 @@ class ShapesPanel(QWidget):
             "gore or panel; every other seam stays where it is). Undo merges them again."
         )
         self.split_piece_button.clicked.connect(lambda: self.split_piece(self.edited_piece))
-        self.splits_table = QTableWidget(0, 1)
+        self.splits_table = QTableWidget(0, 2)
         self.splits_table.setObjectName("shapeSplits")
-        self.splits_table.setHorizontalHeaderLabels(["Split at (% of the profile)"])
+        self.splits_table.setHorizontalHeaderLabels(["Split at (% of the profile)", "Line"])
         self.splits_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.splits_table.setMinimumHeight(100)
         self.splits_table.setToolTip(
             "Where every gore or panel is cut across: per cent of the profile's length from "
-            "the base circle (0) to the tip (100). Tiers are labelled A (at the rim), B, ..."
+            "the base circle (0) to the tip (100). Tiers are labelled A (at the rim), B, ...\n"
+            "Line: a circle round the shape; following the footprint (the same share of "
+            "every seam from the rim, parallel to the rim); or custom (a height at every "
+            "seam, set below)."
         )
         self.splits_table.itemChanged.connect(self._split_edited)
+        self.splits_table.currentCellChanged.connect(
+            lambda row, _c, _pr, _pc: self._fill_split_seams(self.spec())
+        )
+        self.split_seams_table = QTableWidget(0, 1)
+        self.split_seams_table.setObjectName("shapeSplitSeams")
+        self.split_seams_table.setHorizontalHeaderLabels(["Height (% of the seam from the rim)"])
+        self.split_seams_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch
+        )
+        self.split_seams_table.setMinimumHeight(100)
+        self.split_seams_table.setToolTip(
+            "The custom split's height at every seam, per cent of the seam's length from "
+            "the rim (a mesh shape: of its height above the rim); it runs smoothly round "
+            "the shape between the seams"
+        )
+        self.split_seams_table.itemChanged.connect(self._split_seam_edited)
+        self.split_seams_label = QLabel()
+        self.split_seams_label.setObjectName("shapeSplitSeamsLabel")
         self.add_split_button = QPushButton("Add split")
         self.add_split_button.setObjectName("shapeAddSplit")
         self.add_split_button.clicked.connect(self.add_split)
@@ -928,6 +954,8 @@ class ShapesPanel(QWidget):
         split_buttons.addWidget(self.add_split_button)
         split_buttons.addWidget(self.remove_split_button)
         splits.addLayout(split_buttons)
+        splits.addWidget(self.split_seams_label)
+        splits.addWidget(self.split_seams_table)
         layout_form.addRow("Horizontal splits", splits)
         layout_form.addRow(self.layout_note)
         layout_form.addRow(self._crown_box())
@@ -1581,6 +1609,12 @@ class ShapesPanel(QWidget):
                 widths = list(getattr(spec, key))[:count]
                 if widths:
                     values[key] = widths + [widths[-1]] * (count - len(widths))
+            if any(line.kind == "custom" for line in spec.split_lines):
+                # A custom split line keeps its shape round the new seams (ADR-0070).
+                values["split_lines"] = [
+                    {"kind": line.kind, "seams": resample_seams(line.seams, count)}
+                    for line in spec.split_lines
+                ]
         ok = bool(self.controller.edit("update_shape", old, values))
         if not ok:
             self.selected = old
@@ -2925,22 +2959,37 @@ class ShapesPanel(QWidget):
                 if in_metres
                 else "Split at (% of the height)"
                 if mesh
-                else "Split at (% of the profile)"
+                else "Split at (% of the profile)",
+                "Line",
             ]
         )
         values = split_metres(spec) if in_metres else [100.0 * f for f in spec.splits]
+        kinds = self._split_kinds(spec)
         for i, v in enumerate(values):
             text = f"{v:.3f}" if in_metres else f"{v:.1f}"
-            self.splits_table.setItem(i, 0, QTableWidgetItem(text))
+            item = QTableWidgetItem(text)
+            if kinds[i] == "custom":  # the mean of its seam heights, set below
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            self.splits_table.setItem(i, 0, item)
+            box = QComboBox()
+            box.setObjectName(f"shapeSplitLine{i}")
+            for kind, label in SPLIT_LINE_LABELS.items():
+                box.addItem(label, kind)
+            box.setCurrentIndex(list(SPLIT_LINE_LABELS).index(kinds[i]))
+            box.currentIndexChanged.connect(
+                lambda _k, row=i, b=box: self.set_split_line(row, str(b.currentData()))
+            )
+            self.splits_table.setCellWidget(i, 1, box)
         self.splits_table.blockSignals(False)
+        self._fill_split_seams(spec)
         tiers = len(spec.splits) + 1
         text = (
             f"{count} {'gores' if spec.kind in ('dome', 'revolved') else 'panels'} round the "
             f"axis{' (equal)' if not spec.panel_widths else ''}"
         )
         text += f" in {tiers} tiers, A at the rim" if tiers > 1 else ", one tier"
-        if mesh and tiers > 1:
-            text += " (split across by planes square to its axis)"
+        if tiers > 1 and all(k == "circle" for k in self._split_kinds(spec)):
+            text += " (split across by planes square to its axis)" if mesh else ""
         self.layout_note.setText(text + ".")
 
     def _tag_hints(self) -> None:
@@ -3608,9 +3657,91 @@ class ShapesPanel(QWidget):
         """Set the relative widths of the gores or panels (empty: all equal)."""
         return self.set_value(("panel_widths",), [float(w) for w in widths])
 
-    def set_splits(self, fractions: list[float]) -> bool:
-        """Set the horizontal splits (fractions of the profile, sorted here)."""
-        return self.set_value(("splits",), sorted(round(float(f), 4) for f in fractions))
+    def set_splits(self, fractions: list[float], lines: list[Any] | None = None) -> bool:
+        """Set the horizontal splits (fractions of the profile) and the lines they follow
+        (None: as they are, a new split a circle), sorted together here (ADR-0070)."""
+        spec = self.spec()
+        if spec is None:
+            return False
+        if lines is None:
+            lines = [line.model_dump(mode="json") for line in spec.split_lines]
+        values = split_values(fractions, lines)
+        if not self.controller.edit("update_shape", spec.name, values):
+            self.refresh()
+            return False
+        return True
+
+    @staticmethod
+    def _split_kinds(spec: ShapeSpec) -> list[str]:
+        """The line kind of every split (circles unless set)."""
+        lines = spec.split_lines
+        return [lines[i].kind if i < len(lines) else "circle" for i in range(len(spec.splits))]
+
+    def set_split_line(self, row: int, kind: str, seams: list[float] | None = None) -> bool:
+        """Make split ``row`` follow a circle, the footprint or a custom line (seam
+        heights, fractions; default: the split's own fraction at every seam)."""
+        spec = self.spec()
+        if spec is None or not 0 <= row < len(spec.splits):
+            return False
+        lines: list[dict[str, Any]] = [
+            {
+                "kind": k,
+                "seams": list(spec.split_lines[i].seams) if i < len(spec.split_lines) else [],
+            }
+            for i, k in enumerate(self._split_kinds(spec))
+        ]
+        if kind == "custom":
+            current = lines[row]["seams"]
+            lines[row]["seams"] = seams or current or [float(spec.splits[row])] * piece_count(spec)
+        else:
+            lines[row]["seams"] = []
+        lines[row]["kind"] = kind
+        if lines == [line.model_dump(mode="json") for line in spec.split_lines]:
+            return False
+        ok = self.set_splits(list(spec.splits), lines)
+        if ok:
+            self.splits_table.setCurrentCell(row, 0)
+        return ok
+
+    def _fill_split_seams(self, spec: ShapeSpec | None) -> None:
+        """Show the selected custom split's seam heights (hidden for other lines)."""
+        row = self.splits_table.currentRow()
+        kinds = self._split_kinds(spec) if spec is not None else []
+        if spec is None or not 0 <= row < len(kinds) or kinds[row] != "custom":
+            custom = [i for i, k in enumerate(kinds) if k == "custom"]
+            row = custom[0] if custom else -1
+        show = spec is not None and row >= 0
+        self.split_seams_table.setVisible(show)
+        self.split_seams_label.setVisible(show)
+        if not show or spec is None:
+            return
+        self._split_seams_row = row
+        seams = spec.split_lines[row].seams
+        letters = [chr(ord("A") + i) for i in range(len(spec.splits) + 1)]
+        self.split_seams_label.setText(
+            f"Custom split {letters[row]}|{letters[row + 1]}: its height at every seam"
+        )
+        self.split_seams_table.blockSignals(True)
+        self.split_seams_table.setRowCount(len(seams))
+        self.split_seams_table.setVerticalHeaderLabels([f"seam {j + 1}" for j in range(len(seams))])
+        for j, f in enumerate(seams):
+            self.split_seams_table.setItem(j, 0, QTableWidgetItem(f"{100.0 * f:.1f}"))
+        self.split_seams_table.blockSignals(False)
+
+    def _split_seam_edited(self, item: QTableWidgetItem) -> None:
+        spec = self.spec()
+        row = getattr(self, "_split_seams_row", -1)
+        if spec is None or not 0 <= row < len(spec.split_lines):
+            return
+        seams = list(spec.split_lines[row].seams)
+        try:
+            seams[item.row()] = float(item.text()) / 100.0
+        except (ValueError, IndexError) as exc:
+            self.controller.editRejected.emit(f"seam {item.row() + 1}: {exc}")
+            self._fill_layout(spec)
+            return
+        if not self.set_split_line(row, "custom", seams):
+            self._fill_layout(spec)
 
     def add_split(self) -> bool:
         """Add a horizontal split in the middle of the tallest tier."""
@@ -3646,8 +3777,13 @@ class ShapesPanel(QWidget):
 
     def _splits_in_metres(self, spec: ShapeSpec) -> bool:
         """Whether the splits table shows metres along the skin (the units preference; a
-        mesh shape's splits are always shares of its height, ADR-0069)."""
-        return self.controller.position_units == "metres" and not isinstance(spec, MeshShape)
+        mesh shape's splits are always shares of its height, ADR-0069, and splits that are
+        not all circles shares of the seams, ADR-0070)."""
+        return (
+            self.controller.position_units == "metres"
+            and not isinstance(spec, MeshShape)
+            and all(k == "circle" for k in self._split_kinds(spec))
+        )
 
     def _split_edited(self, item: QTableWidgetItem) -> None:
         spec = self.spec()
@@ -3787,7 +3923,10 @@ class ShapesPanel(QWidget):
         if not isinstance(spec, RevolvedShape):
             return
         splits = move_split(spec.splits, index, split_fraction_at(spec, rho, zeta))
-        if not self.set_value(("splits",), splits):
+        values = moved_split_values(spec, index, splits)
+        if values["splits"] == list(spec.splits) or not self.controller.edit(
+            "update_shape", spec.name, values
+        ):
             self._update_form(self.spec())
 
     def _insert_profile_at(self, rho: float, zeta: float) -> None:
