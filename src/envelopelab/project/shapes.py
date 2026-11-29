@@ -25,6 +25,7 @@ from pydantic import (
     model_validator,
 )
 
+from envelopelab.curves.spec import CurveSpec
 from envelopelab.project.symmetry import MirrorLink, SymmetryAxis
 
 if TYPE_CHECKING:
@@ -254,6 +255,8 @@ class _ShapeBase(BaseModel):
             data.pop("standardize")
         if not data.get("split_lines", True):  # all circles (ADR-0070)
             data.pop("split_lines")
+        if "curve" in data and data["curve"] is None:  # a point profile (ADR-0077)
+            data.pop("curve")
         return data
 
     @model_validator(mode="after")
@@ -373,12 +376,32 @@ class TubeShape(_ShapeBase):
 
 
 class RevolvedShape(_ShapeBase):
-    """Profile ``(rho, zeta)`` points (m) revolved about the axis; number of skin gores."""
+    """Profile ``(rho, zeta)`` points (m) revolved about the axis; number of skin gores.
+
+    ``curve`` (project format 15, ADR-0077): the profile as anchors and tangent handles
+    (:class:`envelopelab.curves.CurveSpec`, open, base first); when set, ``profile`` is
+    kept equal to its anchor points and ``smooth`` is ignored; left out of the data while
+    unset."""
 
     kind: Literal["revolved"] = "revolved"
     profile: list[tuple[float, float]] = Field(min_length=2)
     gores: int = Field(default=12, ge=3, le=64)
     smooth: bool = True
+    curve: CurveSpec | None = None
+
+    @model_validator(mode="after")
+    def _curve_profile(self) -> RevolvedShape:
+        if self.curve is None:
+            return self
+        if self.curve.closed:
+            raise ValueError("curve: a revolved profile is an open curve, base first")
+        pts = [(float(a.point[0]), float(a.point[1])) for a in self.curve.anchors]
+        if abs(pts[0][1]) > 1e-9 or pts[0][0] <= 0.0:
+            raise ValueError("curve: the first anchor lies on the base circle (zeta = 0, rho > 0)")
+        if any(r <= 0.0 for r, _z in pts[:-1]) or pts[-1][0] < 0.0:
+            raise ValueError("curve: only the last anchor may lie on the axis")
+        self.profile = pts
+        return self
 
 
 class MeshShape(_ShapeBase):
@@ -601,6 +624,7 @@ def to_primitive(spec: ShapeSpec) -> Primitive:
                 **layout,  # type: ignore[arg-type]
                 **crown,  # type: ignore[arg-type]
                 **cap,
+                curve=None if spec.curve is None else spec.curve.path(),
             ),
         )
     mesh = ReferenceMesh(

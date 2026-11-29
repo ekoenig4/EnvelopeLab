@@ -118,6 +118,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import numpy as np
 from scipy.spatial import cKDTree
 
+from envelopelab.curves import BezierPath
 from envelopelab.features.builder import (
     AppendageSpec,
     ChartHole,
@@ -681,6 +682,10 @@ class Revolved:
         (:mod:`envelopelab.features.crown`, ADR-0054; None: a circle of ``cap_radius``).
         The cap is the skin inside the outline's prism along the axis, cut off and
         flattened; needs ``cap_radius`` > 0.
+    curve : BezierPath or None
+        The meridian as anchors and tangent handles (:mod:`envelopelab.curves`, ADR-0077;
+        None: ``profile`` interpolated as ``smooth`` says). When set, ``profile`` is its
+        anchor points and ``smooth`` is ignored.
     """
 
     name: str
@@ -699,6 +704,7 @@ class Revolved:
     cap_shift: float = 0.0
     cap_direction: float = 0.0
     crown: CrownShape | None = None
+    curve: BezierPath | None = None
 
     kind: PrimitiveKind = field(default="revolved", init=False)
 
@@ -744,6 +750,13 @@ class Revolved:
         return np.interp(t, arc, r), np.interp(t, arc, z)
 
     def _full_meridian(self, count: int) -> tuple[FloatArray, FloatArray]:
+        if self.curve is not None:
+            # The anchor curve, sampled densely and spaced evenly along its arc length.
+            dense = self.curve.sample(256)
+            arc = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(dense, axis=0), axis=1))])
+            t = np.linspace(0.0, arc[-1], count)
+            rho_c = np.interp(t, arc, dense[:, 0])
+            return np.clip(rho_c, 0.0, None), np.interp(t, arc, dense[:, 1])
         pts = np.asarray(self.profile, dtype=np.float64)
         chord = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])
         t = np.linspace(0.0, chord[-1], count)
@@ -2529,7 +2542,11 @@ def _developable(primitive: Primitive) -> bool:
         return False
     if isinstance(primitive, Tube):
         return True
-    if isinstance(primitive, Revolved) and len(primitive.profile) == 2:
+    if (
+        isinstance(primitive, Revolved)
+        and len(primitive.profile) == 2
+        and (primitive.curve is None or primitive.curve.is_straight(0))
+    ):
         r_b, r_t = primitive.profile[0][0], primitive.profile[1][0]
         return r_b >= r_t
     return False

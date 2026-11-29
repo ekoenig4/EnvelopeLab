@@ -220,7 +220,7 @@ def test_lines_are_saved_in_format_13_and_format_12_files_read_with_circles() ->
     spec = _spec(placement={"gore": 4, "tape_position": 6.8, "lean_deg": 20.0})
     edits.add_shape(session, spec)
     data = json.loads(dump_project(session.project))
-    assert data["format_version"] == 14
+    assert data["format_version"] == 15
     assert "split_lines" not in data["state"]["shapes"][0]
     edits.update_shape(session, "ear", {"split_lines": [{"kind": "footprint", "seams": []}]})
     data = json.loads(dump_project(session.project))
@@ -230,7 +230,7 @@ def test_lines_are_saved_in_format_13_and_format_12_files_read_with_circles() ->
     del data["state"]["shapes"][0]["split_lines"]
     data["format_version"] = 12
     old = load_project_text(json.dumps(data))
-    assert old.format_version == 14 and not old.state.shapes[0].split_lines
+    assert old.format_version == 15 and not old.state.shapes[0].split_lines
 
 
 def test_editing_helpers_keep_lines_with_their_splits() -> None:

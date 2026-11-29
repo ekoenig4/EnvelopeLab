@@ -140,6 +140,7 @@ nav:
       - ADR-0074: adr/ADR-0074-one-template-per-panel-black-and-white.md
       - ADR-0075: adr/ADR-0075-concave-profile-parts.md
       - ADR-0076: adr/ADR-0076-anchor-and-handle-curves.md
+      - ADR-0077: adr/ADR-0077-revolved-profiles-as-anchor-curves.md
 theme:
   name: material
 markdown_extensions:

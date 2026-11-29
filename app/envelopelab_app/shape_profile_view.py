@@ -42,6 +42,9 @@ SPLIT_COLOR = "#2ca02c"
 #: their marked points.
 CONCAVE_COLOR = "#f2a900"
 SNAP_PIXELS = 10.0
+#: A concave part to draw: its stretch of the outline ((rho, zeta), m) and its marked
+#: points ((rho, zeta, tooltip), m).
+ConcaveMarks = tuple[np.ndarray, list[tuple[float, float, str]]]
 
 
 class ShapeProfileView(QGraphicsView):
@@ -109,7 +112,7 @@ class ShapeProfileView(QGraphicsView):
         concave.setCapStyle(Qt.PenCapStyle.FlatCap)
         self._concave = scene.addPath(QPainterPath(), concave)
         self._concave.setZValue(-1)
-        self.concave: list[tuple[np.ndarray, list[tuple[float, float, str]]]] = []
+        self.concave: list[ConcaveMarks] = []
         self._concave_marks: list[QGraphicsItem] = []
 
     # -- data ------------------------------------------------------------------------
@@ -130,9 +133,7 @@ class ShapeProfileView(QGraphicsView):
         self._draw()
         self._fit()
 
-    def set_concave(
-        self, parts: Sequence[tuple[np.ndarray, list[tuple[float, float, str]]]]
-    ) -> None:
+    def set_concave(self, parts: Sequence[ConcaveMarks]) -> None:
         """Show the concave parts of the outline: each its stretch of the curve ((rho,
         zeta), m) and its points to snap to ((rho, zeta, tooltip), m)."""
         self.concave = [(np.asarray(o, dtype=np.float64).reshape(-1, 2), list(p)) for o, p in parts]

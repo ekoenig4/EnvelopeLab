@@ -1511,3 +1511,45 @@ def test_concave_parts_of_a_profile_are_listed_drawn_and_split_at(
     panel._split_dropped(0, near[0] + 0.004, near[1] + 0.004)
     spec = panel.spec()
     assert spec is not None and spec.splits[0] == pytest.approx(part.sharpest.fraction, abs=1e-9)
+
+
+def test_a_revolved_profile_is_converted_to_anchors_edited_and_back(
+    gore_window: MainWindow,
+) -> None:
+    """Convert to anchors (ADR-0077) shows the shared curve editor; an edit there moves
+    the profile in one undo step; Back to points returns to the point editor."""
+    from envelopelab.curves.bezier import move_anchors
+    from envelopelab.project.shapes import RevolvedShape
+
+    gore_window.show_panel("shapes")
+    panel = gore_window.shapes
+    panel.add_shape("revolved")
+    _placed(gore_window)
+    panel.editor_tabs.setCurrentIndex(1)
+    assert panel.profile_stack.currentIndex() == 0
+    session = gore_window.controller.session
+    assert session is not None
+    assert panel.convert_profile_to_curve()
+    spec = panel.spec()
+    assert isinstance(spec, RevolvedShape) and spec.curve is not None
+    assert panel.profile_stack.currentIndex() == 1
+    path = panel.curve_view.path
+    assert path is not None and len(path.anchors) == len(spec.curve.anchors)
+    # The tip stays on the axis whatever the drag (the shape's rule).
+    panel.curve_view.select([len(path.anchors) - 1])
+    held = panel.curve_view.moved_anchors(0.3, 0.0)
+    assert held.anchors[-1].point[0] == 0.0
+    depth = session.stack.index
+    panel.curve_view.commit(move_anchors(path, [0], 0.05, 0.0))  # the base, outwards
+    spec = panel.spec()
+    assert isinstance(spec, RevolvedShape) and session.stack.index == depth + 1
+    assert spec.profile[0][0] == pytest.approx(path.anchors[0].point[0] + 0.05)
+    _placed(gore_window)
+    gore_window.undo()
+    spec = panel.spec()
+    assert isinstance(spec, RevolvedShape)
+    assert spec.profile[0][0] == pytest.approx(path.anchors[0].point[0])
+    assert panel.profile_curve_to_points()
+    spec = panel.spec()
+    assert isinstance(spec, RevolvedShape) and spec.curve is None and spec.smooth
+    assert panel.profile_stack.currentIndex() == 0

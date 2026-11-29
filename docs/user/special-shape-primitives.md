@@ -121,7 +121,25 @@ in the editor next to them, and you can move the selected shape on either:
    them, about their middle, for example a bigger ball on top of a stalk. Horizontal
    splits are drawn as green lines with the tier letters between them: drag a split's
    dot along the outline to put the seam where you want it, such as at the neck between
-   a stalk and a ball. **Concave parts** (ADR-0075): where the outline curves away from
+   a stalk and a ball.
+
+   **Anchors and handles** (ADR-0077): click **Convert to anchors** (within a tolerance,
+   default 1 mm) to edit the profile as a few anchors with tangent handles instead of many
+   points, as in a vector drawing program. Square anchors are smooth, diamonds are
+   corners. Drag an anchor (its handles move with it; the **Soft radius** lets its
+   neighbours follow) or one of its round handles to shape the curve on that side; a
+   smooth anchor's other handle turns with it. Ctrl+click or drag a box to select several;
+   double-click the outline to add an anchor (the curve does not change); Delete removes
+   the selected ones; right-click an anchor to make it smooth, symmetric or a corner, or
+   the outline to make that span straight or curved. Under the editor: the anchor kind,
+   **Straight span** / **Curved span**, **Simplify** (fewer anchors within a tolerance),
+   **Scale** and **Rotate** (the selection or the whole profile) and the **Curvature
+   comb** (spikes show how sharply the outline bends, so a wiggle or a tight neck shows at
+   once). The base anchor stays on the base circle and a tip on the axis stays there.
+   Splits are dragged by their green dots on the left (mirror) side. **Back to points**
+   returns to editing points. A 32-point antenna profile becomes about 10 anchors.
+
+   **Concave parts** (ADR-0075): where the outline curves away from
    the axis (a neck: the surface is saddle-shaped there and its gores are hard to sew) it
    is drawn thick in amber, with diamonds at where the concave part starts, its sharpest
    point and where it ends. The line under the editor sums each one up (from-to in % of

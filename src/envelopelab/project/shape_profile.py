@@ -44,6 +44,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from envelopelab.curves import BezierPath, CurveSpec
 from envelopelab.features.primitives import Placement, Revolved
 from envelopelab.geometry import profile_editing
 from envelopelab.geometry.profile_editing import Falloff, FloatArray
@@ -425,3 +426,75 @@ def snap_split_fraction(
             if abs(p.fraction - fraction) <= gap:
                 best, gap = p.fraction, abs(p.fraction - fraction)
     return best
+
+
+# -- anchor curves (ADR-0077) ------------------------------------------------------------
+
+#: Default tolerance of converting a point profile to anchors, m (source: assumed; the
+#: geometry tolerance of AGENTS.md).
+CURVE_TOLERANCE = 1e-3
+#: Points a curve is written back as when a shape goes back to a point profile (source:
+#: assumed; enough for the spline through them to follow the curve within a millimetre on
+#: shapes a few metres tall).
+POINTS_FROM_CURVE = 41
+
+
+def profile_to_curve(spec: RevolvedShape, tolerance: float = CURVE_TOLERANCE) -> CurveSpec:
+    """The shape's profile (base to tip, the whole of it: not cut at a cap) as anchors and
+    handles within ``tolerance`` (m, :func:`envelopelab.curves.fit_polyline`). The base
+    anchor stays on the base circle and a tip on the axis stays there."""
+    from envelopelab.curves import fit_polyline
+
+    prim = to_primitive(spec.model_copy(update={"curve": None}))
+    if not isinstance(prim, Revolved):
+        raise TypeError(f"{spec.name!r} is not a revolved shape")
+    rho, zeta = prim._full_meridian(2001)
+    pts = np.column_stack([rho, zeta])
+    pts[0] = spec.profile[0]
+    pts[-1] = spec.profile[-1]
+    # A straight profile (two points, or smooth off) keeps its corners.
+    keep = list(range(len(spec.profile))) if not spec.smooth else []
+    if keep:
+        chord = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])
+        given = np.asarray(spec.profile, dtype=np.float64)
+        gaps = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(given, axis=0), axis=1))])
+        keep = [int(np.argmin(np.abs(chord - g / gaps[-1] * chord[-1]))) for g in gaps]
+    path = constrain_curve(
+        fit_polyline(pts, tolerance, keep=keep), on_axis=spec.profile[-1][0] <= 0.0
+    )
+    return CurveSpec.of(path)
+
+
+def curve_to_points(spec: RevolvedShape, count: int = POINTS_FROM_CURVE) -> Profile:
+    """The shape's curve written back as ``count`` profile points (a smooth spline
+    through them follows it; base first, the tip on the axis where the curve's is)."""
+    if spec.curve is None:
+        return [(float(r), float(z)) for r, z in spec.profile]
+    pts = spec.curve.path().sample(64)
+    arc = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])
+    t = np.linspace(0.0, arc[-1], count)
+    out = np.column_stack([np.interp(t, arc, pts[:, 0]), np.interp(t, arc, pts[:, 1])])
+    out[0] = pts[0]
+    out[-1] = pts[-1]
+    r, z = out[:, 0], out[:, 1]
+    return _keep_valid(r, z, bool(pts[-1, 0] <= 0.0))
+
+
+def constrain_curve(path: BezierPath, on_axis: bool) -> BezierPath:
+    """A revolved profile's rules on a curve: the first anchor on the base circle
+    (:math:`\\zeta = 0`), every anchor at least :data:`MIN_RADIUS` from the axis except a
+    last one on it, which stays on it (``on_axis``)."""
+    from dataclasses import replace as dc_replace
+
+    anchors = list(path.anchors)
+    n = len(anchors)
+    for i, a in enumerate(anchors):
+        x, y = a.point
+        if i == 0:
+            y = 0.0
+        if i == n - 1 and on_axis:
+            x = 0.0
+        else:
+            x = max(x, MIN_RADIUS)
+        anchors[i] = dc_replace(a, point=(x, y))
+    return BezierPath(tuple(anchors), path.closed)

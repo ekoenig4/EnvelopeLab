@@ -89,7 +89,7 @@ def test_older_files_have_their_holes_converted_where_they_were() -> None:
     s, theta = hole_position(spec.placement, spec.feed_holes[0], surface)
     g = float(surface.gore_position(np.array([theta]))[0])
     data = json.loads(dump_project(session.project))
-    assert data["format_version"] == 14
+    assert data["format_version"] == 15
     data["format_version"] = 13
     data["state"]["shapes"][0]["feed_holes"] = [
         {"gore": int(math.floor(g)) + 1, "tape_position": s, "across": g % 1 - 0.5, "radius": 0.06}

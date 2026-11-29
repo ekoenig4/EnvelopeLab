@@ -73,6 +73,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from envelopelab.curves import CurveSpec
 from envelopelab.export.build_pack import DEFAULT_ROLL_WIDTH, PackExtras
 from envelopelab.export.scale_model import ScaleModel
 from envelopelab.export.templates import MARGIN, roll_fit, turn_points
@@ -92,9 +93,12 @@ from envelopelab.project.shape_profile import (
     ConcavePart,
     ProfilePoint,
     concave_parts,
+    constrain_curve,
+    curve_to_points,
     insert_profile_point,
     move_split,
     profile_curve,
+    profile_to_curve,
     remove_profile_point,
     snap_split_fraction,
     split_fraction_at,
@@ -129,6 +133,7 @@ from envelopelab.project.shapes import (
 )
 from envelopelab.project.symmetry import axis_gore_label
 from envelopelab_app.controller import WorkspaceController
+from envelopelab_app.curve_editor import CurveTools
 from envelopelab_app.hints import set_hint
 from envelopelab_app.marking_view import MarkingView
 from envelopelab_app.overlay_editor import OverlayEditor
@@ -140,6 +145,7 @@ from envelopelab_app.placement_view import (
 )
 from envelopelab_app.position_editor import PositionEditor
 from envelopelab_app.refresh import Refresher
+from envelopelab_app.shape_curve_view import ShapeCurveView
 from envelopelab_app.shape_profile_view import ShapeProfileView
 from envelopelab_app.view_tools import FitButton
 
@@ -819,13 +825,23 @@ class ShapesPanel(QWidget):
         self.profile_table.itemChanged.connect(self._profile_edited)
         self.profile_box = QWidget()
         profile_layout = QVBoxLayout(self.profile_box)
+        # Two ways to edit the profile (ADR-0077): its points, or anchors and handles.
+        self._curve_of: str = ""  # the shape the curve view last showed (zoomed on a change)
+        self.profile_stack = QStackedWidget()
+        self.profile_stack.setObjectName("shapeProfileStack")
+        points_page = QWidget()
+        points_layout = QVBoxLayout(points_page)
+        points_layout.setContentsMargins(0, 0, 0, 0)
+        self.profile_stack.addWidget(points_page)
+        self.profile_stack.addWidget(self._curve_page())
+        profile_layout.addWidget(self.profile_stack, 4)
         self.profile_view = ShapeProfileView()
         self.profile_view.pointsDropped.connect(self._profile_dropped)
         self.profile_view.splitDropped.connect(self._split_dropped)
         self.profile_view.insertRequested.connect(self._insert_profile_at)
         self.profile_view.removeRequested.connect(self._remove_profile_points)
         self.profile_view.selectionChanged.connect(self._profile_selection_changed)
-        profile_layout.addWidget(self.profile_view, 3)
+        points_layout.addWidget(self.profile_view, 3)
         tools = QHBoxLayout()
         tools.addWidget(QLabel("Soft radius (m)"))
         self.profile_soft = QDoubleSpinBox()
@@ -849,7 +865,26 @@ class ShapesPanel(QWidget):
         self.profile_scale_button.clicked.connect(self._scale_profile_dialog)
         tools.addWidget(self.profile_scale_button)
         tools.addStretch(1)
-        profile_layout.addLayout(tools)
+        points_layout.addLayout(tools)
+        convert = QHBoxLayout()
+        convert.addWidget(QLabel("Anchors within"))
+        self.curve_tolerance = QDoubleSpinBox()
+        self.curve_tolerance.setObjectName("shapeCurveTolerance")
+        self.curve_tolerance.setRange(0.1, 50.0)
+        self.curve_tolerance.setDecimals(1)
+        self.curve_tolerance.setValue(1.0)
+        self.curve_tolerance.setSuffix(" mm")
+        convert.addWidget(self.curve_tolerance)
+        self.curve_convert = QPushButton("Convert to anchors")
+        self.curve_convert.setObjectName("shapeCurveConvert")
+        self.curve_convert.setToolTip(
+            "Edit the profile as a few anchors with tangent handles, fitted to it within the "
+            "tolerance (one undo step; Back to points reverses it)"
+        )
+        self.curve_convert.clicked.connect(lambda: self.convert_profile_to_curve())
+        convert.addWidget(self.curve_convert)
+        convert.addStretch(1)
+        points_layout.addLayout(convert)
         # Concave parts of the outline (ADR-0075): where each starts, its sharpest point
         # and where it ends, to put a horizontal split exactly there.
         self.concave_label = QLabel()
@@ -879,8 +914,8 @@ class ShapesPanel(QWidget):
         self.concave_split_button.clicked.connect(lambda: self.split_at_concave())
         profile_layout.addWidget(self.concave_split_button)
         self._concave_points: list[float] = []
-        profile_layout.addWidget(QLabel("Profile points, base first, axis last (m)"))
-        profile_layout.addWidget(self.profile_table, 1)
+        points_layout.addWidget(QLabel("Profile points, base first, axis last (m)"))
+        points_layout.addWidget(self.profile_table, 1)
         row_buttons = QHBoxLayout()
         add_row = QPushButton("Add point")
         add_row.clicked.connect(self._add_profile_point)
@@ -888,7 +923,7 @@ class ShapesPanel(QWidget):
         del_row.clicked.connect(self._remove_profile_point)
         row_buttons.addWidget(add_row)
         row_buttons.addWidget(del_row)
-        profile_layout.addLayout(row_buttons)
+        points_layout.addLayout(row_buttons)
 
         # -- panel layout ----------------------------------------------------------------
         self.layout_box = QWidget()
@@ -2067,16 +2102,93 @@ class ShapesPanel(QWidget):
             self._show_profile(spec)
 
     def _show_profile(self, spec: RevolvedShape) -> None:
-        """Draw ``spec``'s profile, outline and splits in the visual editor."""
+        """Draw ``spec``'s profile, outline and splits in the visual editor (its points, or
+        its anchors and handles when it has a curve)."""
         try:
-            curve = profile_curve(spec.profile, spec.smooth)
             splits = split_points(spec)
             parts = concave_parts(spec)
         except (ValueError, PrimitiveError):
-            curve, splits = np.asarray(spec.profile, dtype=np.float64), np.zeros((0, 2))
-            parts = []
-        self.profile_view.set_shape(spec.profile, spec.smooth, curve, splits)
+            splits, parts = np.zeros((0, 2)), []
+        if spec.curve is not None:
+            self.profile_stack.setCurrentIndex(1)
+            on_axis = spec.profile[-1][0] <= 0.0
+            self.curve_view.constrain = lambda p: constrain_curve(p, on_axis)
+            first = self.curve_view.path is None or self._curve_of != spec.name
+            self._curve_of = spec.name
+            self.curve_view.set_path(spec.curve.path(), fit=first)
+            self.curve_view.set_splits(splits)
+        else:
+            self.profile_stack.setCurrentIndex(0)
+            self.curve_view.set_path(None)
+            try:
+                curve = profile_curve(spec.profile, spec.smooth)
+            except ValueError:
+                curve = np.asarray(spec.profile, dtype=np.float64)
+            self.profile_view.set_shape(spec.profile, spec.smooth, curve, splits)
         self._show_concave(parts)
+
+    def _curve_page(self) -> QWidget:
+        """The profile as anchors and tangent handles (ADR-0077): the shared curve editor
+        with the shape's splits and concave parts, its tools, and Back to points."""
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.curve_view = ShapeCurveView()
+        self.curve_view.curveChanged.connect(self._curve_edited)
+        self.curve_view.splitDropped.connect(self._split_dropped)
+        layout.addWidget(self.curve_view, 3)
+        self.curve_tools = CurveTools(self.curve_view)
+        layout.addWidget(self.curve_tools)
+        back = QPushButton("Back to points")
+        back.setObjectName("shapeCurveBack")
+        back.setToolTip(
+            "Edit the profile as points again: the curve is written back as points a smooth "
+            "spline passes through (one undo step)"
+        )
+        back.clicked.connect(lambda: self.profile_curve_to_points())
+        row = QHBoxLayout()
+        row.addStretch(1)
+        row.addWidget(back)
+        layout.addLayout(row)
+        return page
+
+    def convert_profile_to_curve(self) -> bool:
+        """Edit the selected revolved shape's profile as anchors and handles, fitted to it
+        within the tolerance set (one undo step)."""
+        spec = self.spec()
+        if not isinstance(spec, RevolvedShape) or spec.curve is not None:
+            return False
+        try:
+            curve = profile_to_curve(spec, self.curve_tolerance.value() / 1000.0)
+        except (ValueError, PrimitiveError) as exc:
+            self.controller.editRejected.emit(f"{spec.name}: {exc}")
+            return False
+        self.curve_view.set_path(None)
+        return bool(
+            self.controller.edit(
+                "update_shape", spec.name, {"curve": curve.model_dump(mode="json")}
+            )
+        )
+
+    def profile_curve_to_points(self) -> bool:
+        """Edit the selected shape's profile as points again (one undo step)."""
+        spec = self.spec()
+        if not isinstance(spec, RevolvedShape) or spec.curve is None:
+            return False
+        points = [list(p) for p in curve_to_points(spec)]
+        return bool(
+            self.controller.edit(
+                "update_shape", spec.name, {"curve": None, "profile": points, "smooth": True}
+            )
+        )
+
+    def _curve_edited(self, path: Any) -> None:
+        spec = self.spec()
+        if not isinstance(spec, RevolvedShape):
+            return
+        curve = CurveSpec.of(path).model_dump(mode="json")
+        if not self.controller.edit("update_shape", spec.name, {"curve": curve}):
+            self._show_profile(spec)
 
     def _show_concave(self, parts: list[ConcavePart]) -> None:
         """List and draw the concave parts of the outline (ADR-0075)."""
@@ -2096,6 +2208,7 @@ class ShapesPanel(QWidget):
             marks.append((part.outline, pts))
             rows += [(f"{k} {what}", p) for what, p in named]
         self.profile_view.set_concave(marks)
+        self.curve_view.set_concave(marks)
         self._concave_points = [p.fraction for _w, p in rows]
         self.concave_table.setRowCount(len(rows))
         for i, (what, p) in enumerate(rows):

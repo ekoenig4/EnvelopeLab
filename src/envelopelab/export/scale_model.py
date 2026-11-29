@@ -680,6 +680,10 @@ def scale_primitive(primitive: Primitive, factor: float) -> Primitive:
             "cap_radius": primitive.cap_radius * k,
             "cap_shift": primitive.cap_shift * k,
         }
+        if primitive.curve is not None:
+            from envelopelab.curves.bezier import scale_matrix, transform
+
+            changes["curve"] = transform(primitive.curve, scale_matrix(k, k))
     elif isinstance(primitive, FreeformShape):
         mesh = primitive.mesh
         changes |= {

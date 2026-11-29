@@ -3,6 +3,13 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Added: revolved special shapes can be edited as **anchors and tangent handles** (project
+  format 15, ADR-0076, ADR-0077): **Convert to anchors** in the Profile tab fits the
+  profile within a tolerance (a 32-point antenna becomes about 10 anchors within 1 mm) and
+  shows the new shared curve editor (drag anchors or handles, soft selection, insert,
+  delete, smooth / symmetric / corner anchors, straight or curved spans, simplify, scale,
+  rotate, curvature comb). Splits and concave parts work on it; **Back to points**
+  reverses it. Shapes not converted are unchanged.
 - Added: the profile editor finds the **concave parts** of a revolved shape's outline
   (where it curves away from the axis, such as the neck between a stalk and a ball;
   ADR-0075): drawn over the outline, their start, sharpest point and end listed with % of
