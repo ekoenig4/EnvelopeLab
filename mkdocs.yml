@@ -40,6 +40,7 @@ nav:
       - Balloon coordinates: theory/balloon-coordinates.md
       - Design editing and staleness: theory/design-editing.md
       - Profile editing, segments and simplify: theory/profile-editing.md
+      - Curves (anchors and handles): theory/curves.md
       - Solved shape vs drawn profile: theory/profile-matching.md
       - Deviation from the design: theory/shape-deviation.md
       - Profile under load: theory/profile-physics.md
@@ -138,6 +139,7 @@ nav:
       - ADR-0073: adr/ADR-0073-tiled-scale-model-sheets.md
       - ADR-0074: adr/ADR-0074-one-template-per-panel-black-and-white.md
       - ADR-0075: adr/ADR-0075-concave-profile-parts.md
+      - ADR-0076: adr/ADR-0076-anchor-and-handle-curves.md
 theme:
   name: material
 markdown_extensions:
