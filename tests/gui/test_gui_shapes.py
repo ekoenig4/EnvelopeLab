@@ -1472,3 +1472,42 @@ def test_a_split_follows_a_circle_the_footprint_or_heights_set_per_seam(
     _placed(gore_window)
     kinds = [line.kind for line in session.state.shapes[0].split_lines]
     assert kinds == ["custom"]
+
+
+def test_concave_parts_of_a_profile_are_listed_drawn_and_split_at(
+    gore_window: MainWindow,
+) -> None:
+    """The profile tab lists the concave parts of a revolved shape's outline (ADR-0075),
+    draws them, and puts a split exactly at a picked point."""
+    from envelopelab.project.shape_profile import concave_parts
+    from envelopelab.project.shapes import RevolvedShape
+
+    gore_window.show_panel("shapes")
+    panel = gore_window.shapes
+    panel.add_shape("revolved")
+    _placed(gore_window)
+    panel.editor_tabs.setCurrentIndex(1)
+    assert panel.concave_table.isHidden() and "No concave parts" in panel.concave_label.text()
+    neck = [(0.44, 0.0), (0.30, 1.2), (0.30, 1.55), (0.55, 1.85), (0.6, 2.15), (0.45, 2.5)]
+    assert panel.set_value(("profile",), [[r, z] for r, z in [*neck, (0.0, 2.7)]])
+    _placed(gore_window)
+    spec = panel.spec()
+    assert isinstance(spec, RevolvedShape)
+    (part,) = concave_parts(spec)
+    assert panel.concave_table.rowCount() == 3 and not panel.concave_table.isHidden()
+    item = panel.concave_table.item(1, 0)
+    assert item is not None and item.text() == "1 sharpest"
+    assert "bends" in panel.concave_label.text()
+    assert len(panel.profile_view.snap_points()) == 3
+    # No split yet: one is added at the sharpest point; then the start moves it there.
+    assert panel.split_at_concave(1)
+    spec = panel.spec()
+    assert spec is not None and spec.splits == [round(part.sharpest.fraction, 4)]
+    assert panel.split_at_concave(0)
+    spec = panel.spec()
+    assert spec is not None and spec.splits == [round(part.start.fraction, 4)]
+    # A split let go near the sharpest point snaps onto it.
+    near = panel.profile_view.snap_points()[1]
+    panel._split_dropped(0, near[0] + 0.004, near[1] + 0.004)
+    spec = panel.spec()
+    assert spec is not None and spec.splits[0] == pytest.approx(part.sharpest.fraction, abs=1e-9)

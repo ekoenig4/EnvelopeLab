@@ -89,10 +89,14 @@ from envelopelab.project.model import SOLVER_LABELS
 from envelopelab.project.placement_map import snap
 from envelopelab.project.shape_groups import group_names
 from envelopelab.project.shape_profile import (
+    ConcavePart,
+    ProfilePoint,
+    concave_parts,
     insert_profile_point,
     move_split,
     profile_curve,
     remove_profile_point,
+    snap_split_fraction,
     split_fraction_at,
     split_points,
 )
@@ -846,6 +850,35 @@ class ShapesPanel(QWidget):
         tools.addWidget(self.profile_scale_button)
         tools.addStretch(1)
         profile_layout.addLayout(tools)
+        # Concave parts of the outline (ADR-0075): where each starts, its sharpest point
+        # and where it ends, to put a horizontal split exactly there.
+        self.concave_label = QLabel()
+        self.concave_label.setObjectName("shapeConcaveLabel")
+        self.concave_label.setWordWrap(True)
+        profile_layout.addWidget(self.concave_label)
+        self.concave_table = QTableWidget(0, 4)
+        self.concave_table.setObjectName("shapeConcaveParts")
+        self.concave_table.setHorizontalHeaderLabels(
+            ["Concave part", "% of the profile", "Radius ρ (m)", "Height ζ (m)"]
+        )
+        self.concave_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.concave_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.concave_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.concave_table.setMaximumHeight(130)
+        self.concave_table.setToolTip(
+            "Where the outline curves away from the axis (a neck): its gores are hard to "
+            "sew. Pick a row and put a split there; dragging a split near one snaps onto it."
+        )
+        profile_layout.addWidget(self.concave_table)
+        self.concave_split_button = QPushButton("Put a split at the selected point")
+        self.concave_split_button.setObjectName("shapeConcaveSplit")
+        self.concave_split_button.setToolTip(
+            "Move the nearest horizontal split onto the point picked above (or add one when "
+            "there is none); one undo step"
+        )
+        self.concave_split_button.clicked.connect(lambda: self.split_at_concave())
+        profile_layout.addWidget(self.concave_split_button)
+        self._concave_points: list[float] = []
         profile_layout.addWidget(QLabel("Profile points, base first, axis last (m)"))
         profile_layout.addWidget(self.profile_table, 1)
         row_buttons = QHBoxLayout()
@@ -2038,9 +2071,70 @@ class ShapesPanel(QWidget):
         try:
             curve = profile_curve(spec.profile, spec.smooth)
             splits = split_points(spec)
+            parts = concave_parts(spec)
         except (ValueError, PrimitiveError):
             curve, splits = np.asarray(spec.profile, dtype=np.float64), np.zeros((0, 2))
+            parts = []
         self.profile_view.set_shape(spec.profile, spec.smooth, curve, splits)
+        self._show_concave(parts)
+
+    def _show_concave(self, parts: list[ConcavePart]) -> None:
+        """List and draw the concave parts of the outline (ADR-0075)."""
+        marks = []
+        rows: list[tuple[str, ProfilePoint]] = []
+        for k, part in enumerate(parts, 1):
+            named = (("start", part.start), ("sharpest", part.sharpest), ("end", part.end))
+            pts = [
+                (
+                    p.rho,
+                    p.zeta,
+                    f"concave part {k} {what}: {100 * p.fraction:.1f} % of the profile, "
+                    f"radius {p.rho:.3f} m, height {p.zeta:.3f} m",
+                )
+                for what, p in named
+            ]
+            marks.append((part.outline, pts))
+            rows += [(f"{k} {what}", p) for what, p in named]
+        self.profile_view.set_concave(marks)
+        self._concave_points = [p.fraction for _w, p in rows]
+        self.concave_table.setRowCount(len(rows))
+        for i, (what, p) in enumerate(rows):
+            for j, text in enumerate(
+                (what, f"{100 * p.fraction:.1f}", f"{p.rho:.4f}", f"{p.zeta:.4f}")
+            ):
+                self.concave_table.setItem(i, j, QTableWidgetItem(text))
+        if parts:
+            self.concave_label.setText(
+                "Concave parts (curving away from the axis; hard to sew): "
+                + "; ".join(
+                    f"{k}: {100 * p.start.fraction:.1f}–{100 * p.end.fraction:.1f} %, "
+                    f"bends {p.bend:.0f}°, tightest radius {p.radius * 1000:.0f} mm"
+                    for k, p in enumerate(parts, 1)
+                )
+            )
+        else:
+            self.concave_label.setText(
+                "No concave parts: the outline never curves away from the axis."
+            )
+        self.concave_table.setVisible(bool(parts))
+        self.concave_split_button.setVisible(bool(parts))
+
+    def split_at_concave(self, row: int | None = None) -> bool:
+        """Put a horizontal split at concave-part point ``row`` of the table (default: the
+        selected row): the nearest split moves there, or one is added (one undo step)."""
+        spec = self.spec()
+        if row is None:
+            row = self.concave_table.currentRow()
+        if not isinstance(spec, RevolvedShape) or not 0 <= row < len(self._concave_points):
+            return False
+        target = round(self._concave_points[row], 4)
+        splits = list(spec.splits)
+        if not splits:
+            return self.set_splits([target])
+        index = min(range(len(splits)), key=lambda i: abs(splits[i] - target))
+        moved = [*splits[:index], target, *splits[index + 1 :]]
+        values = moved_split_values(spec, index, moved)
+        return bool(self.controller.edit("update_shape", spec.name, values))
 
     def _build_form(self, spec: ShapeSpec | None) -> None:
         for form in (self.form, self.holes_form):
@@ -3904,7 +3998,9 @@ class ShapesPanel(QWidget):
         spec = self.spec()
         if not isinstance(spec, RevolvedShape):
             return
-        splits = move_split(spec.splits, index, split_fraction_at(spec, rho, zeta))
+        # Let go near a concave part's start, sharpest point or end: exactly there.
+        fraction = snap_split_fraction(spec, split_fraction_at(spec, rho, zeta))
+        splits = move_split(spec.splits, index, fraction)
         values = moved_split_values(spec, index, splits)
         if values["splits"] == list(spec.splits) or not self.controller.edit(
             "update_shape", spec.name, values

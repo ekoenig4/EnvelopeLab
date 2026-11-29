@@ -121,8 +121,15 @@ in the editor next to them, and you can move the selected shape on either:
    them, about their middle, for example a bigger ball on top of a stalk. Horizontal
    splits are drawn as green lines with the tier letters between them: drag a split's
    dot along the outline to put the seam where you want it, such as at the neck between
-   a stalk and a ball. The base point stays on the base and a pointed tip stays on the
-   axis. Every drag is one undo step. The table below lists the same points (radius and
+   a stalk and a ball. **Concave parts** (ADR-0075): where the outline curves away from
+   the axis (a neck: the surface is saddle-shaped there and its gores are hard to sew) it
+   is drawn thick in amber, with diamonds at where the concave part starts, its sharpest
+   point and where it ends. The line under the editor sums each one up (from-to in % of
+   the profile, how far it bends, its tightest radius), and the table lists the three
+   points with their % of the profile, radius and height. Pick a row and click **Put a
+   split at the selected point** to move the nearest split exactly there (or add one);
+   a split dragged near a diamond snaps onto it. The base point stays on the base and a
+   pointed tip stays on the axis. Every drag is one undo step. The table below lists the same points (radius and
    height in m, base first, axis last) for typing exact values. **Feed holes & cap**: an optional feed hole in the envelope under the base
    point, the cap, and *More feed holes*, extra holes inside the footprint, placed from
    the shape's base point so they move with the shape (ADR-0071): m round the envelope

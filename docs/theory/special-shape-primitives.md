@@ -100,6 +100,26 @@ The skin is cut into \(M\) pieces between the meridians
 \( \phi_j = 2\pi j/M - \pi/M \), so piece 1 is centred on the top of the feature. Each
 meridian runs from its footprint point (\(t = 0\)) to the tip (\(t = 1\)).
 
+### Concave parts of a profile
+
+Along the skin meridian of a revolved shape, parametrised by arc length \( s \), the
+tangent turns at the rate
+
+\[
+\kappa(s) = \frac{d\theta}{ds}, \qquad \theta = \operatorname{atan2}(\zeta', \rho'),
+\]
+
+positive where the meridian turns towards the axis (convex: a ball) and negative where it
+turns away from it (concave: the neck between a stalk and a ball, where the surface is
+saddle-shaped). `concave_parts` (ADR-0075) resamples the meridian evenly (2001 points),
+smooths \( \theta \) over 1 % of the length \( S \) (the drawn curve's second
+derivative is noisy) and reports every run with \( \kappa < -1/S \) that turns at least
+5° in all: its start, its sharpest point (least \( \kappa \), with radius of curvature
+\( -1/\kappa \)) and its end, each as a split fraction \( s/S \) with its radius and
+height. A straight cone and a convex dome have none (tests); for a stalk narrowing to a
+neck then a ball the one part found lies in the neck. A split can then be put at one of
+these points exactly (`snap_split_fraction`).
+
 ### Panel layout: seam turn, panel widths and horizontal splits
 
 The layout of the pieces is the builder's choice (`seam_angles`, `split_heights`):

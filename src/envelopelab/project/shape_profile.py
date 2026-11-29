@@ -19,11 +19,28 @@ from the base circle to the tip (or the edge of a centred cap): split :math:`i` 
 arc length :math:`f_i S` (:func:`envelopelab.features.primitives.split_heights`).
 :func:`split_points` gives where they lie on the curve and :func:`split_fraction_at` the
 fraction of the curve point nearest a picked point.
+
+Concave parts (ADR-0075, :func:`concave_parts`): along the skin meridian, parametrised
+by arc length :math:`s`, the tangent turns at the rate
+
+.. math:: \\kappa(s) = \\frac{d\\theta}{ds}, \\qquad
+    \\theta = \\operatorname{atan2}(\\zeta', \\rho'),
+
+positive where the meridian turns towards the axis (a ball, a dome: convex) and negative
+where it turns away from it (the neck between a stalk and a ball): there the surface is
+saddle-shaped, curved inwards along the meridian, and its gores are hard to sew. The
+turning angle is smoothed over :data:`CONCAVE_WINDOW` of the length (the sampled curve's
+second derivative is noisy); a concave part is a run where :math:`\\kappa < -1/S` (a bend
+sharper than a circle as large as the meridian is long) turning by at least
+:data:`MIN_CONCAVE_BEND` in all. Each is reported by where it starts, its sharpest point
+and where it ends, so a split can be put exactly there (:func:`snap_split_fraction`).
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -39,7 +56,55 @@ MIN_RADIUS = 1e-3
 #: other (source: assumed; keeps every tier a sewable band while dragging).
 SPLIT_MARGIN = 0.02
 
+#: Window the meridian's turning angle is smoothed over to find its concave parts, as a
+#: fraction of the arc length (source: assumed; wider than the sampling noise of the
+#: drawn curve, narrower than a neck).
+CONCAVE_WINDOW = 0.01
+#: Least total bend of a concave part, deg (source: assumed; smaller bends sew flat).
+MIN_CONCAVE_BEND = 5.0
+#: A split dragged this close to a concave part's start, sharpest point or end snaps onto
+#: it, as a fraction of the arc length (source: assumed).
+CONCAVE_SNAP = 0.01
+
 Profile = list[tuple[float, float]]
+
+
+@dataclass(frozen=True)
+class ProfilePoint:
+    """A point of the skin meridian: its split fraction (dimensionless, of the arc length
+    from the base circle) and its radius and height, m."""
+
+    fraction: float
+    rho: float
+    zeta: float
+
+
+@dataclass(frozen=True)
+class ConcavePart:
+    """A stretch of the meridian that curves away from the axis (module docstring).
+
+    Attributes
+    ----------
+    start, sharpest, end : ProfilePoint
+        Where it starts (from the base), its most sharply curved point and where it ends.
+    bend : float
+        Total turn of the meridian over it, deg.
+    radius : float
+        Radius of curvature at its sharpest point, m.
+    outline : ndarray of shape (n, 2)
+        The meridian over it, :math:`(\\rho, \\zeta)`, m (to draw it).
+    """
+
+    start: ProfilePoint
+    sharpest: ProfilePoint
+    end: ProfilePoint
+    bend: float
+    radius: float
+    outline: FloatArray = field(default_factory=lambda: np.zeros((0, 2)), compare=False)
+
+    def points(self) -> tuple[ProfilePoint, ProfilePoint, ProfilePoint]:
+        """Its start, sharpest point and end."""
+        return self.start, self.sharpest, self.end
 
 
 def _arrays(profile: Sequence[tuple[float, float]]) -> tuple[FloatArray, FloatArray]:
@@ -277,3 +342,86 @@ def move_split(splits: Sequence[float], index: int, fraction: float) -> list[flo
     hi = (out[index + 1] if index + 1 < len(out) else 1.0) - SPLIT_MARGIN
     out[index] = min(max(float(fraction), lo), hi)
     return out
+
+
+def meridian_curvature(spec: RevolvedShape) -> tuple[FloatArray, FloatArray, FloatArray]:
+    """The skin meridian resampled evenly along its arc length, and its curvature.
+
+    Returns
+    -------
+    s : ndarray
+        Arc length from the base circle, m.
+    points : ndarray of shape (n, 2)
+        :math:`(\\rho, \\zeta)` there, m.
+    kappa : ndarray
+        Curvature :math:`d\\theta/ds`, 1/m: positive turning towards the axis (convex),
+        negative away from it (concave), smoothed over :data:`CONCAVE_WINDOW` of the
+        length.
+    """
+    pts, arc = _skin_meridian(spec)
+    length = float(arc[-1])
+    n = 2001
+    s = np.linspace(0.0, length, n)
+    xy = np.column_stack([np.interp(s, arc, pts[:, 0]), np.interp(s, arc, pts[:, 1])])
+    d = np.diff(xy, axis=0)
+    theta = np.unwrap(np.arctan2(d[:, 1], d[:, 0]))
+    # Smooth the turning angle (a moving average over the window), then differentiate.
+    w = max(3, int(round(CONCAVE_WINDOW * n)) | 1)
+    pad = np.pad(theta, (w // 2, w // 2), mode="edge")
+    smooth = np.convolve(pad, np.ones(w) / w, mode="valid")
+    mid = 0.5 * (s[1:] + s[:-1])
+    kappa: FloatArray = np.interp(s, mid, np.gradient(smooth, mid))
+    return s, xy, kappa
+
+
+def concave_parts(spec: RevolvedShape) -> list[ConcavePart]:
+    """The concave parts of a revolved shape's skin meridian, base first (module
+    docstring): where each starts, its sharpest point and where it ends, with their split
+    fractions and coordinates, its total bend and its tightest radius of curvature."""
+    s, xy, kappa = meridian_curvature(spec)
+    length = float(s[-1])
+    if length <= 0.0:
+        return []
+    concave = kappa < -1.0 / length
+    out: list[ConcavePart] = []
+    k = 0
+    n = len(s)
+    while k < n:
+        if not concave[k]:
+            k += 1
+            continue
+        j = k
+        while j + 1 < n and concave[j + 1]:
+            j += 1
+        bend = -float(np.trapezoid(kappa[k : j + 1], s[k : j + 1])) if j > k else 0.0
+        if math.degrees(bend) >= MIN_CONCAVE_BEND:
+            m = k + int(np.argmin(kappa[k : j + 1]))
+
+            def point(i: int) -> ProfilePoint:
+                return ProfilePoint(float(s[i] / length), float(xy[i, 0]), float(xy[i, 1]))
+
+            out.append(
+                ConcavePart(
+                    point(k),
+                    point(m),
+                    point(j),
+                    math.degrees(bend),
+                    float(-1.0 / kappa[m]),
+                    xy[k : j + 1].copy(),
+                )
+            )
+        k = j + 1
+    return out
+
+
+def snap_split_fraction(
+    spec: RevolvedShape, fraction: float, tolerance: float = CONCAVE_SNAP
+) -> float:
+    """``fraction`` moved onto the nearest start, sharpest point or end of a concave part
+    within ``tolerance`` (fractions of the arc length), else as it is."""
+    best, gap = float(fraction), float(tolerance)
+    for part in concave_parts(spec):
+        for p in part.points():
+            if abs(p.fraction - fraction) <= gap:
+                best, gap = p.fraction, abs(p.fraction - fraction)
+    return best

@@ -3,6 +3,11 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Added: the profile editor finds the **concave parts** of a revolved shape's outline
+  (where it curves away from the axis, such as the neck between a stalk and a ball;
+  ADR-0075): drawn over the outline, their start, sharpest point and end listed with % of
+  the profile, radius and height, and **Put a split at the selected point** puts a
+  horizontal split exactly there; a dragged split snaps onto those points.
 - Fixed: an appliqué outline corner next to the centre of a symmetric polygon is moved onto
   one mirror axis only (it was moved onto both, up to 1.75 mm instead of at most 1 mm).
 - Added: **Delete version…** in the History panel's Versions tab removes a committed
