@@ -3,6 +3,10 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Added: zoom and pan in every profile editor (envelope profile, revolved shape points
+  and anchors): the wheel zooms about the pointer, a middle drag pans, + / − zoom, and F,
+  the Fit button or a double click on empty space shows the whole profile. Edits no longer
+  refit a zoomed view.
 - Added: revolved special shapes can be edited as **anchors and tangent handles** (project
   format 15, ADR-0076, ADR-0077): **Convert to anchors** in the Profile tab fits the
   profile within a tolerance (a 32-point antenna becomes about 10 anchors within 1 mm) and

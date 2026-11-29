@@ -21,6 +21,7 @@ from PySide6.QtGui import (
     QPainterPath,
     QPen,
     QResizeEvent,
+    QWheelEvent,
 )
 from PySide6.QtWidgets import (
     QGraphicsEllipseItem,
@@ -32,6 +33,7 @@ from PySide6.QtWidgets import (
 )
 
 from envelopelab.project.shape_profile import Profile, move_profile_points, profile_curve
+from envelopelab_app.view_tools import ZoomPan
 
 HANDLE_RADIUS = 6.0  # px
 PICK_DISTANCE = 9.0  # px: how close a press must be to a point or split
@@ -47,7 +49,7 @@ SNAP_PIXELS = 10.0
 ConcaveMarks = tuple[np.ndarray, list[tuple[float, float, str]]]
 
 
-class ShapeProfileView(QGraphicsView):
+class ShapeProfileView(ZoomPan, QGraphicsView):
     """The profile of a revolved shape, edited with the mouse.
 
     * Press a point to select it (Ctrl/Shift+press adds or removes it), press empty space
@@ -58,6 +60,8 @@ class ShapeProfileView(QGraphicsView):
       ``splitDropped(index, rho, zeta)`` gives where it was let go, m.
     * Double-click the outline to add a point there: ``insertRequested(rho, zeta)``.
     * Delete or Backspace removes the selected points: ``removeRequested(indices)``.
+    * The wheel zooms about the pointer, a middle drag pans, F, the Fit button or a double
+      click on empty space shows the whole profile; edits do not refit a zoomed view.
     """
 
     pointsDropped = Signal(object)  # noqa: N815
@@ -105,6 +109,7 @@ class ShapeProfileView(QGraphicsView):
         self._handles: list[QGraphicsEllipseItem] = []
         self._split_handles: list[QGraphicsEllipseItem] = []
         self._labels: list[QGraphicsSimpleTextItem] = []
+        self.setup_zoom(self._fit)
         # Concave parts of the outline (ADR-0075): drawn over it, their start, sharpest
         # point and end marked; a dragged split snaps onto those points.
         concave = QPen(QColor(CONCAVE_COLOR), 6.0)
@@ -131,7 +136,8 @@ class ShapeProfileView(QGraphicsView):
         self.selected = [i for i in self.selected if i < len(self.profile)]
         self._preview = None
         self._draw()
-        self._fit()
+        if not self.zoomed:  # a zoomed view stays where the builder put it
+            self._fit()
 
     def set_concave(self, parts: Sequence[ConcaveMarks]) -> None:
         """Show the concave parts of the outline: each its stretch of the curve ((rho,
@@ -257,10 +263,14 @@ class ShapeProfileView(QGraphicsView):
         rect = QRectF(-1.25 * widest, -top - 0.1 * span, 2.5 * widest, (top - bottom) + 0.2 * span)
         self.scene().setSceneRect(rect)
         self.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
+        self.fitted()
 
     def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802
         super().resizeEvent(event)
-        self.fitInView(self.scene().sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+        self.keep_view_on_resize()
+
+    def wheelEvent(self, event: QWheelEvent) -> None:  # noqa: N802
+        self.zoom_event(event)
 
     # -- picking ---------------------------------------------------------------------
     def _nearest_with_distance(
@@ -300,6 +310,8 @@ class ShapeProfileView(QGraphicsView):
 
     # -- mouse and keys --------------------------------------------------------------
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if self.pan_press(event):
+            return
         if event.button() != Qt.MouseButton.LeftButton:
             super().mousePressEvent(event)
             return
@@ -326,6 +338,8 @@ class ShapeProfileView(QGraphicsView):
         event.accept()
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if self.pan_move(event):
+            return
         if self._drag == "points" and self.selected:
             r0, z0 = self._metres(self._drag_from)
             r1, z1 = self._metres(event.position())
@@ -349,6 +363,8 @@ class ShapeProfileView(QGraphicsView):
         event.accept()
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if self.pan_release(event):
+            return
         drag, self._drag = self._drag, None
         if drag == "points" and self._preview is not None:
             moved, self._preview = self._preview, None
@@ -366,6 +382,8 @@ class ShapeProfileView(QGraphicsView):
             hit = self.on_curve(event.position())
             if hit is not None:
                 self.insertRequested.emit(*hit)
+            elif self.split_at(event.position()) is None:
+                self.fit_view()  # a double click on empty space shows it all again
         event.accept()
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
@@ -373,4 +391,5 @@ class ShapeProfileView(QGraphicsView):
             self.removeRequested.emit(list(self.selected))
             event.accept()
             return
-        super().keyPressEvent(event)
+        if not self.zoom_key(event):
+            super().keyPressEvent(event)

@@ -18,7 +18,10 @@ Mouse:
 * double-click the curve to insert an anchor there (the curve does not change), press
   Delete to remove the selected anchors;
 * right-click an anchor to make it smooth, symmetric or a corner, or the curve to make a
-  span straight or curved.
+  span straight or curved;
+* the wheel zooms about the pointer, a middle drag pans, ``+``/``-`` zoom, and ``F``, the
+  Fit button or a double click on empty space shows the whole curve again; edits do not
+  refit a zoomed view.
 """
 
 from __future__ import annotations
@@ -38,6 +41,7 @@ from PySide6.QtGui import (
     QPainterPath,
     QPen,
     QResizeEvent,
+    QWheelEvent,
 )
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -73,6 +77,7 @@ from envelopelab.curves.bezier import (
 )
 from envelopelab.curves.fit import deviation
 from envelopelab.geometry.profile_editing import FALLOFFS, Falloff
+from envelopelab_app.view_tools import ZoomPan
 
 ANCHOR_SIZE = 9.0  # px
 HANDLE_SIZE = 7.0  # px
@@ -86,7 +91,7 @@ COMB_COLOR = "#9467bd"
 Constrain = Callable[[BezierPath], BezierPath]
 
 
-class CurveEditor(QGraphicsView):
+class CurveEditor(ZoomPan, QGraphicsView):
     """See module docstring.
 
     Signals
@@ -144,6 +149,7 @@ class CurveEditor(QGraphicsView):
         box = QPen(QColor(SELECTED_COLOR), 0, Qt.PenStyle.DashLine)
         self._box = scene.addRect(QRectF(), box)
         self._box.setVisible(False)
+        self.setup_zoom(self.fit, "Show the whole curve again (or press F)")
 
     # -- data --------------------------------------------------------------------------
     def set_path(self, path: BezierPath | None, fit: bool = False) -> None:
@@ -153,7 +159,7 @@ class CurveEditor(QGraphicsView):
         n = 0 if path is None else len(path.anchors)
         self.selected = [i for i in self.selected if i < n]
         self._draw()
-        if fit:
+        if fit and not self.zoomed:
             self.fit()
 
     def shown(self) -> BezierPath | None:
@@ -362,10 +368,14 @@ class CurveEditor(QGraphicsView):
         )
         self.scene().setSceneRect(rect)
         self.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
+        self.fitted()
 
     def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802
         super().resizeEvent(event)
-        self.fitInView(self.scene().sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+        self.keep_view_on_resize()
+
+    def wheelEvent(self, event: QWheelEvent) -> None:  # noqa: N802
+        self.zoom_event(event)
 
     # -- picking -----------------------------------------------------------------------
     def _metres(self, at: QPointF) -> tuple[float, float]:
@@ -428,6 +438,8 @@ class CurveEditor(QGraphicsView):
 
     # -- mouse -------------------------------------------------------------------------
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if self.pan_press(event):
+            return
         if self.path is None:
             return
         at = event.position()
@@ -457,6 +469,8 @@ class CurveEditor(QGraphicsView):
         self._box.setVisible(True)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if self.pan_move(event):
+            return
         if self._drag is None or self.path is None:
             return
         kind, base = self._drag, self._drag_base
@@ -492,6 +506,8 @@ class CurveEditor(QGraphicsView):
             self.curveDragging.emit(self._preview)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if self.pan_release(event):
+            return
         kind, self._drag = self._drag, None
         if kind is None:
             return
@@ -517,12 +533,15 @@ class CurveEditor(QGraphicsView):
         q = self.on_curve(event.position())
         if q is not None and self.anchor_at(event.position()) is None:
             self.insert(*q)
+        elif q is None and self.anchor_at(event.position()) is None:
+            self.fit_view()  # a double click on empty space shows it all again
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
         if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
             self.delete_selected()
             return
-        super().keyPressEvent(event)
+        if not self.zoom_key(event):
+            super().keyPressEvent(event)
 
     def _context(self, event: QMouseEvent) -> None:
         """Right-click: an anchor's kind, or the shape of the span under the pointer."""

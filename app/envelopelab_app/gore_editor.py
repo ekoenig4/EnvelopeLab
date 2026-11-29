@@ -12,11 +12,14 @@ from PySide6.QtGui import (
     QColor,
     QDoubleValidator,
     QIntValidator,
+    QKeyEvent,
+    QMouseEvent,
     QPainter,
     QPainterPath,
     QPen,
     QShowEvent,
     QTransform,
+    QWheelEvent,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -96,6 +99,7 @@ from envelopelab_app.refresh import Refresher
 from envelopelab_app.result_view import design_banner
 from envelopelab_app.simulation import PREVIEW, SimulationManager
 from envelopelab_app.theme import StatusBanner, StatusChip, text_style
+from envelopelab_app.view_tools import ZoomPan
 
 HANDLE_RADIUS = 6.0  # px
 
@@ -175,11 +179,13 @@ class ControlPointHandle(QGraphicsEllipseItem):
         event.accept()
 
 
-class ProfileCanvas(QGraphicsView):
+class ProfileCanvas(ZoomPan, QGraphicsView):
     """2D meridian profile (radius right, height up) with selectable control points.
 
     Click a point, Ctrl/Shift+click to add or remove points, or drag a box on empty space
-    to select several. Dragging any selected point moves the whole selection; with a soft
+    to select several. The wheel zooms about the pointer, a middle drag pans, F or the Fit
+    button shows the whole profile (:class:`~envelopelab_app.view_tools.ZoomPan`); edits do
+    not refit a zoomed view. Dragging any selected point moves the whole selection; with a soft
     radius (m, along the control polygon) the neighbours follow by the falloff
     (:mod:`envelopelab.geometry.profile_editing`). When a drag ends
     ``pointsDragged(indices, dr_m, dz_m)`` is emitted (``pointMoved(index, r_m, z_m)``
@@ -213,6 +219,7 @@ class ProfileCanvas(QGraphicsView):
         self._drag_points: tuple[np.ndarray, np.ndarray] | None = None
         self._drag_delta = (0.0, 0.0)
         self._points_extent = (1.0, 0.0, 1.0)
+        self.setup_zoom(self._fit)
         self._curve = QGraphicsPathItem()
         self._curve.setPen(QPen(QColor(HANDLE_COLOR), 0))
         self._mirror = QGraphicsPathItem()
@@ -323,7 +330,8 @@ class ProfileCanvas(QGraphicsView):
         all_r = np.concatenate([r, *(ref[1] for ref in self.references)])
         all_z = np.concatenate([z, *(ref[2] for ref in self.references)])
         self._points_extent = (float(np.max(all_r)), float(np.min(all_z)), float(np.max(all_z)))
-        self._fit()
+        if not self.zoomed:  # a zoomed view stays where the builder put it
+            self._fit()
 
     def _fit(self) -> None:
         r_pts, z_lo, z_hi = self._points_extent
@@ -336,6 +344,7 @@ class ProfileCanvas(QGraphicsView):
         )
         self.scene().setSceneRect(rect)
         self.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
+        self.fitted()
 
     def set_ghosts(
         self, ghosts: dict[str, tuple[np.ndarray, np.ndarray, QPen]], group: str = "solved"
@@ -373,7 +382,7 @@ class ProfileCanvas(QGraphicsView):
             ]
         if self.ghosts:
             self._extent = (extent[0], extent[1], extent[2])
-        if self.handles:
+        if self.handles and not self.zoomed:
             self._fit()
 
     def set_stress_load(self, load: AxisymmetricLoad | None) -> None:
@@ -719,7 +728,36 @@ class ProfileCanvas(QGraphicsView):
 
     def resizeEvent(self, event: object) -> None:  # noqa: N802
         super().resizeEvent(event)  # type: ignore[arg-type]
-        self.fitInView(self.scene().sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+        self.keep_view_on_resize()
+
+    def wheelEvent(self, event: QWheelEvent) -> None:  # noqa: N802
+        self.zoom_event(event)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if not self.pan_press(event):
+            super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if not self.pan_move(event):
+            super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if not self.pan_release(event):
+            super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if self.itemAt(event.position().toPoint()) in (None, *self._background_items()):
+            self.fit_view()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def _background_items(self) -> tuple[QGraphicsItem, ...]:
+        """Drawn lines that a double click on "empty space" may land on."""
+        return (self._axis, self._mirror, self.comb, self.seam_ticks, self.equator)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+        if not self.zoom_key(event):
+            super().keyPressEvent(event)
 
 
 NATURAL_COLOUR = "#17becf"

@@ -104,6 +104,13 @@ Drag to turn, the wheel to zoom, double click to face the selection again. With 
 View on (Preferences) these views are drawn by the graphics card. Drag the splitter
 handle to give a view more room.
 
+**Profile editors** (the envelope profile in Shape mode, a revolved shape's Profile tab,
+points or anchors): turn the **wheel** to zoom in about the pointer, **drag with the
+middle button** to pan, press **+** / **−** to zoom about the middle, and press **F**,
+click **⤢ Fit** in the corner or double click empty space to see the whole profile again.
+The left button keeps editing as before (points, anchors, handles, selection boxes), at
+any zoom, and edits leave a zoomed view where it is.
+
 The number keys follow the numeric-keypad views of common 3D programs, and they work on
 the number row too. They act when the 3D view or its panel has the keyboard focus (click
 the view first). Stepping by gores keeps a seam or a gore centre in the same place on the
