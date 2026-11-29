@@ -2923,6 +2923,8 @@ class ShapesPanel(QWidget):
             [
                 "Split at (m along the skin from the rim)"
                 if in_metres
+                else "Split at (% of the height)"
+                if mesh
                 else "Split at (% of the profile)"
             ]
         )
@@ -2931,16 +2933,14 @@ class ShapesPanel(QWidget):
             text = f"{v:.3f}" if in_metres else f"{v:.1f}"
             self.splits_table.setItem(i, 0, QTableWidgetItem(text))
         self.splits_table.blockSignals(False)
-        for widget in (self.splits_table, self.add_split_button, self.remove_split_button):
-            widget.setEnabled(not mesh)
         tiers = len(spec.splits) + 1
         text = (
             f"{count} {'gores' if spec.kind in ('dome', 'revolved') else 'panels'} round the "
             f"axis{' (equal)' if not spec.panel_widths else ''}"
         )
         text += f" in {tiers} tiers, A at the rim" if tiers > 1 else ", one tier"
-        if mesh:
-            text += "; a mesh shape's panels cannot be split across"
+        if mesh and tiers > 1:
+            text += " (split across by planes square to its axis)"
         self.layout_note.setText(text + ".")
 
     def _tag_hints(self) -> None:
@@ -3615,7 +3615,7 @@ class ShapesPanel(QWidget):
     def add_split(self) -> bool:
         """Add a horizontal split in the middle of the tallest tier."""
         spec = self.spec()
-        if spec is None or isinstance(spec, MeshShape):
+        if spec is None:
             return False
         edges = [0.0, *spec.splits, 1.0]
         gaps = [b - a for a, b in zip(edges, edges[1:], strict=False)]
@@ -3645,8 +3645,8 @@ class ShapesPanel(QWidget):
             self._fill_layout(spec)
 
     def _splits_in_metres(self, spec: ShapeSpec) -> bool:
-        """Whether the splits table shows metres along the skin (the units preference;
-        a mesh shape has no splits)."""
+        """Whether the splits table shows metres along the skin (the units preference; a
+        mesh shape's splits are always shares of its height, ADR-0069)."""
         return self.controller.position_units == "metres" and not isinstance(spec, MeshShape)
 
     def _split_edited(self, item: QTableWidgetItem) -> None:

@@ -265,13 +265,18 @@ def test_invalid_shape_layouts_are_refused(update: dict[str, object], message: s
         DomeShape.model_validate(data)
 
 
-def test_mesh_shapes_cannot_be_split_across() -> None:
+def test_mesh_shapes_take_increasing_splits() -> None:
+    """Mesh shapes are split across too (ADR-0069); the fractions must still increase."""
     mesh = ellipsoid_mesh(0.2, 0.15, 0.25, -0.05, rings=8, segments=12)
     spec = mesh_shape(
         "Blob", mesh.vertices, mesh.triangles, ShapePlacement(gore=3, tape_position=4)
     )
-    with pytest.raises(ValueError, match="cannot be split across"):
-        MeshShape.model_validate(spec.model_dump() | {"splits": [0.5]})
+    assert MeshShape.model_validate(spec.model_dump() | {"splits": [0.4, 0.7]}).splits == [
+        0.4,
+        0.7,
+    ]
+    with pytest.raises(ValueError, match="splits"):
+        MeshShape.model_validate(spec.model_dump() | {"splits": [0.7, 0.4]})
 
 
 def test_old_project_shapes_read_with_the_default_layout() -> None:

@@ -156,8 +156,11 @@ in the editor next to them, and you can move the selected shape on either:
      tiers are sewn edge to edge and the pieces are named with their tier letter, `A` at
      the rim: `Ear-G3A`, `Ear-G3B`, … A split must lie above the footprint all round (a
      leaning shape's footprint climbs up one side); the shape says so if it does not.
-     Splitting a large piece is the way to make it fit the print roll. Mesh shapes take
-     the seam turn and widths but cannot be split across.
+     Splitting a large piece is the way to make it fit the print roll. A **mesh shape**
+     is split across by planes square to its axis, in per cent of the height of its top
+     (where the axis leaves the mesh) above the base point (ADR-0069): the split must lie
+     above the footprint all round and below the cap, and the shape says between which
+     percentages if it does not.
    * **Where the panels meet (crown)** sets where the pieces meet at the top.
 
      **Where the panels meet** is the point every gore runs to (the centre of the cap).

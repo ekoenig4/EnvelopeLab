@@ -226,12 +226,19 @@ def designed_display(design: PrimitiveDesign, rows: int = 60, per_piece: int = 1
         obj = designed_object(design)
         cen = obj.vertices[obj.triangles].mean(axis=1)
         seams = [np.asarray(p.x[p.left], dtype=np.float64) for p in panels]
+        # Horizontal splits (ADR-0069): each upper-tier panel's bottom.
+        seams += [np.asarray(p.x[p.rim], dtype=np.float64) for p in panels if p.tier > 0]
         cap = getattr(skin, "cap", None)
         tip = None
         if cap is not None:
             tip = np.asarray(skin.cap_mask, dtype=bool)
             seams.append(np.asarray(cap.x[[*cap.top, cap.top[0]]], dtype=np.float64))
-        return ShapeDisplay(obj.vertices, obj.triangles, _piece_of(design, cen, tip), m, seams, rim)
+        tier = None
+        if getattr(skin, "heights", ()):  # the display's points are the skin's own
+            tier = np.asarray(skin.tier_of(cen), dtype=np.int64)
+        return ShapeDisplay(
+            obj.vertices, obj.triangles, _piece_of(design, cen, tip), m, seams, rim, tier
+        )
     # Parametric skin: a grid whose columns start on the first seam, so every piece is a
     # whole number of columns (designed_object's grid starts at phi = 0).
     cols = m * per_piece

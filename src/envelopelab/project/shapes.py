@@ -134,9 +134,10 @@ class _ShapeBase(BaseModel):
         first (empty: all equal). ``[2, 1, 1]`` makes piece 1 half the shape.
     splits : list of float
         Horizontal splits: where every gore or panel is cut across, as fractions of the
-        profile's length from the base circle to the tip, increasing in (0, 1). The tiers
-        are sewn edge to edge; their pieces are labelled ``A`` (at the rim), ``B``, ...
-        Not for mesh shapes.
+        profile's length from the base circle to the tip (a mesh shape: of the height of
+        its top above the base point along its axis, ADR-0069), increasing in (0, 1). The
+        tiers are sewn edge to edge; their pieces are labelled ``A`` (at the rim), ``B``,
+        ...
     crown_seam_offset_deg : float or None
         Where the seams meet the cap (or the tip) round the axis: the seam turn there, deg,
         as ``seam_offset_deg`` at the rim (None: the same as at the rim). The seams turn
@@ -224,8 +225,6 @@ class _ShapeBase(BaseModel):
             b <= a for a, b in zip(self.splits, self.splits[1:], strict=False)
         ):
             raise ValueError("splits: fractions must increase within (0, 1)")
-        if self.splits and getattr(self, "kind", None) == "mesh":
-            raise ValueError("splits: a mesh shape's panels cannot be split across")
         if self.crown_panel_widths and len(self.crown_panel_widths) != count:
             raise ValueError(
                 f"crown_panel_widths: {len(self.crown_panel_widths)} widths for {count} gores "
@@ -547,7 +546,16 @@ def to_primitive(spec: ShapeSpec) -> Primitive:
         np.asarray(spec.triangles, dtype=np.int64),
         spec.source,
     )
-    shape = FreeformShape(spec.name, placement, mesh, spec.panels, marks, rc, **layout)  # type: ignore[arg-type]
+    shape = FreeformShape(
+        spec.name,
+        placement,
+        mesh,
+        spec.panels,
+        marks,
+        rc,
+        splits=splits,
+        **layout,  # type: ignore[arg-type]
+    )
     if spec.crown_shape is not None:
         shape = dataclasses.replace(shape, crown=crown_of(spec))
     if spec.cap_across or spec.cap_up:

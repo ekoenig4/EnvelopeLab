@@ -815,6 +815,11 @@ class FreeformShape:
     crown : CrownShape or None
         Shape of the cap seen from above round where the panels meet (ADR-0054; None: a
         circle of ``cap_radius``); needs ``cap_radius`` > 0.
+    splits : tuple of float
+        Horizontal splits (ADR-0069): every panel is cut across by planes square to the
+        axis at these fractions of the height of the top (where the axis leaves the mesh)
+        above the base point, increasing in (0, 1), giving tiers ``A`` (at the rim),
+        ``B``, ...; each must lie above the footprint and below the cap.
     """
 
     name: str
@@ -827,6 +832,7 @@ class FreeformShape:
     panel_widths: tuple[float, ...] = ()
     seam_centre: tuple[float, float] = (0.0, 0.0)
     crown: CrownShape | None = None
+    splits: tuple[float, ...] = ()
 
     kind: PrimitiveKind = field(default="mesh", init=False)
 
@@ -861,6 +867,9 @@ class FreeformShape:
             raise PrimitiveError(f"{self.name}: cap radius must not be negative")
         if not all(math.isfinite(float(c)) for c in self.seam_centre):
             raise PrimitiveError(f"{self.name}: the meeting point must be a number")
+        f = list(self.splits)
+        if any(not 0.0 < v < 1.0 for v in f) or any(b <= a for a, b in zip(f, f[1:], strict=False)):
+            raise PrimitiveError(f"{self.name}: splits must increase within (0, 1)")
         _check_layout(self)
 
     @property
@@ -869,11 +878,6 @@ class FreeformShape:
         meeting point's fractions are given in, ADR-0052)."""
         v = np.asarray(self.mesh.vertices, dtype=np.float64)
         return float(np.hypot(v[:, 0], v[:, 1]).max())
-
-    @property
-    def splits(self) -> tuple[float, ...]:
-        """Horizontal splits (none: a mesh shape's panels are not split across)."""
-        return ()
 
 
 Primitive = Dome | Tube | Revolved | FreeformShape
@@ -3172,7 +3176,7 @@ def _extra_feed_holes(
 
 
 def _checks(design: PrimitiveDesign, pieces: list[_Piece], tol: float) -> list[DesignCheck]:
-    p, skin, surface = design.primitive, design._skin, design.surface
+    p, surface = design.primitive, design.surface
     out: list[DesignCheck] = []
 
     def check(
@@ -3228,7 +3232,8 @@ def _checks(design: PrimitiveDesign, pieces: list[_Piece], tol: float) -> list[D
             worst_pair = max(worst_pair, abs(_length(a.edges["right"]) - _length(b.edges["left"])))
             phi = pieces[ja].phi_b
             seam3d = (
-                skin.seam_length(j + 1)
+                # This tier's part of the seam on the mesh (the right side of the panel).
+                float(pieces[ja].arc(pieces[ja].right, True)[-1])  # type: ignore[attr-defined]
                 if isinstance(p, FreeformShape)
                 else _length(pieces[ja].skin.at(t, np.full(len(t), phi)))
             )
@@ -4033,6 +4038,9 @@ def _design_freeform(
     for k, panel in enumerate(flat_pieces):
         cap = k == len(skin.panels)
         finished, edges = cap_outline(panel) if cap else panel_outline(panel)
+        if not cap and panel.tier > 0:
+            # Above the rim tier the bottom is a split, sewn to the top of the piece below.
+            edges["bottom"] = edges.pop("rim")
         e3 = panel.x[panel.tri]
         ef = panel.flat[panel.tri]
         for a, b in ((0, 1), (1, 2), (2, 0)):
@@ -4044,7 +4052,7 @@ def _design_freeform(
         )
         pieces.append(
             CutPiece(
-                label=f"{shape.name}-TIP" if cap else _piece_label(shape, k),
+                label=f"{shape.name}-TIP" if cap else _piece_label(shape, panel.index, panel.tier),
                 finished=finished,
                 cut=cut_outline(finished, seam_allowance),
                 rim=edges.pop("rim", None),
@@ -4052,7 +4060,8 @@ def _design_freeform(
                 surface_area=area,
                 seam_points=skin.cap_seam_points() if cap else (),
                 role="tip" if cap else "panel",
-                index=0 if cap else k,
+                tier=0 if cap else panel.tier,
+                index=0 if cap else panel.index,
             )
         )
 

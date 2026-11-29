@@ -251,12 +251,13 @@ def skin_length(spec: ShapeSpec) -> float:
     Raises
     ------
     ValueError
-        For a mesh shape (its panels cannot be split across).
+        For a mesh shape (its splits are shares of its height along its axis, not of a
+        skin meridian, ADR-0069).
     """
     from envelopelab.project.shapes import MeshShape, to_primitive
 
     if isinstance(spec, MeshShape):
-        raise ValueError("a mesh shape's panels cannot be split across")
+        raise ValueError("a mesh shape's splits are given in per cent of its height")
     rho, zeta = to_primitive(spec).meridian()  # type: ignore[union-attr]
     return float(np.sum(np.hypot(np.diff(rho), np.diff(zeta))))
 

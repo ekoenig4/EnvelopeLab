@@ -1395,3 +1395,30 @@ def test_standardize_panels_is_a_shape_setting_the_twin_follows(
     session.undo()
     spec = panel.spec(name)
     assert spec is not None and spec.standardize
+
+
+def test_a_mesh_shape_is_split_across_in_the_layout_tab(
+    gore_window: MainWindow, tmp_path: Path
+) -> None:
+    """Mesh shapes take horizontal splits (ADR-0069): the splits table is enabled, in per
+    cent of the height, and Add split cuts every panel into tiers A and B."""
+    from envelopelab.project.shapes import MeshShape
+
+    gore_window.show_panel("shapes")
+    mesh = ellipsoid_mesh(0.25, 0.2, 0.3, -0.05, rings=10, segments=16)
+    path = write_obj_scene(tmp_path / "pod.obj", [MeshObject("pod", mesh.vertices, mesh.triangles)])
+    panel = gore_window.shapes
+    assert panel.import_mesh(path) == "pod"
+    _placed(gore_window)
+    assert isinstance(panel.spec(), MeshShape)
+    assert panel.splits_table.isEnabled() and panel.add_split_button.isEnabled()
+    header = panel.splits_table.horizontalHeaderItem(0)
+    assert header is not None and "% of the height" in header.text()
+    assert panel.add_split()
+    spec = panel.spec()
+    assert spec is not None and spec.splits == [0.5]
+    design = _placed(gore_window).placed("pod")
+    assert design is not None
+    labels = [p.label for p in design.pieces]
+    assert "pod-P1A" in labels and "pod-P1B" in labels
+    assert "2 tiers" in panel.layout_note.text()

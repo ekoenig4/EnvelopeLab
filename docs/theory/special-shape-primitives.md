@@ -142,8 +142,9 @@ Unequal widths make the wide gores more distorted (the distortion of a gore grow
 its width squared, see below); the narrowest piece sets the automatic cap diameter
 \( d = w_{top} \sum w / (\pi \min w) \).
 
-Mesh shapes take the seam turn and panel widths (the cut half-planes move with them) but
-no horizontal splits: their panels must stay discs from the footprint to the pole.
+Mesh shapes take the seam turn and panel widths (the cut half-planes move with them), and
+horizontal splits by planes square to their axis ([below](#horizontal-splits-of-a-mesh-shape),
+ADR-0069).
 
 ### Crown layout: seam angles at the crown and a moved cap
 
@@ -348,6 +349,30 @@ one loop turning once round the axis. The point where the axis leaves the mesh (
 *pole*) is inserted as a vertex. The skin is then cut along the half-planes
 \( \phi_j = 2\pi j/M - \pi/M \), so every panel is a disc bounded by the footprint, two seams
 and the pole (or the cap's edge, see [Caps](#caps)).
+
+### Horizontal splits of a mesh shape
+
+A mesh shape has no meridian, so its splits are heights along its axis (ADR-0069): split
+\( i \) at fraction \( f_i \) is the plane
+
+\[
+(\mathbf{x} - \mathbf{P}_0)\cdot\mathbf{a} = h_i = f_i\,H, \qquad
+H = (\mathbf{x}_{pole} - \mathbf{P}_0)\cdot\mathbf{a},
+\]
+
+square to the axis \( \mathbf{a} \) through the base point \( \mathbf{P}_0 \), with
+\( H \) the height of the pole (where the seam line leaves the mesh). The clipped and
+seam-cut skin is cut along every plane (the same edge cut as the seams, both sides kept),
+each triangle goes to the tier of its centre's height, and each tier's panel is checked to
+be a disc bounded by its bottom (the footprint at the rim tier, else the split below), its
+two seams and its top (the split above, or at the top tier the cap's edge or the pole) and
+flattened as above, so both sides of every split keep their 3D length. A split must lie
+above the footprint all round (\( h_i > \max z_{rim} + 0.01H \); a leaning shape's
+footprint climbs up one side) and below the cap (\( h_i < \min z_{cap} - 0.01H \));
+otherwise the shape says between which percentages it may lie. The sub-model shares the
+nodes of every split between the pieces above and below it (seams `split 1`, ...), as for
+the parametric shapes. Splitting changes no designed surface: the pieces' 3D areas add
+up to the unsplit skin's (a test).
 
 **Moved meeting point (ADR-0053).** With plan fractions \( (a, u) \) the seam line is moved
 off the axis to \( \mathbf{c} = \mathbf{P}_0 + R\,(u\,\mathbf{b}_1 - a\,\mathbf{b}_2) \),

@@ -3,6 +3,11 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Added: mesh-form special shapes can be split across into tiers, like revolved profiles
+  (ADR-0069): **Add split** in the layout tab cuts every panel by a plane square to the
+  shape's axis, in per cent of its height (pieces `P3A`, `P3B`, ...). The patterns, checks,
+  simulation, 3D view, sewing guide and build pack follow; a split below the footprint or
+  into the cap is refused with the allowed range.
 - Changed: each special shape's `<shape>-build.pdf` is now a **sewing guide** (ADR-0068):
   a cut table (which template each piece is cut from, as printed or turned over, and its
   rim page), a seam map (every piece flat with every edge numbered), and every seam in
