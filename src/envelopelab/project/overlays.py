@@ -235,12 +235,17 @@ def symmetric_polygon(
     """
     c = np.asarray(chain, dtype=np.float64).reshape(-1, 2).copy()
     # A corner within AXIS_SNAP of a mirror axis lies on it (so it and its mirror image
-    # are one corner, not two a rounding error apart).
-    for angle in (90.0, 90.0 + 180.0 / axes):
-        d = np.array([math.cos(math.radians(angle)), math.sin(math.radians(angle))])
-        along = c @ d
-        near = np.abs(c[:, 0] * d[1] - c[:, 1] * d[0]) < AXIS_SNAP
-        c[near] = along[near, None] * d
+    # are one corner, not two a rounding error apart). A corner near both axes (next to
+    # the centre) goes onto the nearer one only, so no corner moves more than AXIS_SNAP.
+    dirs = [
+        np.array([math.cos(math.radians(a)), math.sin(math.radians(a))])
+        for a in (90.0, 90.0 + 180.0 / axes)
+    ]
+    off = np.column_stack([np.abs(c[:, 0] * d[1] - c[:, 1] * d[0]) for d in dirs])
+    nearest = np.argmin(off, axis=1)
+    for k, d in enumerate(dirs):
+        near = (nearest == k) & (off[:, k] < AXIS_SNAP)
+        c[near] = (c[near] @ d)[:, None] * d
     mirror = _reflection(90.0 + 180.0 / axes)
     pts: list[FloatArray] = []
     owners: list[tuple[int, FloatArray]] = []
