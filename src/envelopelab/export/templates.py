@@ -5,11 +5,11 @@ Every template is written in the pack's ``print/`` folder (:data:`PRINT_DIR`, pa
 names below are relative to it. Every piece to cut gets its own PDF, as a builder cuts
 them (ADR-0038), except identical special-shape skin pieces, which share one (below):
 
-* ``<slug>-panel-<R>.pdf``: envelope row ``R``, clean (cut once per gore);
-* ``<slug>-panel-<R>-gore-<g>.pdf``: the panel ``R`` of gore ``g`` when a special shape
-  is sewn on it or a feed hole is cut in it: the same panel with that panel's footprint
-  lines, side ticks, numbered match marks and feed holes drawn on (every shape's marks
-  on that panel), to mark one cut panel before assembly;
+* ``<slug>-panel-<R>.pdf``: envelope row ``R`` (cut once per gore), printed once
+  (ADR-0074): every gore's special-shape and overlay markings for the row are drawn on
+  it, each labelled with its shape and gore (footprint lines, side ticks, numbered match
+  marks, feed holes), to mark each cut panel of those gores before assembly; a half-gore
+  row's two halves each carry the markings on their side;
 * ``<slug>-parachute-panel.pdf``, ``<slug>-parachute-centre.pdf``: the parachute pieces;
 * ``<slug>-<shape>-<piece>.pdf``: every skin piece of every special shape, except that
   identical pieces share one template (pack format 6, ADR-0066): pieces whose outlines
@@ -38,16 +38,17 @@ centred and turned to fit the printable area, the header, legend and calibration
 laid out in that area round a small piece, and a footer with the scale and paper; a piece
 larger than the printable area is drawn on a page grown to hold it and said so in red.
 
-A page shows the cut outline (solid), the sewn outline (dotted), feature marks in red
-(footprint lines, match marks, feed holes, side ticks), the finished widths and height in
-blue, the panel letter, cut count, fabric and finished size, the panel colours when the
-design has them (a swatch per colour and which gores or pieces to cut in each, ADR-0055;
-preceded by a ``%COLOURS <line>`` comment), the warp (UP) arrow, a legend, and two
-calibration lines, across and along the page. Their labels are generated
-from the lengths that draw them; each line is preceded by a ``%CAL L T`` or ``%CALV L T``
-comment in the page stream so that :mod:`envelopelab.export.qa` can measure it, and each
-page by ``%PAGE <sheet> 1 1 <turn> <marking sheets drawn over it>``.
-"""
+A page shows the cut outline (solid), the sewn outline (dotted), each marking in its own
+dash pattern and match-mark symbol (footprint lines, match marks, feed holes, side
+ticks; :data:`FEATURE_STYLES`, so the page reads in black and white, ADR-0074), the
+finished widths and height as dimension lines with end ticks, the panel letter, cut
+count, fabric and finished size, the panel colours when the design has them (a swatch
+per colour and which gores or pieces to cut in each, ADR-0055; preceded by a ``%COLOURS
+<line>`` comment), the warp (UP) arrow, a legend, and two calibration lines, across and
+along the page. Their labels are generated from the lengths that draw them; each line is
+preceded by a ``%CAL L T`` or ``%CALV L T`` comment in the page stream so that
+:mod:`envelopelab.export.qa` can measure it, and each page by ``%PAGE <sheet> 1 1 <turn>
+<marking sheets drawn over it>``."""
 
 from __future__ import annotations
 
@@ -79,6 +80,7 @@ CAL_LENGTHS = (0.5, 0.3, 0.2, 0.1)  # m, the longest that fits is drawn
 #: Note lines drawn under a page's header (the sheet's first notes; all are in its DXF).
 MAX_NOTES = 8
 BLACK = (0.0, 0.0, 0.0)
+RGB = tuple[float, float, float]
 GREY = (0.35, 0.38, 0.42)
 RED = (0.8, 0.1, 0.1)
 BLUE = (0.11, 0.37, 0.71)
@@ -106,7 +108,8 @@ class Overlay:
     marks: list[tuple[float, float, str]] = field(default_factory=list)
     ticks: list[FloatArray] = field(default_factory=list)
     source: str = ""  # the marking sheet drawn
-    #: Lines to cut along (solid red): a standardized piece's own trim line (ADR-0067).
+    #: Lines to cut along (heavy dash-dot): a standardized piece's own trim line
+    #: (ADR-0067).
     trims: list[FloatArray] = field(default_factory=list)
     #: Where the label goes (m; None: the middle of the lines).
     label_at: tuple[float, float] | None = None
@@ -120,8 +123,8 @@ class TemplatePage:
     title: str
     overlays: list[Overlay] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
-    #: The gore of a page drawn for one panel of a row (its marking page; None: every
-    #: gore's): the page shows that panel's colour only.
+    #: The gore of a page drawn for one panel of a row (None: every gore's; no pack page
+    #: is drawn for one gore since ADR-0074): the page shows that panel's colour only.
     gore: int | None = None
 
     def colours(self) -> list[tuple[str | None, list[int]]]:
@@ -169,6 +172,60 @@ def _overlay(marking: Sheet) -> Overlay:
         list(marking.ticks),
         marking.name,
     )
+
+
+def _marking_notes(marks: Sequence[Sheet], count: int, letter: str) -> list[str]:
+    """The notes of a row template that carries special-shape marks (ADR-0074): which
+    shape is marked on which gore's panel, and the shapes' own marking notes."""
+    from envelopelab.export.build_pack import wrap_list
+
+    if not marks:
+        return []
+    where = [f"{m.name.split('-mark-')[0]} on gore {m.piece.split()[1]}" for m in marks]
+    notes = wrap_list(
+        f"MARKINGS (mark each on its own gore's panel only, of the {count} panels {letter}):",
+        list(dict.fromkeys(where)),
+    )
+    for m in marks:
+        notes += [n for n in m.notes if n not in notes]
+    return notes
+
+
+def _clip_overlay(ov: Overlay, side: str) -> Overlay | None:
+    """The part of a row's marking on one half of a half-gore panel (``side`` "left":
+    x <= 0, "right": x >= 0; m): lines cut at the centre seam, holes and marks by their
+    centres. None when nothing of it lies on that half."""
+    sign = -1.0 if side == "left" else 1.0
+
+    def keep(x: float) -> bool:
+        return sign * x >= -1e-9
+
+    def clip(line: FloatArray) -> list[FloatArray]:
+        pts = np.asarray(line, dtype=np.float64)
+        out: list[list[FloatArray]] = [[]]
+        for a, b in zip(pts[:-1], pts[1:], strict=True):
+            ina, inb = keep(float(a[0])), keep(float(b[0]))
+            if ina:
+                out[-1].append(a)
+            if ina != inb:
+                t = float(a[0]) / (float(a[0]) - float(b[0]))
+                cross = a + t * (b - a)
+                out[-1].append(cross)
+                if ina:
+                    out.append([])
+        if len(pts) and keep(float(pts[-1][0])):
+            out[-1].append(pts[-1])
+        return [np.asarray(run) for run in out if len(run) >= 2]
+
+    lines = [run for ln in ov.lines for run in clip(ln)]
+    trims = [run for ln in ov.trims for run in clip(ln)]
+    ticks = [t for t in ov.ticks if all(keep(float(q[0])) for q in np.asarray(t))]
+    holes = [h for h in ov.holes if keep(h[0])]
+    cuts = [h for h in ov.hole_cuts if keep(h[0])]
+    marks = [m for m in ov.marks if keep(m[0])]
+    if not (lines or trims or ticks or holes or cuts or marks):
+        return None
+    return Overlay(ov.label, lines, holes, cuts, marks, ticks, ov.source, trims, ov.label_at)
 
 
 def _rim_pages(stem: str, first: Sheet, others: Sequence[Sheet]) -> list[TemplateFile]:
@@ -250,8 +307,8 @@ def _rim_pages(stem: str, first: Sheet, others: Sequence[Sheet]) -> list[Templat
             notes=[
                 f"MARK ONLY: RIM {k} of {len(pieces)} pieces cut from "
                 f"{stem}-{piece_name(first.name)}.pdf",
-                "lay it on the cut piece, sides on its sides; mark the rim (dashed red) and the "
-                "match marks; trim along the solid red line",
+                "lay it on the cut piece, sides on its sides; mark the rim (dashed) and the "
+                "match marks; trim along the heavy dash-dot TRIM line",
             ]
             + (
                 wrap_list(
@@ -316,46 +373,34 @@ def template_files(name: str, sheets: Sequence[Sheet]) -> list[TemplateFile]:
         letter = _letter(row)
         pieces = row_pieces_of(sheets, row)
         halved = pieces != [row]
+        # Every shape's marks on this row, gore by gore, drawn on the one template
+        # (ADR-0074): each is labelled with its shape and gore.
+        marks = [
+            m
+            for g in sorted(g for (r, g) in by_panel if r == letter)
+            for m in by_panel[(letter, g)]
+        ]
+        overlays = [_overlay(m) for m in marks]
+        notes = _marking_notes(marks, row.cut_count, letter)
+        shapes = sorted({m.name.split("-mark-")[0] for m in marks})
+        marked = f", marked for {', '.join(shapes)}" if shapes else ""
         if not halved:
             files.append(
                 TemplateFile(
                     f"{stem}-panel-{letter}.pdf",
-                    f"panel {letter}, cut {row.cut_count}",
-                    [TemplatePage(row, f"PANEL {letter}")],
+                    f"panel {letter}, cut {row.cut_count}{marked}",
+                    [TemplatePage(row, f"PANEL {letter}", overlays, notes)],
                 )
             )
         for half in pieces if halved else []:
             side = half.name.rsplit("-", 2)[-2]  # envelope-row-C-left-half
+            # A half gore carries the marks on its side of the centre seam.
+            own = [o for o in (_clip_overlay(ov, side) for ov in overlays) if o is not None]
             files.append(
                 TemplateFile(
                     f"{stem}-panel-{letter}-{side}-half.pdf",
-                    f"panel {letter} {side} half (half gore), cut {half.cut_count}",
-                    [TemplatePage(half, f"PANEL {letter} - {side.upper()} HALF")],
-                )
-            )
-        for gore in sorted(g for (r, g) in by_panel if r == letter):
-            marks = by_panel[(letter, gore)]
-            shapes = sorted({m.name.split("-mark-")[0] for m in marks})
-            notes = [
-                f"MARK ONLY: one of the {row.cut_count} panels {letter} - the one for gore "
-                f"{gore}; mark it before the envelope is assembled"
-                + ("; sew its two halves together first" if halved else "")
-            ]
-            for m in marks:
-                notes += [n for n in m.notes if n not in notes]
-            files.append(
-                TemplateFile(
-                    f"{stem}-panel-{letter}-gore-{gore}.pdf",
-                    f"panel {letter} of gore {gore}, marked for {', '.join(shapes)}",
-                    [
-                        TemplatePage(
-                            row,
-                            f"PANEL {letter} - GORE {gore}",
-                            [_overlay(m) for m in marks],
-                            notes,
-                            gore,
-                        )
-                    ],
+                    f"panel {letter} {side} half (half gore), cut {half.cut_count}{marked}",
+                    [TemplatePage(half, f"PANEL {letter} - {side.upper()} HALF", own, notes)],
                 )
             )
     for s in sheets:
@@ -750,6 +795,101 @@ def dimensions(sheet: Sheet) -> list[tuple[str, float]]:
     return out
 
 
+#: Dash pattern of the sew (finished) line: dots (pt; ADR-0074).
+SEW_DASH = (1.0, 2.0)
+#: Dash pattern of a trim line: heavy dash-dot (pt; ADR-0074).
+TRIM_DASH = (10.0, 3.0, 2.0, 3.0)
+#: Line patterns (pt) and mark symbols of the markings on one page, in order, so that
+#: each shape's sewing line and marks are told apart without colour (ADR-0074).
+FEATURE_STYLES: tuple[tuple[tuple[float, ...], str], ...] = (
+    ((6.0, 3.0), "cross"),
+    ((2.0, 2.0), "x"),
+    ((8.0, 2.0, 2.0, 2.0), "circle"),
+    ((12.0, 4.0), "square"),
+    ((6.0, 2.0, 1.5, 2.0, 1.5, 2.0), "triangle"),
+    ((3.0, 1.5), "diamond"),
+)
+
+
+def _inside(points: FloatArray, outline: FloatArray) -> np.ndarray:
+    """Which ``points`` (m) lie inside the closed ``outline`` (m; even-odd rule)."""
+    x, y = points[:, 0][:, None], points[:, 1][:, None]
+    ax, ay = outline[:, 0], outline[:, 1]
+    bx, by = np.roll(ax, -1), np.roll(ay, -1)
+    crosses = (ay > y) != (by > y)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        at = ax + (y - ay) * (bx - ax) / (by - ay)
+    out: np.ndarray = (np.count_nonzero(crosses & (x < at), axis=1) % 2) == 1
+    return out
+
+
+def _label_point(points: FloatArray, outline: FloatArray) -> FloatArray:
+    """Where a marking's label goes (m): the middle of its points that lie on the piece
+    (a footprint line crosses several panels: the label goes on this one's part), else
+    their mean."""
+    pts = np.asarray(points, dtype=np.float64)
+    on = pts[_inside(pts, np.asarray(outline, dtype=np.float64))]
+    if not len(on):
+        out: FloatArray = pts.mean(axis=0)
+        return out
+    mean = on.mean(axis=0)
+    picked: FloatArray = on[int(np.argmin(np.hypot(*(on - mean).T)))]
+    return picked
+
+
+def _has_marks(ov: Overlay) -> bool:
+    """Whether a marking draws anything (a shared piece's entry draws nothing)."""
+    return bool(ov.lines or ov.holes or ov.hole_cuts or ov.marks or ov.ticks or ov.trims)
+
+
+def _symbol(canvas: PdfCanvas, kind: str, x: float, y: float, r: float) -> None:
+    """A mark symbol of half-size ``r`` (pt) centred on ``(x, y)``: its centre is the
+    mark (a cross's crossing, a circle's or square's middle)."""
+    if kind == "cross":
+        canvas.line(x - r, y, x + r, y, color=RED, width=0.8)
+        canvas.line(x, y - r, x, y + r, color=RED, width=0.8)
+        return
+    if kind == "x":
+        canvas.line(x - r, y - r, x + r, y + r, color=RED, width=0.8)
+        canvas.line(x - r, y + r, x + r, y - r, color=RED, width=0.8)
+        return
+    if kind == "circle":
+        a = np.linspace(0.0, 2 * math.pi, 25)
+        canvas.polygon(
+            list(zip(x + 0.8 * r * np.cos(a), y + 0.8 * r * np.sin(a), strict=True)),
+            stroke=RED,
+            width=0.8,
+        )
+    elif kind == "square":
+        q = 0.7 * r
+        canvas.polygon(
+            [(x - q, y - q), (x + q, y - q), (x + q, y + q), (x - q, y + q)], stroke=RED, width=0.8
+        )
+    elif kind == "triangle":
+        canvas.polygon(
+            [(x - r, y - 0.6 * r), (x + r, y - 0.6 * r), (x, y + r)], stroke=RED, width=0.8
+        )
+    else:  # diamond
+        canvas.polygon([(x, y - r), (x + r, y), (x, y + r), (x - r, y)], stroke=RED, width=0.8)
+    canvas.line(x - 0.25 * r, y, x + 0.25 * r, y, color=RED, width=0.6)  # the centre
+    canvas.line(x, y - 0.25 * r, x, y + 0.25 * r, color=RED, width=0.6)
+
+
+def _end_ticks(
+    canvas: PdfCanvas,
+    a: tuple[float, float],
+    b: tuple[float, float],
+    h: float,
+    colour: RGB = BLUE,
+) -> None:
+    """Short ticks square to the line ``ab`` at both ends (a dimension line; pt)."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    n = math.hypot(dx, dy) or 1.0
+    nx, ny = -dy / n * h, dx / n * h
+    for x, y in (a, b):
+        canvas.line(x - nx, y - ny, x + nx, y + ny, color=colour, width=0.8)
+
+
 def write_template_pdf(
     tfile: TemplateFile,
     path: str | Path,
@@ -1025,38 +1165,60 @@ def _draw_page(
         p(float(x), float(y)) for x, y in a
     ]
     canvas.polygon(pts(sheet.cut), stroke=BLACK, width=1.0)
-    canvas.polygon(pts(sheet.finished), stroke=GREY, width=0.6, dash=(3.0, 3.0))
+    canvas.polygon(pts(sheet.finished), stroke=GREY, width=0.7, dash=SEW_DASH)
     ang = np.linspace(0.0, 2 * math.pi, 73)
     overlays = [Overlay("", sheet.lines, sheet.holes, sheet.hole_cuts, sheet.marks, sheet.ticks)]
     overlays += tpage.overlays
-    for ov in overlays:
+    # Each marking with something to draw gets its own line pattern and mark symbol, so
+    # the shapes on one panel are told apart in black and white (ADR-0074).
+    styled = [ov for ov in overlays if _has_marks(ov)]
+    placed: list[tuple[float, float]] = []
+    for k, ov in enumerate(styled):
+        dash, symbol = FEATURE_STYLES[k % len(FEATURE_STYLES)]
         for ln in ov.lines:
-            canvas.polygon(pts(ln), stroke=RED, width=0.9, dash=(6.0, 3.0), closed=False)
-        for x, y, r in ov.holes:
+            canvas.polygon(pts(ln), stroke=RED, width=1.1, dash=dash, closed=False)
+        for x, y, r in ov.holes:  # the finished edge of a feed hole, in the pattern
             ring = np.column_stack((x + r * np.cos(ang), y + r * np.sin(ang)))
-            canvas.polygon(pts(ring), stroke=RED, width=0.9)
-        for x, y, r in ov.hole_cuts:
+            canvas.polygon(pts(ring), stroke=RED, width=0.9, dash=dash)
+        for x, y, r in ov.hole_cuts:  # where the hole is cut: solid
             if r > 0.0:
                 ring = np.column_stack((x + r * np.cos(ang), y + r * np.sin(ang)))
                 canvas.polygon(pts(ring), stroke=BLACK, width=0.8)
         for seg in ov.ticks:
             (ax, ay), (bx, by) = pts(seg)
-            canvas.line(ax, ay, bx, by, color=RED, width=0.8)
+            canvas.line(ax, ay, bx, by, color=RED, width=0.9)
         for x, y, text in ov.marks:
             cx, cy = p(x, y)
-            canvas.line(cx - 4 * u, cy, cx + 4 * u, cy, color=RED, width=0.8)
-            canvas.line(cx, cy - 4 * u, cx, cy + 4 * u, color=RED, width=0.8)
+            _symbol(canvas, symbol, cx, cy, 4 * u)
             canvas.text(cx + 6 * u, cy + 6 * u, text, size=3 * u, color=RED)
         for ln in ov.trims:
-            canvas.polygon(pts(ln), stroke=RED, width=1.0, closed=False)
-        if ov.label and ov.lines:
+            canvas.polygon(pts(ln), stroke=BLACK, width=1.6, dash=TRIM_DASH, closed=False)
+        if ov.label and (ov.lines or ov.marks or ov.holes):
+            # On its line, else among its marks, else beside its feed hole (a panel that
+            # only has a shape's hole still says whose it is).
+            if ov.lines:
+                source = ov.lines
+            elif ov.marks:
+                source = [np.asarray([(a, b) for a, b, _t in ov.marks])]
+            else:
+                source = [np.asarray([(x, y - 1.15 * r) for x, y, r in ov.holes])]
             centre = (
                 np.asarray(ov.label_at)
                 if ov.label_at is not None
-                else np.vstack(ov.lines).mean(axis=0)
+                else _label_point(np.vstack(source), sheet.finished)
             )
             lx, ly = p(float(centre[0]), float(centre[1]))
-            canvas.text(lx - 1.8 * u * len(ov.label), ly, ov.label.upper(), size=4 * u, color=RED)
+            text = ov.label.upper()
+            # Labels of markings at the same place (two shapes on different gores at
+            # the same height) are stacked, not written over each other.
+            while any(
+                abs(ly - qy) < 6 * u and abs(lx - qx) < 2.2 * u * len(text) for qx, qy in placed
+            ):
+                ly -= 6 * u
+            placed.append((lx, ly))
+            x0 = lx - 1.8 * u * len(text)
+            _symbol(canvas, symbol, x0 - 5 * u, ly + 1.5 * u, 2.5 * u)
+            canvas.text(x0, ly, text, size=4 * u, bold=True, color=RED)
     for x, y, text in sheet.texts:
         tx, ty = p(x, y)
         canvas.text(tx - 1.3 * u * len(text), ty - 1.5 * u, text, size=3 * u)
@@ -1073,12 +1235,14 @@ def _draw_page(
                 p(float(b[0]), float(b[1]) + inset),
             )
             canvas.line(ax, ay, bx, by, color=BLUE, width=0.8)
+            _end_ticks(canvas, (ax, ay), (bx, by), 3 * u)
             mx, my = (ax + bx) / 2, (ay + by) / 2
             canvas.text(mx - 8 * u, my + 2 * u, f"{value * MM:.0f} mm", size=4 * u, color=BLUE)
         else:
             x = float(hi[0]) - min(0.06, 0.15 * float(hi[0] - lo[0]))
             (ax, ay), (bx, by) = p(x, float(lo[1])), p(x, float(hi[1]))
             canvas.line(ax, ay, bx, by, color=BLUE, width=0.8)
+            _end_ticks(canvas, (ax, ay), (bx, by), 3 * u)
             label = f"{value * MM:.0f} mm"
             canvas.text(
                 (ax + bx) / 2 - 2.4 * u * len(label), (ay + by) / 2, label, 4 * u, color=BLUE
@@ -1144,19 +1308,34 @@ def _draw_page(
         ns = min(3 * u, 0.8 * span_x / max(len(note), 1) / 0.52)
         lowest = top - (hs + 1.2 * ns) * (j + 1 + shift)
         canvas.text(cx - 0.26 * ns * len(note), lowest, note, ns, color=GREY)
-    legend = [
-        ("CUT LINE - cut here", BLACK, None),
-        ("SEW LINE - finished (dotted)", GREY, (3.0, 3.0)),
-        ("RED - feature marks", RED, (6.0, 3.0)),
-        ("BLUE - finished dimensions", BLUE, None),
+    # The legend names every line by its pattern (it reads in black and white).
+    legend: list[tuple[str, RGB, Sequence[float] | None, float, str | None]] = [
+        ("CUT LINE (solid) - cut here", BLACK, None, 1.0, None),
+        ("SEW LINE (dotted) - finished outline", GREY, SEW_DASH, 0.7, None),
     ]
+    for k, ov in enumerate(styled):
+        dash, symbol = FEATURE_STYLES[k % len(FEATURE_STYLES)]
+        what = ov.label.upper() if ov.label else "MARKS"
+        legend.append((f"{what} - its line and numbered marks", RED, dash, 1.1, symbol))
+    if any(ov.hole_cuts or ov.holes for ov in styled):
+        legend.append(
+            ("FEED HOLE - solid circle: cut; patterned: finished edge", BLACK, None, 0.8, None)
+        )
+    if any(ov.trims for ov in styled):
+        legend.append(("TRIM LINE (heavy dash-dot) - trim to here", BLACK, TRIM_DASH, 1.6, None))
+    legend.append(("DIMENSION (end ticks) - finished size, mm", BLUE, None, 0.8, "ticks"))
     lx = cx - 0.30 * span_x
     # Below the notes (many notes push the legend down).
     first = min(top - 20 * u, lowest - 5 * u)
-    for j, (text, colour, dash) in enumerate(legend):
+    for j, (text, colour, line_dash, width, key) in enumerate(legend):
         y = first - 4 * u * j
-        canvas.polygon([(lx, y + u), (lx + 14 * u, y + u)], stroke=colour, dash=dash, closed=False)
-        canvas.text(lx + 16 * u, y, text, size=3 * u, color=colour)
+        a, b = (lx, y + u), (lx + 14 * u, y + u)
+        canvas.polygon([a, b], stroke=colour, width=width, dash=line_dash, closed=False)
+        if key == "ticks":
+            _end_ticks(canvas, a, b, 2 * u, colour)
+        elif key is not None:
+            _symbol(canvas, key, lx + 7 * u, y + u, 1.8 * u)
+        canvas.text(lx + 16 * u, y, text, size=3 * u, color=BLACK if colour == RED else colour)
     # Calibration lines across and along the page, inside the piece; their labels come
     # from the lengths that draw them.
     across, tick = calibration(0.4 * span_x / PT_PER_M)

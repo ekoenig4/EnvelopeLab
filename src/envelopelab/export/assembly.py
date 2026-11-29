@@ -395,7 +395,7 @@ def write_envelope_assembly(ctx: PackContext, path: Path) -> Path:
     if marks:
         panels = sorted({(m.name.rsplit("-", 1)[1], int(m.piece.split()[1])) for m in marks})
         doc.frame(
-            f"Mark {len(panels)} panels for the special shapes (red lines) before sewing",
+            f"Mark {len(panels)} panels for the special shapes (labelled lines) before sewing",
             marked_frame(by_letter, marks),
         )
     doc.frame(

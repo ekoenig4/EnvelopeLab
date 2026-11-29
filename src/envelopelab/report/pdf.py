@@ -92,11 +92,12 @@ class PdfCanvas:
         fill: RGB | None = None,
         stroke: RGB | None = None,
         width: float = 0.5,
-        dash: tuple[float, float] | None = None,
+        dash: Sequence[float] | None = None,
         closed: bool = True,
     ) -> None:
         """Draw a polygon (closed unless ``closed`` is False), filled and/or stroked, with
-        an optional dash pattern (on, off; points)."""
+        an optional dash pattern (on, off, ... lengths; points: ``(6, 3)`` dashes,
+        ``(8, 2, 2, 2)`` dash-dot)."""
         if len(points) < 2:
             return
         path = [f"{points[0][0]:.2f} {points[0][1]:.2f} m"]
@@ -110,9 +111,8 @@ class PdfCanvas:
             ops.append("{:.3f} {:.3f} {:.3f} RG {:.2f} w".format(*stroke, width))
         op = "B" if fill is not None and stroke is not None else ("f" if fill is not None else "S")
         if dash is not None:
-            self._ops.append(
-                " ".join(["q", f"[{dash[0]:.2f} {dash[1]:.2f}] 0 d", *ops, *path, op, "Q"])
-            )
+            pattern = " ".join(f"{d:.2f}" for d in dash)
+            self._ops.append(" ".join(["q", f"[{pattern}] 0 d", *ops, *path, op, "Q"]))
             return
         self._ops.append(" ".join(ops + path + [op]))
 

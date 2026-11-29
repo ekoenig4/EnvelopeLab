@@ -59,7 +59,7 @@ def test_a_tiled_model_pack_prints_every_piece_on_paper_sized_sheets(tmp_path: P
     export_build_pack(DESIGN, [], out, scale_model=model)
     assert check_pack(out) == []
     index = json.loads((out / "cad" / "index.json").read_text())
-    assert index["format"] == "envelopelab-build-pack/7"
+    assert index["format"] == "envelopelab-build-pack/8"
     assert index["scale_model"]["tile"] is True
     assert index["scale_model"]["tile_overlap_mm"] == pytest.approx(10.0)
     paper = {(round(LETTER.width * PT_PER_M), round(11.0 * 0.0254 * PT_PER_M))}

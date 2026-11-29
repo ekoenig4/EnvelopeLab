@@ -184,7 +184,7 @@ def build_steps(ctx: PackContext, p: PrimitiveDesign) -> list[tuple[str, str]]:
             "face up and the template printed side up on it (printed side down where the "
             "table says TURNED OVER); mark each piece with its label, its edge names (LEFT, "
             "RIGHT, TOP, BOTTOM or RIM) and the numbered match marks. A piece with a rim page: "
-            "lay the rim page on it, mark its rim and trim along the solid red line.",
+            "lay the rim page on it, mark its rim and trim along the heavy dash-dot TRIM line.",
         ),
         (
             "MARK THE ENVELOPE",

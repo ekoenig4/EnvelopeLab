@@ -114,11 +114,11 @@ def test_every_piece_has_its_own_whole_page_pdf(pack: Path) -> None:
         for s in index["sheets"]
         if s["kind"] == "marking"
     }
-    # One file per piece, except identical skin pieces that share one (ADR-0066), plus
-    # one per envelope panel that carries marks; one page per file, never split.
+    # One file per piece, except identical skin pieces that share one (ADR-0066); the
+    # marks go on the row's own template (ADR-0074); one page per file, never split.
     shared = [s for s in cut if s.get("shares_template_of")]
-    assert shared and all(s["kind"] == "skin piece" for s in shared)
-    assert len(index["templates"]) == len(cut) - len(shared) + len(marked_panels)
+    assert shared and all(s["kind"] == "skin piece" for s in shared) and marked_panels
+    assert len(index["templates"]) == len(cut) - len(shared)
     for s in shared:
         page = next(t for t in index["templates"] if t["file"] == s["template"])["pages"][0]
         assert Path(s["file"]).stem in page["markings"]
@@ -140,12 +140,15 @@ def test_every_piece_has_its_own_whole_page_pdf(pack: Path) -> None:
     row = next(s for s in index["sheets"] if s["file"] == "cad/envelope-row-C.dxf")
     assert max(w, h) / PT_PER_M * 1000 >= row["finished_height_mm"]
     assert max(w, h) / PT_PER_M * 1000 >= row["finished_width_mm"]
-    # The clean row panel, and one marked panel per gore that carries the ear's marks.
-    clean = next(t for t in index["templates"] if t["file"].endswith("-panel-D.pdf"))
-    assert clean["pages"][0]["markings"] == []
-    gore3 = next(t for t in index["templates"] if t["file"].endswith("-panel-D-gore-3.pdf"))
-    assert gore3["pages"][0]["markings"] == ["ear-mark-G3-D"]
-    assert any(t["file"].endswith("-panel-D-gore-4.pdf") for t in index["templates"])
+    # One template per row (ADR-0074): it carries the ear's marks of every gore it
+    # crosses, each labelled; no separate marked copies.
+    row_d = [t for t in index["templates"] if "-panel-D" in t["file"]]
+    assert [t["file"].rsplit("/", 1)[1] for t in row_d] == ["generic-panel-D.pdf"]
+    marks = row_d[0]["pages"][0]["markings"]
+    assert "ear-mark-G3-D" in marks and "ear-mark-G4-D" in marks
+    content = _page_boxes(pack / row_d[0]["file"])[0][2]
+    assert "EAR - GORE 3" in content and "EAR - GORE 4" in content
+    assert not any("-gore-" in t["file"] for t in index["templates"])
     # Every special-shape skin piece is cut from a template: its own, or the first
     # identical piece's.
     names = {t["file"].split("generic-", 1)[1] for t in index["templates"]}

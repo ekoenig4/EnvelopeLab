@@ -94,9 +94,8 @@ model says nothing about the full-size envelope's strength
 | `<name>-lift-chart.pdf` / `.csv` | [Lift charts](lift-charts.md): the load the balloon floats at the top-temperature limit, the top temperature a load needs, and the ceiling, over ambient temperature and altitude; points above the limit are shaded and marked |
 | `<name>-build-log.pdf` | Sign-off sheets for the floor: panel cutting, each special shape, the turning vents, and the parachute, rigging and final inspection |
 | `print/` | **Everything to print, and nothing else**: every 1:1 template below. Send this folder to the printer (or the print shop) |
-| `print/<name>-panel-A.pdf`, `print/<name>-panel-B.pdf`, … | Cutting the envelope: one PDF per panel, the whole panel at 1:1 on one page |
+| `print/<name>-panel-A.pdf`, `print/<name>-panel-B.pdf`, … | Cutting and marking the envelope: one PDF per panel, the whole panel at 1:1 on one page, printed once. Where special shapes, feed holes or overlays sit on a row, their sewing lines, numbered marks and feed holes are drawn on that row's PDF, each labelled with its shape and gore (`EAR - GORE 3`): mark each only on the cut panel of the gore named |
 | `print/<name>-panel-C-left-half.pdf`, `print/<name>-panel-C-right-half.pdf`, … | Rows cut as **half gores** (Shape mode, *Panels and print roll*): one PDF per half instead of the panel's; cut each once per gore and sew each pair together along the centre seam first (the sewing schedule lists these seams first) |
-| `print/<name>-panel-H-gore-3.pdf`, … | Marking: one PDF per envelope panel that carries a special shape or a feed hole, with the lines where the shape is sewn on, the numbered marks and the feed holes drawn on it |
 | `<name>-assembly-envelope.pdf`, `<name>-assembly-<shape>.pdf` | Building: picture instructions, step by step, for the base envelope and for each special shape |
 | `<name>-<shape>-3d.html` | Each special shape in 3D, designed and inflated, with its simulation's metrics |
 | `print/<name>-<shape>-G1.pdf`, … | Cutting each special shape: one PDF per distinct skin piece, the whole piece at 1:1. Identical pieces share one (below) |
@@ -116,10 +115,17 @@ model says nothing about the full-size envelope's strength
 | `<name>-3d.html` | Looking at it: open it in any browser, offline |
 
 
+**Black-and-white printing.** Every template reads without colour (ADR-0074): the cut
+line is solid, the sew line dotted, each special shape or overlay marked on a panel has
+its own dash pattern and match-mark symbol (cross, x, circle, square, triangle, diamond)
+shown next to its label and in the legend, a feed hole's cut circle is solid and its
+finished edge patterned, a trim line is heavy dash-dot, and dimension lines have end
+ticks. Colours are kept as a second cue on a colour printer.
+
 **Panel colours.** When the design has [panel colours](panel-colours.md), every envelope
 panel PDF says under its header how many to cut in each colour and for which gores
 (`colours: cut 3 in #c00000 (gores 1, 5, 9), 9 with no colour (gores 2, 3, …)`, with a
-swatch per colour), a marking page names the colour of its one panel, and every special
+swatch per colour), and every special
 shape's skin piece names its colour. The DXFs carry the same line under their header and
 `cad/index.json` lists the colours of every sheet. The 3D view shows the colours.
 

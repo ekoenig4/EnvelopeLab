@@ -10,6 +10,10 @@ folder, `print/`, and nothing else is: the files to send for printing are that f
 From format 6 (`envelopelab-build-pack/6`, ADR-0066) identical special-shape skin pieces
 share one template, so fewer files are printed. From format 7 (`envelopelab-build-pack/7`,
 ADR-0073) a scale-model piece larger than the paper may be split across several sheets.
+From format 8 (`envelopelab-build-pack/8`, ADR-0074) each envelope row is printed once: the
+special shapes' and overlays' markings of every gore are drawn on the row's template,
+labelled with their shape and gore, and every template reads in black and white (each
+marking in its own dash pattern and match-mark symbol, the legend by pattern).
 
 **1:1 templates** (`envelopelab.export.templates`), in `print/` (format 3 and 4: at the
 top level): **one PDF per piece, one page each** (ADR-0038), except that identical
@@ -18,10 +22,9 @@ special-shape skin pieces share one (format 6, below):
 | File | Content |
 |---|---|
 | `print/<slug>-panel-<R>.pdf` | Envelope row `R`, clean, cut once per gore |
-| `print/<slug>-panel-<R>-gore-<g>.pdf` | The panel `R` of gore `g` when a shape is sewn on it or a feed hole is cut in it: the same panel with that panel's footprint lines, side ticks, numbered match marks and feed holes (every shape's marks on that panel), *mark only* (ADR-0039) |
 | `print/<slug>-parachute-panel.pdf`, `print/<slug>-parachute-centre.pdf` | The parachute radial panel and centre panel |
 | `print/<slug>-<shape>-<piece>.pdf` | Every skin piece of every special shape (e.g. `print/<slug>-eye-G1.pdf`, `print/<slug>-horn-TIP.pdf`); a template shared by identical pieces is named after the first of them |
-| `print/<slug>-<overlay>-overlay.pdf` | Every overlay (appliqué, ADR-0056), cut once; its outline is marked on the panel pages of every panel it crosses (`<slug>-panel-<R>-gore-<g>.pdf`) |
+| `print/<slug>-<overlay>-overlay.pdf` | Every overlay (appliqué, ADR-0056), cut once; its outline is marked, labelled with its gore, on the template of every row it crosses (`<slug>-panel-<R>.pdf`) |
 
 The page is the piece's cut outline plus 20 mm, so the **whole piece is on one page,
 never split**. From format 4 (ADR-0042) the page is in the print roll's frame: **the page
@@ -236,8 +239,7 @@ cuts in each colour: `colour` (`#rrggbb`, or `null` for no colour chosen), `coun
 `numbers`, the gores (envelope rows; both halves of a half-gore row alike) or the piece
 number round the shape (skin pieces; a tip or cap is piece 1). Each half of a half-gore
 row lists its own half's colours (the half's own colour, else the panel's). Marking and parachute
-sheets have none. A template page drawn for one panel (a marking page) records its
-`gore` in `templates[].pages[]`. The planning documents then add
+sheets have none. The planning documents then add
 `<slug>-colour-plan.pdf` (the gores and the shapes' pieces in their colours, and the
 cloth per colour) and `<slug>-colour-cloth.csv` (`colour`, `pieces`, `finished_area_m2`,
 `cut_area_m2`; `no colour chosen` last, the parachute included, so the totals equal the

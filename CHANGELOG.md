@@ -3,6 +3,12 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Changed: the build pack prints each envelope panel once (pack format 8, ADR-0074): the
+  special shapes', feed holes' and overlays' markings of every gore are drawn on the
+  row's template, each labelled with its shape and gore, instead of a full extra copy of
+  the panel per gore. Every template now reads in black and white: each marking has its
+  own line pattern and match-mark symbol, the sew line is dotted, trim lines are heavy
+  dash-dot, dimension lines have end ticks, and the legend names lines by pattern.
 - Added: scale-model packs can split pieces larger than the paper across several sheets
   (pack format 7, ADR-0073): tick *Split pieces larger than the paper across several
   sheets* and print a larger model on the same paper. Sheets overlap by 10 mm with dashed

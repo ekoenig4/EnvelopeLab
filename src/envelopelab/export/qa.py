@@ -21,7 +21,7 @@
 * panel colours (ADR-0055): a sheet's colours account for every piece it cuts (their
   counts add up to the cut count, each gore or piece once, the counts match the numbers
   listed), and the DXF label and every template page of the sheet print the colour line
-  generated from the index entry (``%COLOURS`` comment; a gore's marking page: that
+  generated from the index entry (``%COLOURS`` comment; a page drawn for one gore: that
   gore's colour);
 * format 7 (ADR-0073): a scale-model piece split across sheets is on numbered tiles 1 to
   n, each naming its sheet (``%TILE`` comment), one sheet of the paper with its own
@@ -563,12 +563,14 @@ ROLL_FRAME_FORMATS = (
     "envelopelab-build-pack/5",
     "envelopelab-build-pack/6",
     "envelopelab-build-pack/7",
+    "envelopelab-build-pack/8",
 )
 #: Pack formats with every template in the print folder (ADR-0064).
 PRINT_FOLDER_FORMATS = (
     "envelopelab-build-pack/5",
     "envelopelab-build-pack/6",
     "envelopelab-build-pack/7",
+    "envelopelab-build-pack/8",
 )
 
 

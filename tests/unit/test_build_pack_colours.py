@@ -111,9 +111,10 @@ def test_dxf_and_template_print_the_colour_line(pack: Path) -> None:
     page = next(pack.glob(f"print/*-panel-{ROWS[-1]}.pdf"))
     (_w, _h, content) = _page_boxes(page)[0]
     assert "%COLOURS colours: cut 3 in #c00000" in content
-    # The marking page of one panel names that panel's colour only.
-    marked = next(pack.glob(f"print/*-panel-{ROWS[3]}-gore-3.pdf"))
-    assert "%COLOURS colour of this panel (gore 3): #0070c0" in _page_boxes(marked)[0][2]
+    # A row with shape marks is still one template, with the row's colours by gore.
+    assert not list(pack.glob(f"print/*-panel-{ROWS[3]}-gore-*.pdf"))
+    marked = next(pack.glob(f"print/*-panel-{ROWS[3]}.pdf"))
+    assert "cut 1 in #0070c0 (gore 3)" in _page_boxes(marked)[0][2]
 
 
 def test_colour_plan_and_cloth_table(pack: Path) -> None:

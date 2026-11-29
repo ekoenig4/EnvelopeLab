@@ -136,6 +136,7 @@ nav:
       - ADR-0071: adr/ADR-0071-feed-holes-from-the-base-point.md
       - ADR-0072: adr/ADR-0072-placements-follow-the-envelope.md
       - ADR-0073: adr/ADR-0073-tiled-scale-model-sheets.md
+      - ADR-0074: adr/ADR-0074-one-template-per-panel-black-and-white.md
 theme:
   name: material
 markdown_extensions:
