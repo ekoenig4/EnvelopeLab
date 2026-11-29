@@ -5,6 +5,9 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 - Fixed: an appliqué outline corner next to the centre of a symmetric polygon is moved onto
   one mirror axis only (it was moved onto both, up to 1.75 mm instead of at most 1 mm).
+- Added: **Delete version…** in the History panel's Versions tab removes a committed
+  version from the project (asks first; logged in the provenance; the current design is
+  unchanged).
 - Changed: the build pack prints each envelope panel once (pack format 8, ADR-0074): the
   special shapes', feed holes' and overlays' markings of every gore are drawn on the
   row's template, each labelled with its shape and gore, instead of a full extra copy of

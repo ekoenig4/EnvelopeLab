@@ -12,6 +12,10 @@ in the undo history. Nothing is edited by hand in JSON.
   design; *Restore* is itself undoable.
 * **Versions** (Edit ▸ Commit version…) give the design a new `version_id` whose parent is
   the previous one, with a message. *Check out* returns to a committed version.
+  *Delete version…* (History panel, Versions tab) removes the selected version from the
+  project after asking: it cannot be undone, the current design is not changed, and the
+  removal is written to the provenance log. A later version still names the removed one
+  as its parent, shown as *(removed)*.
 * An edit that would make the design invalid (e.g. fewer than 3 gores) is refused, and the
   status bar says why; the design is unchanged.
 

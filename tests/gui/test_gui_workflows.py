@@ -299,6 +299,14 @@ def test_snapshots_versions_and_history_jumps(gore_window: MainWindow) -> None:
     entry = w.history.versions.item(0)
     assert w.history.versions.count() == 1 and entry is not None
     assert version.version_id in entry.text()
+    # Deleting a version: the next one shows its parent as removed.
+    later = session.commit_version("second flight")
+    w.history.versions.setCurrentRow(0)
+    assert w.history._delete_version(confirm=False)
+    assert [v.version_id for v in session.project.versions] == [later.version_id]
+    entry = w.history.versions.item(0)
+    assert w.history.versions.count() == 1 and entry is not None
+    assert f"{version.version_id} (removed)" in entry.text()
 
 
 def test_special_shape_wizard_and_measurements_stub(qtbot: QtBot, window: MainWindow) -> None:

@@ -784,6 +784,30 @@ class ProjectSession:
         self._emit(EVENT_SNAPSHOTS)
         return version
 
+    def delete_version(self, version_id: str) -> DesignVersion:
+        """Remove committed version ``version_id`` from the project (not undoable; the
+        removal is logged in the provenance). The current state is not changed, and a
+        version committed from it keeps its ``parent_id`` (the lineage still names it).
+
+        Returns
+        -------
+        DesignVersion
+            The version removed.
+
+        Raises
+        ------
+        KeyError
+            For an unknown version.
+        """
+        version = next((v for v in self.project.versions if v.version_id == version_id), None)
+        if version is None:
+            raise KeyError(f"no version {version_id!r}")
+        self.project.versions = [v for v in self.project.versions if v is not version]
+        self.log("delete version", version_id, version.message)
+        self._aux_dirty = True
+        self._emit(EVENT_SNAPSHOTS)
+        return version
+
     def checkout_version(self, version_id: str) -> bool:
         """Make a recorded version the current state (undoable)."""
         version = next((v for v in self.project.versions if v.version_id == version_id), None)

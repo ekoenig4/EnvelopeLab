@@ -158,6 +158,27 @@ def test_snapshots_and_versions() -> None:
         s.restore_snapshot("missing")
 
 
+def test_a_committed_version_can_be_deleted(tmp_path: Path) -> None:
+    s = fixture_session()
+    first = s.commit_version("first")
+    edits.move_control_point(s, 1, 2.8, 2.0)
+    second = s.commit_version("second")
+    current = s.content_hash()
+    removed = s.delete_version(first.version_id)
+    assert removed is first
+    assert [v.version_id for v in s.project.versions] == [second.version_id]
+    # The design is unchanged; the later version still names its parent; it is logged.
+    assert s.content_hash() == current and second.parent_id == first.version_id
+    last = s.project.provenance[-1]
+    assert (last.action, last.target, last.detail) == ("delete version", first.version_id, "first")
+    assert s.is_dirty
+    with pytest.raises(KeyError):
+        s.delete_version(first.version_id)
+    # Saved without it.
+    reopened = ProjectSession.open(s.save(tmp_path / "v.elproj"))
+    assert [v.version_id for v in reopened.project.versions] == [second.version_id]
+
+
 def test_run_records_become_stale_and_round_trip(tmp_path: Path) -> None:
     s = fixture_session()
     run = fake_run(s)
