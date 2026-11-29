@@ -7,6 +7,7 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from PySide6.QtCore import Qt
 
 from envelopelab.project.coordinates import across_metres, balloon_position, tape_at
 from envelopelab_app.main_window import MainWindow
@@ -91,7 +92,11 @@ def test_metre_offsets_across_the_gore_are_stored_as_fractions(gore_window: Main
     assert moved is not None and moved.placement.across == pytest.approx(0.25, abs=1e-3)
 
 
-def test_feed_holes_are_typed_by_row_in_balloon_coordinates(gore_window: MainWindow) -> None:
+def test_feed_holes_are_typed_from_the_base_point_and_shown_on_the_envelope(
+    gore_window: MainWindow,
+) -> None:
+    """Feed holes are typed in metres from the shape's base point (ADR-0071); the last
+    column says where each lands, as the panel row in balloon coordinates."""
     gore_window.show_panel("shapes")
     panel = gore_window.shapes
     panel.add_shape("dome")
@@ -101,20 +106,31 @@ def test_feed_holes_are_typed_by_row_in_balloon_coordinates(gore_window: MainWin
     assert surface is not None
     _units(gore_window, "balloon")
     header = panel.holes_table.horizontalHeaderItem(1)
-    assert header is not None and header.text() == "row + fraction up"
-    hole = panel.spec().feed_holes[0]  # type: ignore[union-attr]
-    b = balloon_position(surface, hole.gore, hole.across, hole.tape_position)
+    assert header is not None and header.text() == "up from base (m)"
+    spec = panel.spec()
+    assert spec is not None
+    pl = spec.placement
+    b = balloon_position(surface, pl.gore, pl.across, pl.tape_position)
+    where = panel.holes_table.item(0, 3)
+    assert where is not None
+    assert where.text() == f"gore {pl.gore}, {b.row} + {b.row_fraction:.3f}"
+    assert not (where.flags() & Qt.ItemFlag.ItemIsEditable)
     up = panel.holes_table.item(0, 1)
-    assert up is not None and up.text() == f"{b.row} + {b.row_fraction:.3f}"
-    up.setText(f"{b.row} + 0.5")
+    assert up is not None
+    up.setText("-0.25")
     moved = panel.spec().feed_holes[0]  # type: ignore[union-attr]
-    assert moved.tape_position == pytest.approx(tape_at(surface, b.row, 0.5))
-    across = panel.holes_table.item(0, 2)
+    assert moved.up == pytest.approx(-0.25)
+    across = panel.holes_table.item(0, 0)
     assert across is not None
-    across.setText("1.5")  # outside the gore: refused, nothing changes
+    across.setText("a lot")  # not a number: refused, nothing changes
     assert panel.spec().feed_holes[0] == moved  # type: ignore[union-attr]
-    across = panel.holes_table.item(0, 2)
-    assert across is not None and across.text() == f"{moved.across + 0.5:.3f}"
+    # Moving the shape carries the hole: its offsets stay, where it lands changes.
+    assert panel.set_value(("placement", "tape_position"), pl.tape_position + 0.5)
+    assert panel.spec().feed_holes[0] == moved  # type: ignore[union-attr]
+    _units(gore_window, "metres")
+    where = panel.holes_table.item(0, 3)
+    assert where is not None
+    assert where.text().endswith(f"{pl.tape_position + 0.25:.3f} m up the tape")
 
 
 def test_readouts_and_the_overlay_editor_follow_the_units(gore_window: MainWindow) -> None:

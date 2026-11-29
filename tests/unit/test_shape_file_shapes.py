@@ -83,12 +83,26 @@ def test_shapes_are_placed_on_the_rows() -> None:
     assert spec.base_radius == pytest.approx(0.6)
     assert spec.fabric == "ripstop_nylon"
     # `above` runs up the panel centreline (bows included); `at` along the tape.
+    # Holes given on the envelope are stored from the base point (ADR-0071).
+    from envelopelab.project.shapes import envelope_surface, hole_position
+
+    surface = envelope_surface(design, PatternSet())
     first, second = spec.feed_holes
-    assert first.tape_position == pytest.approx(
-        b.s_bottom + 2.0 / b.centre_height * (b.s_top - b.s_bottom)
+    s1, th1 = hole_position(spec.placement, first, surface)
+    assert s1 == pytest.approx(b.s_bottom + 2.0 / b.centre_height * (b.s_top - b.s_bottom))
+    assert float(surface.gore_position(np.array([th1]))[0]) == pytest.approx(2.6)
+    s2, th2 = hole_position(spec.placement, second, surface)
+    assert s2 == pytest.approx(b.s_bottom + 0.6 * (b.s_top - b.s_bottom))
+    assert second.across == pytest.approx(0.0, abs=1e-6)
+
+
+def test_feed_holes_can_be_given_from_the_base_point() -> None:
+    dome = {**DOME, "feed_holes": [{"across": "150 mm", "up": "-0.2 m", "radius": "90 mm"}]}
+    (spec,) = parse_shape_file(_raw([dome]), PATH).shapes(
+        parse_shape_file(_raw([dome]), PATH).design()
     )
-    assert first.across == pytest.approx(0.1)
-    assert second.tape_position == pytest.approx(b.s_bottom + 0.6 * (b.s_top - b.s_bottom))
+    (hole,) = spec.feed_holes
+    assert (hole.across, hole.up, hole.radius) == pytest.approx((0.15, -0.2, 0.09))
 
 
 def test_tube_revolved_and_mesh_shapes(tmp_path: Path) -> None:

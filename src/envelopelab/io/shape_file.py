@@ -604,7 +604,7 @@ class ShapeFile:
         from pydantic import TypeAdapter, ValidationError
 
         from envelopelab.project.gore_design import panel_rows
-        from envelopelab.project.model import PatternSet
+        from envelopelab.project.model import PatternSet, _relative_feed_holes
         from envelopelab.project.shapes import ShapeSpec
 
         if design.gores is None:
@@ -621,6 +621,16 @@ class ShapeFile:
         for i, raw in enumerate(self.special_shapes):
             where = f"special_shapes[{i}]"
             data = _shape_data(raw, where, bounds, design.zones, self.path.parent)
+            if any("gore" in h for h in data["feed_holes"]):
+                state = {
+                    "design": design.with_updated_hash().model_dump(by_alias=True, mode="json"),
+                    "patterns": {},
+                    "shapes": [data],
+                }
+                try:
+                    _relative_feed_holes(state)
+                except (ValueError, KeyError) as exc:
+                    raise ShapeFileError(f"{where}.feed_holes: {exc}") from exc
             try:
                 spec = adapter.validate_python(data)
             except ValidationError as exc:
@@ -845,16 +855,29 @@ def _shape_data(
     holes = []
     for j, hole in enumerate(raw.get("feed_holes") or []):
         key = f"{where}.feed_holes[{j}]"
-        if not isinstance(hole, dict) or "gore" not in hole or "radius" not in hole:
-            raise ShapeFileError(f"{key}: {{gore, row, at|above, across, radius}}")
-        holes.append(
-            {
-                "gore": hole["gore"],
-                "tape_position": _tape_position(hole, bounds, key),
-                "across": hole.get("across", 0.0),
-                "radius": parse_quantity(hole["radius"], "length", f"{key}.radius"),
-            }
-        )
+        if not isinstance(hole, dict) or "radius" not in hole:
+            raise ShapeFileError(
+                f"{key}: {{across, up, radius}} from the base point, or "
+                "{gore, row, at|above, across, radius} on the envelope"
+            )
+        radius = parse_quantity(hole["radius"], "length", f"{key}.radius")
+        if "gore" in hole:  # on the envelope: placed from the base point once read
+            holes.append(
+                {
+                    "gore": hole["gore"],
+                    "tape_position": _tape_position(hole, bounds, key),
+                    "across": hole.get("across", 0.0),
+                    "radius": radius,
+                }
+            )
+        else:  # from the base point (ADR-0071)
+            holes.append(
+                {
+                    "across": parse_quantity(hole.get("across", "0 m"), "length", f"{key}.across"),
+                    "up": parse_quantity(hole.get("up", "0 m"), "length", f"{key}.up"),
+                    "radius": radius,
+                }
+            )
     data["feed_holes"] = holes
     if "zone" in raw:
         if "fabric" in raw:

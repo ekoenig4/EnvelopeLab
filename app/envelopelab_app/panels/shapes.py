@@ -80,14 +80,10 @@ from envelopelab.features.mesh_profile import ROUND_TOLERANCE, ProfileFit, fit_p
 from envelopelab.features.metrics import REQUIRED_FOS
 from envelopelab.features.primitives import CutPiece, PrimitiveDesign, PrimitiveError
 from envelopelab.project.coordinates import (
-    across_from_metres,
-    across_metres,
     balloon_position,
     format_row_position,
-    parse_row_position,
     split_fraction,
     split_metres,
-    tape_at,
 )
 from envelopelab.project.model import SOLVER_LABELS
 from envelopelab.project.placement_map import snap
@@ -105,6 +101,7 @@ from envelopelab.project.shapes import (
     CAP_PANEL_TOP_WIDTH,
     MAX_PIECES,
     DomeShape,
+    FeedHole,
     MeshShape,
     RevolvedShape,
     ShapeKind,
@@ -114,6 +111,7 @@ from envelopelab.project.shapes import (
     auto_cap_diameter,
     cap_diameter,
     default_shape,
+    hole_position,
     mesh_shape,
     mesh_size,
     moved_split_values,
@@ -1983,23 +1981,17 @@ class ShapesPanel(QWidget):
         self.holes_table.blockSignals(True)
         self.holes_table.setRowCount(len(spec.feed_holes))
         surface = self.controller.envelope_surface()
-        balloon = self.controller.position_units == "balloon"
-        self.holes_table.setHorizontalHeaderLabels(
-            ["gore", "row + fraction up", "across (0 seam … 1 next)", "radius (m)"]
-            if balloon and surface is not None
-            else ["gore", "up the tape (m)", "from gore centre (m)", "radius (m)"]
-        )
         for i, hole in enumerate(spec.feed_holes):
-            up_text, across_text = f"{hole.tape_position:.4f}", f"{hole.across:.3f}"
-            if surface is not None and balloon:
-                b = balloon_position(surface, hole.gore, hole.across, hole.tape_position)
-                up_text = format_row_position(b.row, b.row_fraction)
-                across_text = f"{b.gore_fraction:.3f}"
-            elif surface is not None:
-                across_m = across_metres(surface, hole.across, hole.tape_position)
-                across_text = f"{across_m:.4f}"
-            for j, text in enumerate((str(hole.gore), up_text, across_text, f"{hole.radius:.4f}")):
-                self.holes_table.setItem(i, j, QTableWidgetItem(text))
+            where = ""
+            if surface is not None:  # where the hole lands on the envelope now (read only)
+                where = self._hole_where(spec, hole, surface)
+            for j, text in enumerate(
+                (f"{hole.across:.4f}", f"{hole.up:.4f}", f"{hole.radius:.4f}", where)
+            ):
+                item = QTableWidgetItem(text)
+                if j == 3:
+                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                self.holes_table.setItem(i, j, item)
         self.holes_table.blockSignals(False)
         self.feed_check.blockSignals(True)
         self.feed_check.setChecked(spec.feed_hole_radius is not None)
@@ -2181,15 +2173,15 @@ class ShapesPanel(QWidget):
         self.holes_table = QTableWidget(0, 4)
         self.holes_table.setObjectName("extraFeedHoles")
         self.holes_table.setHorizontalHeaderLabels(
-            ["gore", "tape position (m)", "across (−0.5–0.5)", "radius (m)"]
+            ["across from base (m)", "up from base (m)", "radius (m)", "on the envelope"]
         )
         self.holes_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.holes_table.setMinimumHeight(160)
         self.holes_table.setToolTip(
-            "More feed holes inside the footprint: gore number, where up the tape and across "
-            "the gore (in metres, or as the panel row with the fraction up it and the "
-            "fraction across the gore, as Preferences ▸ Positions shown in says), finished "
-            "radius."
+            "More feed holes inside the footprint, placed from the shape's base point so they "
+            "move with the shape: metres round the envelope (positive towards the next "
+            "gore) and up the tape (negative: down), and the finished radius. The last "
+            "column shows where each hole lands on the envelope (gore and panel row)."
         )
         self.holes_table.itemChanged.connect(self._hole_edited)
         add_hole = QPushButton("Add feed hole")
@@ -2284,7 +2276,9 @@ class ShapesPanel(QWidget):
             if spec.feed_hole_radius is not None:
                 holes += pm.ring_lines(gore_map, g, s, spec.feed_hole_radius)
             for h in spec.feed_holes:
-                holes += pm.ring_lines(gore_map, h.gore - 0.5 + h.across, h.tape_position, h.radius)
+                hs, theta = hole_position(spec.placement, h, surface)
+                hg = float(surface.gore_position(np.array([theta]))[0])
+                holes += pm.ring_lines(gore_map, hg, hs, h.radius)
             # While the shape is placed again its last placed design is drawn: the
             # views keep the shape on screen and change it when the new one arrives.
             result = self.controller.shapes.shown(spec.name)
@@ -3812,12 +3806,7 @@ class ShapesPanel(QWidget):
         spec = self.spec()
         if spec is None:
             return False
-        hole = {
-            "gore": spec.placement.gore,
-            "tape_position": spec.placement.tape_position,
-            "across": spec.placement.across,
-            "radius": 0.1,
-        }
+        hole = {"across": 0.0, "up": 0.0, "radius": 0.1}
         return self.set_value(("feed_holes",), [*self._holes(), hole])
 
     def move_holes_clear(self) -> list[str] | None:
@@ -3856,34 +3845,27 @@ class ShapesPanel(QWidget):
         if rows:
             self.remove_feed_hole(rows[0].row())
 
+    def _hole_where(self, spec: ShapeSpec, hole: FeedHole, surface: Any) -> str:
+        """Where a feed hole lands on the envelope: its gore and panel row (balloon
+        positions) or tape position, for the holes table."""
+        s, theta = hole_position(spec.placement, hole, surface)
+        g = float(surface.gore_position(np.array([theta]))[0])
+        gore = int(math.floor(g)) % surface.gore_count + 1
+        if self.controller.position_units == "balloon":
+            try:
+                b = balloon_position(surface, gore, g - math.floor(g) - 0.5, s)
+            except ValueError:
+                return f"gore {gore}, off the envelope"
+            return f"gore {gore}, {format_row_position(b.row, b.row_fraction)}"
+        return f"gore {gore}, {s:.3f} m up the tape"
+
     def _hole_edited(self, item: QTableWidgetItem) -> None:
         holes = self._holes()
-        if item.row() >= len(holes):
+        if item.row() >= len(holes) or item.column() > 2:
             return
-        hole = holes[item.row()]
-        surface = self.controller.envelope_surface()
-        balloon = self.controller.position_units == "balloon"
-        column = item.column()
-        key = ("gore", "tape_position", "across", "radius")[column]
-        text = item.text()
+        key = ("across", "up", "radius")[item.column()]
         try:
-            if key == "gore":
-                hole["gore"] = int(text)
-            elif key == "radius":
-                hole["radius"] = float(text)
-            elif key == "tape_position" and balloon and surface is not None:
-                row, fraction = parse_row_position(text)
-                hole["tape_position"] = tape_at(surface, row, fraction)
-            elif key == "tape_position":
-                hole["tape_position"] = float(text)
-            elif balloon and surface is not None:
-                hole["across"] = float(text) - 0.5
-                if not -0.5 <= hole["across"] <= 0.5:
-                    raise ValueError("across a gore is between 0 (one seam) and 1 (the other)")
-            elif surface is not None:
-                hole["across"] = across_from_metres(surface, float(text), hole["tape_position"])
-            else:
-                hole["across"] = float(text)
+            holes[item.row()][key] = float(item.text())
         except ValueError as exc:
             self.controller.editRejected.emit(f"feed hole {item.row() + 1}: {exc}")
             self._update_form(self.spec())

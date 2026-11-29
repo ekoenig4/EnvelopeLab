@@ -169,7 +169,7 @@ def test_extra_feed_holes_in_the_shapes_panel(window: MainWindow) -> None:
     assert shapes.holes_table.rowCount() == 2
     assert shapes.add_feed_hole()
     assert shapes.holes_table.rowCount() == 3
-    radius = shapes.holes_table.item(2, 3)
+    radius = shapes.holes_table.item(2, 2)
     assert radius is not None
     radius.setText("0.12")
     blister = shapes.spec("blister")

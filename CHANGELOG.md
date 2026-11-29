@@ -3,6 +3,10 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Changed: a special shape's extra feed holes are placed from its base point (m round the
+  envelope and up the tape, project format 14, ADR-0071), so moving the shape, its group
+  or its mirror twin carries them. Older projects have their holes converted where they
+  were; the holes table shows where each lands on the envelope.
 - Added: a horizontal split can follow a **circle**, **the footprint**, or a **custom**
   line set by its height at every seam (project format 13, ADR-0070), for revolved and
   mesh shapes, chosen in the splits table. A leaning shape can now be split low down (a

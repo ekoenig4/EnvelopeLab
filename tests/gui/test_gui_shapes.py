@@ -432,12 +432,7 @@ def test_move_feed_holes_clear_of_the_seams(gore_window: MainWindow) -> None:
     seam = next(b.s_top for b in placed.surface.rows if b.s_top > placed.base_s)
     spec = panel.spec()
     assert spec is not None
-    hole = {
-        "gore": spec.placement.gore,
-        "tape_position": seam - 0.01,
-        "across": 0.0,
-        "radius": 0.03,
-    }
+    hole = {"across": 0.0, "up": 0.04, "radius": 0.03}  # from the base point
     panel.set_value(("placement", "tape_position"), seam - 0.05)  # the dome over the seam
     panel.set_value(("feed_holes",), [hole])
     placed = _placed(w).placed("Dome")

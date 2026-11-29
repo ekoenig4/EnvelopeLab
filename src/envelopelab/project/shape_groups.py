@@ -11,7 +11,8 @@ Moving a group
 A shape stands on the envelope at gore position :math:`g = n - \tfrac{1}{2} + a` (gore
 number :math:`n` from 1, fraction :math:`a` across the gore from its centreline, gore
 widths from the first seam) and tape position :math:`s` from the mouth (m). Moving a
-group by :math:`(\Delta g, \Delta s)` moves every member's base point and feed holes to
+group by :math:`(\Delta g, \Delta s)` moves every member's base point (and with it its
+feed holes, placed from the base point, ADR-0071) to
 
 .. math:: g' = (g + \Delta g) \bmod N, \qquad s' = s + \Delta s .
 
@@ -82,7 +83,7 @@ def moved(
     spec: ShapeSpec, d_gore: float, d_tape: float, gores: int, tape_length: float
 ) -> dict[str, Any]:
     """JSON data of ``spec`` moved by ``d_gore`` gore widths round the envelope and
-    ``d_tape`` m up the tape (its feed holes with it).
+    ``d_tape`` m up the tape (its feed holes, placed from the base point, with it).
 
     Parameters
     ----------
@@ -105,18 +106,14 @@ def moved(
     Raises
     ------
     ValueError
-        When the base point or a feed hole would leave the envelope.
+        When the base point would leave the envelope.
     """
     data = spec.model_dump(mode="json")
     pl = data["placement"]
     g = _gore_position(pl["gore"], pl["across"]) + d_gore
     pl["gore"], pl["across"] = _from_gore_position(g, gores)
     pl["tape_position"] = _tape(pl["tape_position"] + d_tape, tape_length, spec.name)
-    for i, hole in enumerate(data["feed_holes"]):
-        g = _gore_position(hole["gore"], hole["across"]) + d_gore
-        hole["gore"], hole["across"] = _from_gore_position(g, gores)
-        what = f"{spec.name}: feed hole {i + 1}"
-        hole["tape_position"] = _tape(hole["tape_position"] + d_tape, tape_length, what)
+    # The feed holes are placed from the base point and move with it (ADR-0071).
     return data
 
 
@@ -158,9 +155,8 @@ def mirrored(spec: ShapeSpec, line: float, gores: int) -> dict[str, Any]:
     g = 2.0 * line - _gore_position(pl["gore"], pl["across"])
     pl["gore"], pl["across"] = _from_gore_position(g, gores)
     pl["lean_toward_deg"] = _angle(-float(pl["lean_toward_deg"]))
-    for hole in data["feed_holes"]:
-        g = 2.0 * line - _gore_position(hole["gore"], hole["across"])
-        hole["gore"], hole["across"] = _from_gore_position(g, gores)
+    for hole in data["feed_holes"]:  # round the envelope flips, up the tape stays
+        hole["across"] = -float(hole["across"])
     data["seam_offset_deg"] = _angle(-float(data["seam_offset_deg"]))
     widths = data["panel_widths"]
     if widths:

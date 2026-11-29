@@ -172,7 +172,7 @@ def test_a_mirror_twin_follows_its_shape_and_shares_the_template() -> None:
 def test_the_setting_is_saved_only_when_on_and_old_files_read_without_it() -> None:
     session = _antenna(standardize=False)
     data = json.loads(dump_project(session.project))
-    assert data["format_version"] == 13
+    assert data["format_version"] == 14
     assert "standardize" not in data["state"]["shapes"][0]
     edits.update_shape(session, "Ant", {"standardize": True})
     data = json.loads(dump_project(session.project))
@@ -181,7 +181,7 @@ def test_the_setting_is_saved_only_when_on_and_old_files_read_without_it() -> No
     data["format_version"] = 11
     del data["state"]["shapes"][0]["standardize"]
     old = load_project_text(json.dumps(data))
-    assert old.format_version == 13 and not old.state.shapes[0].standardize
+    assert old.format_version == 14 and not old.state.shapes[0].standardize
 
 
 def test_edges_fit_along_a_longer_piece_and_turned_over() -> None:

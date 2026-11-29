@@ -119,10 +119,13 @@ in the editor next to them, and you can move the selected shape on either:
    a stalk and a ball. The base point stays on the base and a pointed tip stays on the
    axis. Every drag is one undo step. The table below lists the same points (radius and
    height in m, base first, axis last) for typing exact values. **Feed holes & cap**: an optional feed hole in the envelope under the base
-   point, the cap, and *More feed holes*, extra holes inside the footprint (gore, tape
-   position from the mouth in m, position across the gore, radius in m). *Add feed
-   hole* puts one at the base point to edit; *Remove feed hole* deletes the selected
-   one. **Cap diameter** closes the top of a shape whose
+   point, the cap, and *More feed holes*, extra holes inside the footprint, placed from
+   the shape's base point so they move with the shape (ADR-0071): m round the envelope
+   (+ towards the next gore), m up the tape (− down) and the radius in m. The last column
+   shows where each hole lands on the envelope (gore and panel row, or tape position).
+   Moving the shape, its group or its mirror twin carries the holes; resizing it leaves
+   them at the same distance from the base point. *Add feed hole* puts one at the base
+   point to edit; *Remove feed hole* deletes the selected one. **Cap diameter** closes the top of a shape whose
    gores or panels would otherwise meet in a point: their tops are sewn round a cap of
    that diameter instead, which is how points are made in practice. *Automatic* (the
    default) makes every gore's or panel's top at least 100 mm wide (a 20-panel shape gets
@@ -486,7 +489,8 @@ partner on a skin piece's rim edge (`piece`, `piece_xy`).
 * *host panels*: the gores and rows the footprint crosses. Mark it on all of them.
 * *feed hole inside footprint*: every hole cut in the envelope to inflate the shape must
   lie inside the footprint. Besides the hole under the base point, a shape can have extra
-  holes anywhere under it (`feed_holes`; in a shape file, placed by gore and row). The
+  holes anywhere under it (`feed_holes`, placed from the base point; in a shape file,
+  from the base point or by gore and row). The
   build pack draws each on the panel it is cut in, and adds a marking sheet for a panel
   that only has a hole.
 * *feed hole clear of seams*: a hole's finished edge must stay clear of every seam of the

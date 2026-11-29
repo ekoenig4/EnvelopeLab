@@ -133,6 +133,7 @@ nav:
       - ADR-0068: adr/ADR-0068-special-shape-sewing-guide-and-check.md
       - ADR-0069: adr/ADR-0069-horizontal-splits-of-mesh-shapes.md
       - ADR-0070: adr/ADR-0070-split-lines.md
+      - ADR-0071: adr/ADR-0071-feed-holes-from-the-base-point.md
 theme:
   name: material
 markdown_extensions:

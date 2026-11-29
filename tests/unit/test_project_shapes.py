@@ -56,7 +56,7 @@ def test_version_1_file_reads_without_shapes() -> None:
     raw = json.loads(FIXTURE.read_text(encoding="utf-8"))
     assert raw["format_version"] == 1
     project = load_project(FIXTURE)
-    assert project.format_version == PROJECT_FORMAT_VERSION == 13
+    assert project.format_version == PROJECT_FORMAT_VERSION == 14
     assert project.shape_runs == []
     assert project.state.shapes == []
 
@@ -304,9 +304,7 @@ def test_feed_holes_are_moved_clear_of_the_seams_in_one_undo_step(
         update={
             "placement": _dome(session).placement.model_copy(update={"tape_position": band.s_top}),
             "base_radius": 0.9,
-            "feed_holes": [
-                FeedHole(gore=1, tape_position=band.s_top - 0.02, across=0.0, radius=0.08)
-            ],
+            "feed_holes": [FeedHole(across=0.0, up=-0.02, radius=0.08)],
         }
     )
     edits.add_shape(session, dome)

@@ -100,7 +100,7 @@ def test_moving_a_group_turns_and_shifts_every_member_and_hole(session: ProjectS
     edits.update_shape(
         session,
         "Face",
-        {"feed_holes": [{"gore": 3, "tape_position": 6.1, "across": 0.1, "radius": 0.05}]},
+        {"feed_holes": [{"across": 0.12, "up": -0.3, "radius": 0.05}]},
     )
     before = {s.name: s for s in session.state.shapes}
     assert edits.move_shape_group(session, "Head", 2.5, -0.4)
@@ -113,10 +113,8 @@ def test_moving_a_group_turns_and_shifts_every_member_and_hole(session: ProjectS
         assert (g_b - g_a) % n == pytest.approx(2.5)
         assert b.tape_position == pytest.approx(a.tape_position - 0.4)
         assert (b.lean_deg, b.lean_toward_deg) == (a.lean_deg, a.lean_toward_deg)
-    hole = after["Face"].feed_holes[0]
-    assert hole.gore == 6
-    assert hole.across == pytest.approx(-0.4)
-    assert hole.tape_position == pytest.approx(5.7)
+    # The holes are placed from the base point: they move with it, unchanged.
+    assert after["Face"].feed_holes == before["Face"].feed_holes
     session.undo()
     assert session.state.shapes == list(before.values())
 

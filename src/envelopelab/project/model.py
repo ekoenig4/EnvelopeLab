@@ -51,9 +51,9 @@ from envelopelab.project.shapes import ShapeSpec
 from envelopelab.project.symmetry import SymmetryAxis
 
 PROJECT_FORMAT: Literal["envelopelab.project"] = "envelopelab.project"
-PROJECT_FORMAT_VERSION: Literal[13] = 13
+PROJECT_FORMAT_VERSION: Literal[14] = 14
 #: Older versions :func:`load_project_text` still reads (see :func:`migrate_project_data`).
-READABLE_FORMAT_VERSIONS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13)
+READABLE_FORMAT_VERSIONS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14)
 PROJECT_SUFFIX = ".elproj"
 
 NotchEdge = Literal["left", "right", "bottom", "top"]
@@ -534,7 +534,7 @@ class Project(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     format: Literal["envelopelab.project"] = PROJECT_FORMAT
-    format_version: Literal[13] = PROJECT_FORMAT_VERSION
+    format_version: Literal[14] = PROJECT_FORMAT_VERSION
     state: DesignState
     locks: ConstraintLocks = Field(default_factory=ConstraintLocks)
     profile_target: ProfileTarget | None = None
@@ -604,6 +604,9 @@ def migrate_project_data(raw: dict[str, Any]) -> dict[str, Any]:
     Versions 1 to 11 have no panel standardization (a shape's ``standardize``); their
     shapes read as not standardized (ADR-0067). Versions 1 to 12 have no split lines (a
     shape's ``split_lines``); their horizontal splits read as circles (ADR-0070).
+    Versions 1 to 13 store a shape's extra feed holes at envelope positions (``gore``,
+    ``tape_position``, ``across`` as a fraction of the gore); they are converted to
+    distances from the shape's base point on that state's envelope (ADR-0071).
 
     Raises
     ------
@@ -621,8 +624,39 @@ def migrate_project_data(raw: dict[str, Any]) -> dict[str, Any]:
             state.setdefault("shapes", [])
     if version in (1, 2):
         raw.setdefault("shape_runs", [])
+    if version < 14:
+        for state in [raw["state"]] + [
+            i["state"] for k in ("snapshots", "versions") for i in raw.get(k, [])
+        ]:
+            _relative_feed_holes(state)
     raw["format_version"] = PROJECT_FORMAT_VERSION
     return raw
+
+
+def _relative_feed_holes(state: dict[str, Any]) -> None:
+    """Convert a state's feed holes stored at envelope positions (versions 1 to 13) to
+    distances from their shape's base point (ADR-0071), on that state's envelope."""
+    shapes = [s for s in state.get("shapes", []) if s.get("feed_holes")]
+    if not shapes:
+        return
+    from envelopelab.project.shapes import ShapePlacement, envelope_surface, relative_hole
+
+    design = load_design_document(json.dumps(state["design"]))
+    surface = envelope_surface(design, PatternSet.model_validate(state.get("patterns") or {}))
+    for shape in shapes:
+        placement = ShapePlacement.model_validate(shape["placement"])
+        shape["feed_holes"] = [
+            relative_hole(
+                placement,
+                surface,
+                float(h["tape_position"]),
+                surface.theta_at(int(h["gore"]), float(h.get("across", 0.0))),
+                float(h["radius"]),
+            ).model_dump(mode="json")
+            if "gore" in h
+            else h
+            for h in shape["feed_holes"]
+        ]
 
 
 def _project_to_data(project: Project) -> dict[str, Any]:

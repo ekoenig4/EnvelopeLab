@@ -80,25 +80,24 @@ class ShapePlacement(BaseModel):
 
 
 class FeedHole(BaseModel):
-    """A feed hole cut in the envelope inside a shape's footprint.
+    """A feed hole cut in the envelope inside a shape's footprint, placed from the shape's
+    base point so it moves with the shape (project format 14, ADR-0071).
 
     Attributes
     ----------
-    gore : int
-        Gore number of the hole's centre, from 1.
-    tape_position : float
-        Tape arc length of the centre from the mouth, m.
     across : float
-        Fraction of the gore width from its centreline, in [-0.5, 0.5].
+        Distance of the centre round the envelope from the base point, along the parallel
+        at the hole's tape position, m; positive towards the next gore.
+    up : float
+        Distance of the centre up the tape from the base point, m (negative: down).
     radius : float
         Finished radius, m.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    gore: int = Field(ge=1)
-    tape_position: float = Field(gt=0.0)
-    across: float = Field(default=0.0, ge=-0.5, le=0.5)
+    across: float = 0.0
+    up: float = 0.0
     radius: float = Field(gt=0.0)
 
 
@@ -150,7 +149,8 @@ class _ShapeBase(BaseModel):
         Radius of the hole cut in the envelope under the base point to fill the shape, m
         (None: no centred hole).
     feed_holes : list of FeedHole
-        More feed holes anywhere inside the footprint. A shape without any feed hole
+        More feed holes anywhere inside the footprint, placed from the base point (they
+        move with the shape, ADR-0071). A shape without any feed hole
         cannot be simulated as a fed chamber.
     seam_allowance : float
         Seam allowance round the skin pieces, m.
@@ -825,16 +825,28 @@ def shape_design(
     PrimitiveError
         When the shape does not fit (the message says why).
     """
-    from envelopelab.features.primitives import FEED_HOLE_SEAM_CLEARANCE, design_primitive
+    from envelopelab.features.primitives import (
+        FEED_HOLE_SEAM_CLEARANCE,
+        PrimitiveError,
+        design_primitive,
+    )
 
+    holes = []
+    length = surface.profile.meridian_length
+    for i, h in enumerate(spec.feed_holes):
+        s, theta = hole_position(spec.placement, h, surface)
+        if not 0.0 < s < length:
+            raise PrimitiveError(
+                f"{spec.name}: feed hole {i + 1} ({h.up:+.3f} m up the tape from the base "
+                "point) is off the envelope"
+            )
+        holes.append((s, theta, h.radius))
     return design_primitive(
         to_primitive(spec),
         surface,
         seam_allowance=spec.seam_allowance,
         feed_hole_radius=spec.feed_hole_radius,
-        feed_holes=[
-            (h.tape_position, surface.theta_at(h.gore, h.across), h.radius) for h in spec.feed_holes
-        ],
+        feed_holes=holes,
         seam_clearance=FEED_HOLE_SEAM_CLEARANCE if seam_clearance is None else seam_clearance,
     )
 
@@ -851,6 +863,40 @@ def shape_preview(spec: ShapeSpec, surface: EnvelopeSurface) -> PrimitiveDesign:
     from envelopelab.features.primitives import preview_primitive
 
     return preview_primitive(to_primitive(spec), surface)
+
+
+def hole_position(
+    placement: ShapePlacement, hole: FeedHole, surface: EnvelopeSurface
+) -> tuple[float, float]:
+    r"""Envelope position of a feed hole's centre: tape position (m) and azimuth (rad).
+
+    .. math:: s = s_0 + \Delta_{up}, \qquad \theta = \theta_0 + \Delta_{across} / r(s)
+
+    with :math:`(s_0, \theta_0)` the base point and :math:`r(s)` the tape's radius at
+    the hole, so ``across`` is a distance along the parallel through the hole (ADR-0071).
+    """
+    s = float(placement.tape_position) + float(hole.up)
+    theta0 = surface.theta_at(placement.gore, placement.across)
+    r = float(surface.radius_height(np.array([s]))[0][0])
+    return s, theta0 + (float(hole.across) / r if r > 1e-9 else 0.0)
+
+
+def relative_hole(
+    placement: ShapePlacement,
+    surface: EnvelopeSurface,
+    tape_position: float,
+    theta: float,
+    radius: float,
+) -> FeedHole:
+    """The feed hole whose centre is at tape position ``tape_position`` (m) and azimuth
+    ``theta`` (rad), placed from the base point (the inverse of :func:`hole_position`)."""
+    s = float(tape_position)
+    theta0 = surface.theta_at(placement.gore, placement.across)
+    turn = (float(theta) - theta0 + math.pi) % (2.0 * math.pi) - math.pi
+    r = float(surface.radius_height(np.array([s]))[0][0])
+    return FeedHole(
+        across=round(r * turn, 6), up=round(s - placement.tape_position, 6), radius=radius
+    )
 
 
 def feed_hole_clearance(design: DesignDocument, patterns: PatternSet) -> float:
@@ -897,22 +943,18 @@ def clear_feed_holes(
     for i, (hole, mark) in enumerate(zip(spec.feed_holes, placed.extra_feed_holes, strict=True)):
         if feed_hole_seam_clearance(surface, mark.row, mark.centre_xy, mark.radius) >= clearance:
             continue
-        theta = surface.theta_at(hole.gore, hole.across)
-        found = clear_feed_hole(placed, hole.tape_position, theta, hole.radius, clearance)
+        s0, theta = hole_position(spec.placement, hole, surface)
+        found = clear_feed_hole(placed, s0, theta, hole.radius, clearance)
         where = f"{spec.name}: feed hole in gore {mark.gore} row {mark.row}"
         if found is None:
             notes.append(f"{where} cannot be moved clear of the seams inside its panel")
             continue
         s, th = found
-        g = float(surface.gore_position(np.array([th]))[0])
-        gore = int(math.floor(g)) % surface.gore_count + 1
-        across = round(g - math.floor(g) - 0.5, 4)
-        holes[i] = hole.model_copy(
-            update={"gore": gore, "tape_position": round(s, 4), "across": across}
-        )
+        new = relative_hole(spec.placement, surface, s, th, hole.radius)
+        holes[i] = new
         notes.append(
-            f"{where} moved clear of the seams (tape position {hole.tape_position:.3f} "
-            f"-> {s:.3f} m, across {hole.across:+.3f} -> {across:+.3f})"
+            f"{where} moved clear of the seams (from the base point: up {hole.up:+.3f} -> "
+            f"{new.up:+.3f} m, across {hole.across:+.3f} -> {new.across:+.3f} m)"
         )
     if spec.feed_hole_radius is not None and placed.feed_hole is not None:
         centre = placed.feed_hole
