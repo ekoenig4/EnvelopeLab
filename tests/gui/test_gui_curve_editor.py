@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QPushButton
 from pytestqt.qtbot import QtBot
 
 from envelopelab.curves import BezierPath, fit_polyline
@@ -163,3 +164,40 @@ def test_constraints_and_tools(editor: CurveEditor, qtbot: QtBot) -> None:
     assert "anchors removed" in tools.status.text()
     tools.comb.setChecked(True)
     assert not editor._comb.path().isEmpty()
+
+
+def test_anchors_are_added_and_deleted_by_buttons_and_the_right_click_menu(
+    editor: CurveEditor, qtbot: QtBot
+) -> None:
+    tools = CurveTools(editor)
+    qtbot.addWidget(tools)
+    path = editor.path
+    assert path is not None
+    n = len(path.anchors)
+    # Add anchor (nothing selected): in the middle of the longest span, shape kept.
+    add_button = tools.findChild(QPushButton, "curveAddAnchor")
+    delete_button = tools.findChild(QPushButton, "curveDeleteAnchor")
+    assert add_button is not None and delete_button is not None
+    add_button.click()
+    assert editor.path is not None and len(editor.path.anchors) == n + 1
+    assert deviation(editor.path, path.sample(64)) < 3e-5
+    added = editor.selected
+    assert len(added) == 1
+    # Delete anchor removes it again.
+    delete_button.click()
+    assert len(editor.path.anchors) == n
+    # Right-click an anchor: its kinds and Delete; right-click the curve: Add anchor here.
+    a = editor.path.anchors[1]
+    menu = editor.context_menu(QPointF(editor._px(*a.point)))
+    assert menu is not None
+    texts = [act.text() for act in menu.actions() if act.text()]
+    assert "Delete anchor" in texts and "Make corner" in texts
+    q = editor.path.evaluate(0, [0.5])[0]
+    menu = editor.context_menu(QPointF(editor._px(*q)))
+    assert menu is not None
+    add = next(act for act in menu.actions() if act.text() == "Add anchor here")
+    add.trigger()
+    assert len(editor.path.anchors) == n + 1
+    assert editor.path.anchors[editor.selected[0]].point == pytest.approx(tuple(q), abs=2e-3)
+    # Empty space: no menu.
+    assert editor.context_menu(QPointF(3.0, 3.0)) is None

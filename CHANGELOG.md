@@ -3,6 +3,9 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Added: **Add anchor** and **Delete anchor** buttons in the curve editor, and *Add anchor
+  here* / *Delete anchor* in its right-click menu (double-click and the Delete key still
+  work).
 - Added: zoom and pan in every profile editor (envelope profile, revolved shape points
   and anchors): the wheel zooms about the pointer, a middle drag pans, + / − zoom, and F,
   the Fit button or a double click on empty space shows the whole profile. Edits no longer

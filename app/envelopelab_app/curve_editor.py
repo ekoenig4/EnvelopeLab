@@ -15,8 +15,9 @@ Mouse:
   neighbours within the soft radius following;
 * drag a handle (round, shown for the selected anchors and their neighbours) to shape the
   curve; a smooth anchor's other handle turns with it;
-* double-click the curve to insert an anchor there (the curve does not change), press
-  Delete to remove the selected anchors;
+* double-click the curve (or right-click it, Add anchor here; or the Add anchor button) to
+  insert an anchor there (the curve does not change); press Delete (or right-click, Delete
+  anchor; or the Delete anchor button) to remove the selected anchors;
 * right-click an anchor to make it smooth, symmetric or a corner, or the curve to make a
   span straight or curved;
 * the wheel zooms about the pointer, a middle drag pans, ``+``/``-`` zoom, and ``F``, the
@@ -72,6 +73,7 @@ from envelopelab.curves.bezier import (
     rotation_matrix,
     scale_matrix,
     set_kind,
+    split_span,
     straighten_span,
     transform,
 )
@@ -118,7 +120,7 @@ class CurveEditor(ZoomPan, QGraphicsView):
         self.setToolTip(
             "Drag an anchor (square) or a handle (round). Ctrl+click or drag a box to select "
             "several. Double-click the curve to add an anchor; Delete removes the selected. "
-            "Right-click for the anchor's kind or the span's shape."
+            "Right-click an anchor (kind, delete) or the curve (add an anchor, span shape)."
         )
         self.path: BezierPath | None = None
         self.selected: list[int] = []
@@ -216,6 +218,29 @@ class CurveEditor(ZoomPan, QGraphicsView):
         self.selected = [k]
         self.commit(path)
         return k
+
+    def add_anchor(self) -> int | None:
+        """Insert an anchor in the middle of the span after the selected anchor (the span
+        before the last anchor of an open curve), or of the longest span when none is
+        selected; the curve does not change. Returns the new anchor's index."""
+        if self.path is None:
+            return None
+        path = self.path
+        if self.selected:
+            k = max(self.selected)
+            if k >= path.spans:
+                k = path.spans - 1
+        else:
+            t = np.linspace(0.0, 1.0, 33)
+            lengths = [
+                float(np.linalg.norm(np.diff(path.evaluate(i, t), axis=0), axis=1).sum())
+                for i in range(path.spans)
+            ]
+            k = int(np.argmax(lengths))
+        new = split_span(path, k, 0.5)
+        self.selected = [k + 1]
+        self.commit(new)
+        return k + 1
 
     def set_selected_kind(self, kind: NodeKind) -> None:
         """Make the selected anchors smooth, symmetric or corners."""
@@ -544,9 +569,15 @@ class CurveEditor(ZoomPan, QGraphicsView):
             super().keyPressEvent(event)
 
     def _context(self, event: QMouseEvent) -> None:
-        """Right-click: an anchor's kind, or the shape of the span under the pointer."""
+        """Right-click: the menu of the anchor or the curve under the pointer."""
+        menu = self.context_menu(event.position())
+        if menu is not None:
+            menu.popup(event.globalPosition().toPoint())
+
+    def context_menu(self, at: QPointF) -> QMenu | None:
+        """The right-click menu at ``at`` (px): an anchor's kind and Delete, or Add anchor
+        here and the span's shape on the curve (None: nothing under the pointer)."""
         assert self.path is not None
-        at = event.position()
         menu = QMenu(self)
         k = self.anchor_at(at)
         if k is not None:
@@ -555,17 +586,24 @@ class CurveEditor(ZoomPan, QGraphicsView):
             for kind in NODE_KINDS:
                 action = menu.addAction(f"Make {kind}")
                 action.triggered.connect(lambda _c=False, kd=kind: self.set_selected_kind(kd))
+            menu.addSeparator()
+            n = len(self.selected)
+            remove = menu.addAction("Delete anchor" if n == 1 else f"Delete {n} anchors")
+            remove.triggered.connect(lambda _c=False: self.delete_selected())
         else:
             q = self.on_curve(at)
             if q is None:
-                return
+                return None
+            add = menu.addAction("Add anchor here")
+            add.triggered.connect(lambda _c=False, x=q[0], y=q[1]: self.insert(x, y))
+            menu.addSeparator()
             span, _t, _d = self.path.nearest(q)
             for label, straight in (("Make span straight", True), ("Make span curved", False)):
                 action = menu.addAction(label)
                 action.triggered.connect(
                     lambda _c=False, s=straight, sp=span: self._shape_span(sp, s)
                 )
-        menu.popup(event.globalPosition().toPoint())
+        return menu
 
     def _shape_span(self, k: int, straight: bool) -> None:
         if self.path is not None:
@@ -599,6 +637,21 @@ class CurveTools(QWidget):
         self.kind.addItems(["Anchor kind…", *NODE_KINDS])
         self.kind.setToolTip("Make the selected anchors smooth, symmetric or corners")
         self.kind.activated.connect(self._kind_chosen)
+        add = QPushButton("Add anchor")
+        add.setObjectName("curveAddAnchor")
+        add.setToolTip(
+            "Add an anchor in the middle of the span after the selected anchor (or of the "
+            "longest span); the curve keeps its shape. Or double-click the curve where you "
+            "want one."
+        )
+        add.clicked.connect(lambda: editor.add_anchor())
+        remove = QPushButton("Delete anchor")
+        remove.setObjectName("curveDeleteAnchor")
+        remove.setToolTip(
+            "Delete the selected anchors (or press Delete); the spans either side become one, "
+            "fitted to the curve they replace"
+        )
+        remove.clicked.connect(lambda: editor.delete_selected())
         straight = QPushButton("Straight span")
         straight.setObjectName("curveStraight")
         straight.setToolTip("Make the span(s) between the selected anchors a straight line")
@@ -634,7 +687,8 @@ class CurveTools(QWidget):
         self.status = QLabel("")
         self.status.setObjectName("curveStatus")
         rows: list[list[QWidget]] = [
-            [QLabel("Soft radius"), self.soft, self.falloff, self.kind, straight, curved],
+            [QLabel("Soft radius"), self.soft, self.falloff, add, remove],
+            [self.kind, straight, curved],
             [QLabel("Simplify within"), self.tolerance, simplify, self.comb],
             [QLabel("Scale"), self.sx, QLabel("×"), self.sy, QLabel("Rotate"), self.angle, apply],
         ]

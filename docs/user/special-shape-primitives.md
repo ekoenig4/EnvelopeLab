@@ -128,10 +128,14 @@ in the editor next to them, and you can move the selected shape on either:
    points, as in a vector drawing program. Square anchors are smooth, diamonds are
    corners. Drag an anchor (its handles move with it; the **Soft radius** lets its
    neighbours follow) or one of its round handles to shape the curve on that side; a
-   smooth anchor's other handle turns with it. Ctrl+click or drag a box to select several;
-   double-click the outline to add an anchor (the curve does not change); Delete removes
-   the selected ones; right-click an anchor to make it smooth, symmetric or a corner, or
-   the outline to make that span straight or curved. Under the editor: the anchor kind,
+   smooth anchor's other handle turns with it. Ctrl+click or drag a box to select several.
+   **Adding anchors**: double-click the outline where you want one, right-click it and
+   choose *Add anchor here*, or click **Add anchor** (in the middle of the span after the
+   selected anchor, or of the longest span); the curve keeps its shape. **Deleting
+   anchors**: select them and press Delete, right-click one and choose *Delete anchor*, or
+   click **Delete anchor**; the spans either side become one, fitted to the curve they
+   replace. Right-click an anchor to make it smooth, symmetric or a corner, or the outline
+   to make that span straight or curved. Under the editor: the anchor kind,
    **Straight span** / **Curved span**, **Simplify** (fewer anchors within a tolerance),
    **Scale** and **Rotate** (the selection or the whole profile) and the **Curvature
    comb** (spikes show how sharply the outline bends, so a wiggle or a tight neck shows at
