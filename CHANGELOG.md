@@ -3,6 +3,10 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Added: **basic shapes** for revolved profiles (ADR-0078): start a profile from a circle
+  (ball), ellipse, triangle (cone), rectangle (cylinder) or teardrop of the sizes you give,
+  or shape the selection: a ball, ellipsoid, cone point or flat top from the selected anchor
+  to the axis, or a straight line or arc of a radius between two neighbouring anchors.
 - Added: **Add anchor** and **Delete anchor** buttons in the curve editor, and *Add anchor
   here* / *Delete anchor* in its right-click menu (double-click and the Delete key still
   work).

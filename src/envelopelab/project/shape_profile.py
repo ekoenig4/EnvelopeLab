@@ -40,11 +40,13 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from typing import Literal
 
 import numpy as np
 
 from envelopelab.curves import BezierPath, CurveSpec
+from envelopelab.curves.bezier import Anchor
 from envelopelab.features.primitives import Placement, Revolved
 from envelopelab.geometry import profile_editing
 from envelopelab.geometry.profile_editing import Falloff, FloatArray
@@ -498,3 +500,211 @@ def constrain_curve(path: BezierPath, on_axis: bool) -> BezierPath:
             x = max(x, MIN_RADIUS)
         anchors[i] = dc_replace(a, point=(x, y))
     return BezierPath(tuple(anchors), path.closed)
+
+
+# -- basic shapes (ADR-0078) ------------------------------------------------------------
+
+ProfileShape = Literal["circle", "ellipse", "triangle", "rectangle", "teardrop"]
+TopShape = Literal["ball", "ellipse", "cone", "flat"]
+#: The whole-profile shapes, as the dialog names them.
+PROFILE_SHAPES: dict[str, str] = {
+    "circle": "Circle (ball)",
+    "ellipse": "Ellipse (ellipsoid)",
+    "triangle": "Triangle (cone)",
+    "rectangle": "Rectangle (cylinder, flat top)",
+    "teardrop": "Teardrop (ball to a point)",
+}
+#: The shapes that can close a profile from an anchor up to the axis.
+TOP_SHAPES: dict[str, str] = {
+    "ball": "Ball (circle)",
+    "ellipse": "Ellipsoid",
+    "cone": "Cone (to a point)",
+    "flat": "Flat top",
+}
+
+
+def _ball(
+    r0: float, z0: float, radius: float, top: float | None = None, height: float | None = None
+) -> list[Anchor]:
+    """A circular (or, with ``height``, elliptical) arc from the point ``(r0, z0)`` (m)
+    out and round to the axis, centred on the axis (``height``: of the ellipsoid above
+    ``z0``, m). ``top`` (deg): stop at that angle instead of 90° (a teardrop's tangent
+    point)."""
+    from envelopelab.curves.shapes import arc
+
+    if not 0.0 < r0 < radius:
+        raise ValueError(
+            f"the ball must be wider than where it starts: diameter more than {2 * r0:.3f} m"
+        )
+    q = r0 / radius
+    if height is None:
+        c = radius
+    else:
+        c = height / (1.0 + math.sqrt(1.0 - q * q))
+    zc = z0 + c * math.sqrt(1.0 - q * q)
+    start = math.degrees(math.atan2(-math.sqrt(1.0 - q * q), q))
+    return arc((0.0, zc), radius, start, 90.0 if top is None else top, radius_y=c)
+
+
+def profile_from_shape(
+    kind: ProfileShape,
+    width: float,
+    height: float = 0.0,
+    opening: float = 0.0,
+) -> CurveSpec:
+    """A whole revolved profile from a basic shape, base on the base circle and tip on
+    the axis (all m):
+
+    * ``circle``: a ball of diameter ``width`` on an opening of diameter ``opening``;
+    * ``ellipse``: an ellipsoid ``width`` wide and ``height`` tall above its opening;
+    * ``triangle``: a cone of base diameter ``width`` and ``height``;
+    * ``rectangle``: a cylinder of diameter ``width`` and ``height`` with a flat top;
+    * ``teardrop``: a ball of diameter ``width`` on an opening of diameter ``opening``,
+      drawn by straight tangents to a point ``height`` above the base.
+
+    Raises
+    ------
+    ValueError
+        For sizes the shape cannot take (the message says which).
+    """
+    from envelopelab.curves.shapes import join, line
+
+    if not width > 0.0:
+        raise ValueError("the shape needs a positive width")
+    r = 0.5 * width
+    if kind in ("triangle", "rectangle"):
+        if not height > 0.0:
+            raise ValueError("the shape needs a positive height")
+        pts = (
+            [(r, 0.0), (0.0, height)]
+            if kind == "triangle"
+            else [(r, 0.0), (r, height), (0.0, height)]
+        )
+        return CurveSpec.of(BezierPath(tuple(line(pts))))
+    b = 0.5 * opening
+    if not 0.0 < b < r:
+        raise ValueError("the opening must be narrower than the shape and not zero")
+    if kind == "circle":
+        return CurveSpec.of(BezierPath(tuple(_ball(b, 0.0, r))))
+    if kind == "ellipse":
+        if not height > 0.0:
+            raise ValueError("the ellipsoid needs a positive height")
+        return CurveSpec.of(BezierPath(tuple(_ball(b, 0.0, r, height=height))))
+    if kind == "teardrop":
+        zc = math.sqrt(r * r - b * b)
+        reach = height - zc
+        if not reach > r * 1.0001:
+            raise ValueError(f"the point must lie above the ball: height more than {zc + r:.3f} m")
+        beta = math.degrees(math.asin(r / reach))  # where the tangent from the point touches
+        ball = _ball(b, 0.0, r, top=beta)
+        tangent = ball[-1].point
+        return CurveSpec.of(BezierPath(tuple(join(ball, line([tangent, (0.0, height)])))))
+    raise ValueError(f"unknown shape {kind!r}")
+
+
+def shape_top(
+    path: BezierPath, index: int, kind: TopShape, width: float = 0.0, height: float = 0.0
+) -> BezierPath:
+    """``path`` with everything after anchor ``index`` replaced by a shape that closes
+    it on the axis (all m): a ``ball`` of diameter ``width``, an ``ellipse``-oid ``width``
+    wide and ``height`` tall above the anchor, a ``cone`` to a point ``height`` above it,
+    or a ``flat`` top. The anchor becomes a corner.
+
+    Raises
+    ------
+    ValueError
+        For an anchor on the axis or sizes the shape cannot take.
+    """
+    from envelopelab.curves.shapes import join, line
+
+    a = path.anchors[index]
+    r0, z0 = a.point
+    if r0 <= MIN_RADIUS:
+        raise ValueError("pick an anchor away from the axis to put a top on")
+    if kind == "flat":
+        piece = line([(r0, z0), (0.0, z0)])
+    elif kind == "cone":
+        if not height > 0.0:
+            raise ValueError("the cone needs a positive height")
+        piece = line([(r0, z0), (0.0, z0 + height)])
+    elif kind in ("ball", "ellipse"):
+        if kind == "ellipse" and not height > 0.0:
+            raise ValueError("the ellipsoid needs a positive height")
+        piece = _ball(r0, z0, 0.5 * width, height=height if kind == "ellipse" else None)
+        piece[0] = replace(piece[0], point=(r0, z0))
+    else:
+        raise ValueError(f"unknown top {kind!r}")
+    keep = list(path.anchors[:index]) + [replace(a, handle_out=(0.0, 0.0), kind="corner")]
+    return BezierPath(tuple(join(keep, piece)), path.closed)
+
+
+def shape_span(
+    path: BezierPath,
+    k: int,
+    kind: Literal["line", "arc"],
+    radius: float = 0.0,
+    outward: bool = True,
+) -> BezierPath:
+    """``path`` with span ``k`` made a straight ``line`` or a circular ``arc`` of
+    ``radius`` (m) through its two anchors, bulging away from the axis (``outward``) or
+    towards it. Its two anchors become corners.
+
+    Raises
+    ------
+    ValueError
+        For an arc radius under half the span's chord.
+    """
+    from envelopelab.curves.shapes import arc
+
+    n = len(path.anchors)
+    a, b = path.anchors[k], path.anchors[(k + 1) % n]
+    anchors = list(path.anchors)
+    if kind == "line":
+        anchors[k] = replace(a, handle_out=(0.0, 0.0), kind="corner")
+        anchors[(k + 1) % n] = replace(b, handle_in=(0.0, 0.0), kind="corner")
+        return BezierPath(tuple(anchors), path.closed)
+    pa, pb = np.asarray(a.point), np.asarray(b.point)
+    chord = pb - pa
+    c = float(np.linalg.norm(chord))
+    if not radius >= 0.5 * c * (1.0 - 1e-9):
+        raise ValueError(f"the arc radius must be at least half the span: {0.5 * c:.3f} m")
+    normal = np.array([-chord[1], chord[0]]) / c
+    if normal[0] < 0.0 or (abs(normal[0]) < 1e-12 and normal[1] < 0.0):
+        normal = -normal  # pointing away from the axis (or up)
+    side = normal if outward else -normal
+    mid = 0.5 * (pa + pb)
+    centre = mid - side * math.sqrt(max(radius * radius - 0.25 * c * c, 0.0))
+    t0 = math.degrees(math.atan2(pa[1] - centre[1], pa[0] - centre[0]))
+    t1 = math.degrees(math.atan2(pb[1] - centre[1], pb[0] - centre[0]))
+    turn = (t1 - t0 + 180.0) % 360.0 - 180.0  # the short way round
+    probe = math.radians(t0 + 0.5 * turn)
+    bulge = np.array([math.cos(probe), math.sin(probe)]) * radius + centre - mid
+    if float(bulge @ side) < 0.0:
+        turn = turn - 360.0 if turn > 0 else turn + 360.0  # the long way, through the bulge
+    piece = arc((float(centre[0]), float(centre[1])), radius, t0, t0 + turn)
+    first = replace(a, handle_out=piece[0].handle_out, kind="corner")
+    last = replace(b, handle_in=piece[-1].handle_in, kind="corner")
+    middle = piece[1:-1]
+    if (k + 1) % n == 0 and path.closed:
+        anchors[k] = first
+        anchors[0] = last
+        anchors[k + 1 : k + 1] = middle
+    else:
+        anchors[k : k + 2] = [first, *middle, last]
+    return BezierPath(tuple(anchors), path.closed)
+
+
+def profile_sizes(spec: RevolvedShape) -> dict[str, float]:
+    """The shape's sizes as the basic-shape dialog takes them (m): its widest diameter,
+    its height, the diameter of its opening, and half its height (an arc radius to start
+    from)."""
+    prim = to_primitive(spec)
+    if not isinstance(prim, Revolved):
+        raise TypeError(f"{spec.name!r} is not a revolved shape")
+    rho, zeta = prim.meridian()
+    return {
+        "width": round(2.0 * float(np.max(rho)), 3),
+        "height": round(float(np.max(zeta)), 3),
+        "opening": round(2.0 * float(rho[0]), 3),
+        "radius": round(0.5 * float(np.max(zeta)), 3),
+    }

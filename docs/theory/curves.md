@@ -51,6 +51,29 @@ Every edit returns a new path and keeps each anchor's kind:
   along the chords to the neighbouring anchors); **scale** and **rotate** about a pivot,
   the whole path or the selected anchors with their soft neighbours.
 
+## Basic shapes
+
+`envelopelab.curves.shapes` (ADR-0078) builds pieces from exact geometry: a circular arc of
+radius \( R \) turning by \( \theta \le 90° \) is one span with handles tangent to the
+circle and \( k = \tfrac43 \tan(\theta/4)\,R \) long (radial error at most
+\( 2.7\times10^{-4} R \), at 90°, falling as \( \theta^6 \)); a longer arc is split
+into equal spans; an elliptical arc is a circular one scaled along the axes (an affine
+map of a Bézier curve is the Bézier curve of the mapped control points). For revolved
+profiles (`project.shape_profile`):
+
+* a **ball** of radius \( R \) on an opening of radius \( b \) is the arc about
+  \( (0, z_c) \), \( z_c = \sqrt{R^2 - b^2} \), from \( (b, 0) \) to the top
+  \( (0, z_c + R) \); an **ellipsoid** of half-width \( a \) and total height \( H \)
+  over an opening \( b \) has half-height \( c = H / (1 + \sqrt{1 - (b/a)^2}) \);
+* a **teardrop** is a ball cut where the tangent from its point \( (0, H) \) touches
+  it, at \( \sin\beta = R / (H - z_c) \), then that straight tangent to the point;
+* a **cone** and a **cylinder** are straight runs with corner anchors;
+* a **top** from an anchor \( (r_0, z_0) \) is the same ball or ellipsoid with its
+  opening there, a straight run to a point, or a flat run to the axis;
+* a **span arc** of radius \( R \) through two anchors has its centre on the chord's
+  perpendicular bisector, \( \sqrt{R^2 - c^2/4} \) from the chord (\( c \) its length) on
+  the side away from the bulge.
+
 ## Fitting anchors to a dense profile
 
 `fit_polyline` turns a dense list of points (a sampled spline profile, an imported

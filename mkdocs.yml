@@ -141,6 +141,7 @@ nav:
       - ADR-0075: adr/ADR-0075-concave-profile-parts.md
       - ADR-0076: adr/ADR-0076-anchor-and-handle-curves.md
       - ADR-0077: adr/ADR-0077-revolved-profiles-as-anchor-curves.md
+      - ADR-0078: adr/ADR-0078-basic-profile-shapes.md
 theme:
   name: material
 markdown_extensions:

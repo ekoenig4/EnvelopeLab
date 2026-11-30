@@ -1553,3 +1553,62 @@ def test_a_revolved_profile_is_converted_to_anchors_edited_and_back(
     spec = panel.spec()
     assert isinstance(spec, RevolvedShape) and spec.curve is None and spec.smooth
     assert panel.profile_stack.currentIndex() == 0
+
+
+def test_a_revolved_profile_is_built_from_basic_shapes(gore_window: MainWindow) -> None:
+    """Start from a shape (a cone), put a ball on it from a selected anchor, make a span
+    an arc (ADR-0078); each is one undo step and leaves ordinary anchors."""
+    import math
+
+    from envelopelab.project.shapes import RevolvedShape
+    from envelopelab_app.profile_shape_dialog import ProfileShapeDialog
+
+    gore_window.show_panel("shapes")
+    panel = gore_window.shapes
+    panel.add_shape("revolved")
+    _placed(gore_window)
+    panel.editor_tabs.setCurrentIndex(1)
+    session = gore_window.controller.session
+    assert session is not None
+    # From the points page: a stalk (a cone 0.6 m wide at the base, 2 m tall).
+    assert panel.profile_from_shape("triangle", 0.6, 2.0)
+    spec = panel.spec()
+    assert isinstance(spec, RevolvedShape) and spec.curve is not None
+    assert panel.profile_stack.currentIndex() == 1
+    assert spec.profile == [(0.3, 0.0), (0.0, 2.0)]
+    # Insert an anchor a third of the way up, then a 1 m ball on it.
+    panel.curve_view.select([0])
+    k = panel.curve_view.add_anchor()
+    assert k == 1
+    panel.curve_view.select([1])
+    depth = session.stack.index
+    assert panel.shape_selection_top("ball", 1.0)
+    assert session.stack.index == depth + 1
+    spec = panel.spec()
+    assert isinstance(spec, RevolvedShape)
+    r0, z0 = spec.profile[1]
+    top = z0 + math.sqrt(0.25 - r0 * r0) + 0.5
+    assert spec.profile[-1] == pytest.approx((0.0, top), abs=1e-5)
+    # The span from the base to the ball: an arc of 2 m bulging in (a waist).
+    panel.curve_view.select([0, 1])
+    assert panel.shape_selection_span("arc", 2.0, outward=False)
+    path = panel.curve_view.path
+    assert path is not None and not path.is_straight(0)
+    # Too small a ball is refused, the profile kept.
+    panel.curve_view.select([1])
+    before = panel.spec()
+    assert not panel.shape_selection_top("ball", 0.1)
+    assert panel.spec() == before
+    gore_window.undo()
+    assert panel.spec() != before
+    # The dialog offers each mode's shapes and greys out the sizes a shape does not take.
+    dialog = ProfileShapeDialog(panel, "profile", {"width": 2.0})
+    dialog.shape.setCurrentIndex(dialog.shape.findData("triangle"))
+    assert dialog.width_box.isEnabled() and not dialog.opening_box.isEnabled()
+    assert dialog.values()["kind"] == "triangle" and dialog.values()["width"] == 2.0
+    top_dialog = ProfileShapeDialog(panel, "top")
+    kinds = [top_dialog.shape.itemData(i) for i in range(top_dialog.shape.count())]
+    assert kinds == ["ball", "ellipse", "cone", "flat"]
+    span_dialog = ProfileShapeDialog(panel, "span")
+    span_dialog.shape.setCurrentIndex(span_dialog.shape.findData("arc"))
+    assert span_dialog.radius_box.isEnabled() and span_dialog.outward.isEnabled()

@@ -141,7 +141,20 @@ in the editor next to them, and you can move the selected shape on either:
    comb** (spikes show how sharply the outline bends, so a wiggle or a tight neck shows at
    once). The base anchor stays on the base circle and a tip on the axis stays there.
    Splits are dragged by their green dots on the left (mirror) side. **Back to points**
-   returns to editing points. A 32-point antenna profile becomes about 10 anchors.
+   returns to editing points.
+
+   **Basic shapes** (ADR-0078): **Start from a shape…** (points) or **New from a shape…**
+   (anchors) replaces the profile with a **circle** (a ball: its diameter and the
+   opening's), an **ellipse** (an ellipsoid: width, height, opening), a **triangle** (a
+   cone: base diameter and height), a **rectangle** (a cylinder with a flat top) or a
+   **teardrop** (a ball drawn to a point at a height). **Shape the selection…** builds from
+   pieces: with **one anchor** selected, everything above it becomes a **ball** of a
+   diameter, an **ellipsoid**, a **cone** point or a **flat top** (a stalk with a ball:
+   start from a triangle, add an anchor where the stalk ends, put a ball on it); with
+   **two neighbouring anchors**, the span between them becomes a **straight line** or an
+   **arc** of a circle of a radius, bulging out or in (a waist). The dialog starts from the
+   shape's current sizes; every shape becomes ordinary anchors to keep editing, in one undo
+   step. A 32-point antenna profile becomes about 10 anchors.
 
    **Concave parts** (ADR-0075): where the outline curves away from
    the axis (a neck: the surface is saddle-shaped there and its gores are hard to sew) it

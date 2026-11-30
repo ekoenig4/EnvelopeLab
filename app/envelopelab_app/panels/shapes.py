@@ -26,7 +26,7 @@ import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from PySide6.QtCore import QPointF, Qt, Signal
@@ -98,8 +98,12 @@ from envelopelab.project.shape_profile import (
     insert_profile_point,
     move_split,
     profile_curve,
+    profile_from_shape,
+    profile_sizes,
     profile_to_curve,
     remove_profile_point,
+    shape_span,
+    shape_top,
     snap_split_fraction,
     split_fraction_at,
     split_points,
@@ -144,6 +148,7 @@ from envelopelab_app.placement_view import (
     PlacementView,
 )
 from envelopelab_app.position_editor import PositionEditor
+from envelopelab_app.profile_shape_dialog import ProfileShapeDialog
 from envelopelab_app.refresh import Refresher
 from envelopelab_app.shape_curve_view import ShapeCurveView
 from envelopelab_app.shape_profile_view import ShapeProfileView
@@ -883,6 +888,14 @@ class ShapesPanel(QWidget):
         )
         self.curve_convert.clicked.connect(lambda: self.convert_profile_to_curve())
         convert.addWidget(self.curve_convert)
+        start = QPushButton("Start from a shape…")
+        start.setObjectName("shapeProfileFromShape")
+        start.setToolTip(
+            "Replace the profile with a basic shape (ball, ellipsoid, cone, cylinder, "
+            "teardrop) of the sizes you give, as anchors to keep editing (one undo step)"
+        )
+        start.clicked.connect(lambda: self._shape_dialog("profile"))
+        convert.addWidget(start)
         convert.addStretch(1)
         points_layout.addLayout(convert)
         # Concave parts of the outline (ADR-0075): where each starts, its sharpest point
@@ -2146,11 +2159,106 @@ class ShapesPanel(QWidget):
             "spline passes through (one undo step)"
         )
         back.clicked.connect(lambda: self.profile_curve_to_points())
+        new = QPushButton("New from a shape…")
+        new.setObjectName("shapeCurveFromShape")
+        new.setToolTip(
+            "Replace the whole profile with a basic shape (ball, ellipsoid, cone, cylinder, "
+            "teardrop) of the sizes you give (one undo step)"
+        )
+        new.clicked.connect(lambda: self._shape_dialog("profile"))
+        piece = QPushButton("Shape the selection…")
+        piece.setObjectName("shapeCurvePiece")
+        piece.setToolTip(
+            "One anchor selected: replace everything above it with a ball, an ellipsoid, a "
+            "cone point or a flat top. Two neighbouring anchors: make the span between them "
+            "a straight line or an arc of a circle (one undo step)"
+        )
+        piece.clicked.connect(self._piece_dialog)
         row = QHBoxLayout()
+        row.addWidget(new)
+        row.addWidget(piece)
         row.addStretch(1)
         row.addWidget(back)
         layout.addLayout(row)
         return page
+
+    def _shape_dialog(self, mode: Literal["profile", "top", "span"]) -> bool:
+        """Ask for a basic shape (ADR-0078) and apply it; True when applied."""
+        spec = self.spec()
+        if not isinstance(spec, RevolvedShape):
+            return False
+        dialog = ProfileShapeDialog(self, mode, profile_sizes(spec))
+        if not dialog.exec():
+            return False
+        v = dialog.values()
+        if mode == "profile":
+            return self.profile_from_shape(
+                str(v["kind"]), float(v["width"]), float(v["height"]), float(v["opening"])
+            )
+        if mode == "top":
+            return self.shape_selection_top(str(v["kind"]), float(v["width"]), float(v["height"]))
+        return self.shape_selection_span(str(v["kind"]), float(v["radius"]), bool(v["outward"]))
+
+    def _piece_dialog(self) -> None:
+        sel = self.curve_view.selected
+        if len(sel) == 1:
+            self._shape_dialog("top")
+        elif len(self.curve_view.selected_spans()) == 1 and len(sel) == 2:
+            self._shape_dialog("span")
+        else:
+            self.controller.editRejected.emit(
+                "select one anchor (a top from it to the axis) or two neighbouring anchors "
+                "(the span between them)"
+            )
+
+    def profile_from_shape(
+        self, kind: str, width: float, height: float = 0.0, opening: float = 0.0
+    ) -> bool:
+        """Replace the selected shape's profile with a basic shape (ADR-0078), as anchors
+        (one undo step)."""
+        spec = self.spec()
+        if not isinstance(spec, RevolvedShape):
+            return False
+        try:
+            curve = profile_from_shape(kind, width, height, opening)  # type: ignore[arg-type]
+        except ValueError as exc:
+            self.controller.editRejected.emit(f"{spec.name}: {exc}")
+            return False
+        self.curve_view.set_path(None)
+        return bool(
+            self.controller.edit(
+                "update_shape", spec.name, {"curve": curve.model_dump(mode="json")}
+            )
+        )
+
+    def shape_selection_top(self, kind: str, width: float = 0.0, height: float = 0.0) -> bool:
+        """Replace everything above the selected anchor with a ball, an ellipsoid, a cone
+        point or a flat top (one undo step)."""
+        path, sel = self.curve_view.path, self.curve_view.selected
+        if path is None or len(sel) != 1:
+            return False
+        try:
+            new = shape_top(path, sel[0], kind, width, height)  # type: ignore[arg-type]
+        except ValueError as exc:
+            self.controller.editRejected.emit(str(exc))
+            return False
+        self.curve_view.select([sel[0]])
+        self.curve_view.commit(new)
+        return True
+
+    def shape_selection_span(self, kind: str, radius: float = 0.0, outward: bool = True) -> bool:
+        """Make the span between the two selected anchors a straight line or an arc of a
+        circle of ``radius`` (m) (one undo step)."""
+        path, spans = self.curve_view.path, self.curve_view.selected_spans()
+        if path is None or len(spans) != 1:
+            return False
+        try:
+            new = shape_span(path, spans[0], kind, radius, outward)  # type: ignore[arg-type]
+        except ValueError as exc:
+            self.controller.editRejected.emit(str(exc))
+            return False
+        self.curve_view.commit(new)
+        return True
 
     def convert_profile_to_curve(self) -> bool:
         """Edit the selected revolved shape's profile as anchors and handles, fitted to it
