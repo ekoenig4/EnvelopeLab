@@ -259,6 +259,7 @@ def input_groups(
                     ("construction", "lobe"),
                     ("profile_interpolation", "spline"),
                     ("profile_segments", None),
+                    ("profile_handles", None),
                     ("crest_loft", None),
                 )
                 if gores.get(key, default) != default

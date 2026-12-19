@@ -156,8 +156,9 @@ half*, each cut once per gore); the sewing schedule starts with the centre seams
   default crest loft (2 % of the tape radius, tapered to zero at both ends). With
   *Fixed volume* locked, the profile is corrected to keep the volume, because a flat-chord
   gore holds less than a lobed one. *Profile between points* chooses a smooth *Spline*,
-  *Straight segments* (for a measured pattern whose panel sides are straight), or
-  *Segments (lines, arcs, curves)*. The locks and the row fit follow that choice.
+  *Straight segments* (for a measured pattern whose panel sides are straight),
+  *Segments (lines, arcs, curves)*, or *Anchors and handles*. The locks and the row fit
+  follow that choice.
 * **Segment profiles**: with *Segments*, each control point is a joint, and the table
   gets three columns:
     * *span to next*: how the profile runs to the next point. A *line* gives a straight
@@ -180,6 +181,30 @@ half*, each cut once per gore); the sewing schedule starts with the centre seams
     splits a span into two that draw the same. *Delete point* merges two spans. *Straighten*
     turns the spans it covers into lines. *Simplify* is for spline and straight-segment
     profiles only. Shape files cannot describe segment profiles yet.
+* **Anchors and handles**: the control points become anchors, as in a vector drawing
+  program. Each point has two tangent handles that shape the curve on either side of it.
+    * Select points to see their green handles, and those of their neighbours. Drag a
+      handle to shape the curve: a longer handle makes the curve fuller on that side.
+    * Each point has a kind, set in the table's *point kind* column or from the
+      right-click menu on the point:
+        * *smooth*: the handles stay in line, so the profile has no kink there.
+        * *symmetric*: the handles stay in line and equally long.
+        * *corner*: the handles move freely; the point is drawn with a dark ring.
+    * Right-click the curve between two points to make that span *straight* (no
+      handles) or *curved* (handles a third of the span long, to pull out).
+      *Straighten* with two neighbouring points selected also makes their span straight.
+    * Switching from *Spline* draws exactly the same profile, so you can start from
+      your current shape. *Straight segments* become spans without handles. *Segments*
+      are matched within 0.2 mm, with lines kept straight.
+    * Moving, scaling and rotating points carries their handles with them. *Insert
+      point after* splits a span without changing the curve. *Delete point* refits the
+      two spans as one. *Simplify* refits the profile with fewer anchors within the
+      tolerance.
+    * The locks scale the handles with the points, so smooth points stay smooth.
+    * A point set smooth where the profile still kinks (for example a handle of zero
+      length beside a curved span) is listed as a warning.
+    * *Adopt* and *Fit to flight shape* keep an anchor profile. *Compensate* needs a
+      spline or straight segments. Shape files cannot describe anchor profiles yet.
 * **Gore loft** (lobe gores): how far each gore bulges between its two load tapes. Each row of the
   table is a *station* along the tape (0 at the mouth, 1 at the top opening) and its
   *lobe ratio* \(k = \rho/r\), the radius of the fabric lobe over the tape radius; the

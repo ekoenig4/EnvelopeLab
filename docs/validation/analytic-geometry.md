@@ -23,6 +23,8 @@ shown.
 | Segment profile cone + cylinder + tangent arc cap (R=3 m): volume | 196.873 | 196.873 | m^3 | < 1e-06 | 0.001 | pass |
 | Segment profile cone + cylinder + tangent arc cap (R=3 m): area | 167.49 | 167.49 | m^2 | < 1e-06 | 0.001 | pass |
 | Segment profile cone + cylinder + tangent arc cap (R=3 m): meridian length | 11.5408 | 11.5408 | m | < 1e-06 | 0.001 | pass |
+| Anchor profile cone + cylinder + two-span cap (R=3 m): volume | 196.873 | 196.873 | m^3 | 1.6e-06 | 0.001 | pass |
+| Anchor profile cone + cylinder + two-span cap (R=3 m): meridian length | 11.5408 | 11.5408 | m | < 1e-06 | 0.001 | pass |
 | Round trip r(s), spherical zone, N=24, small bulge | - | - | m | 0.004 mm | 1 mm | pass |
 | Round trip z(s), spherical zone, N=24, small bulge | - | - | m | 0.016 mm | 1 mm | pass |
 | Round trip r(s), spherical zone, N=24, chord, flat | - | - | m | 0.004 mm | 1 mm | pass |

@@ -381,7 +381,7 @@ clean exit, and offered for recovery at the next start otherwise.
           "type": "array"
         },
         "schema_version": {
-          "default": 9,
+          "default": 10,
           "title": "Schema Version",
           "type": "integer"
         },
@@ -1001,7 +1001,7 @@ clean exit, and offered for recovery at the next start otherwise.
     },
     "GoreSpec": {
       "additionalProperties": false,
-      "description": "Standard-gore envelope: meridian, gores, panel rows and openings (m).\n\n``construction`` says how a gore is cut:\n\n* ``\"lobe\"`` (default): the flat gore follows the width model, with a circular lobe\n  between tapes set by ``loft`` (:class:`LoftPoint`), interpolated linearly between\n  stations and constant beyond the first and last; ``None`` is the small-bulge gore\n  (ratio 1 everywhere). Horizontal seams are straight.\n* ``\"flat_chord\"``: every row is a flat tape-to-tape trapezoid with straight sides of\n  the row's tape length; the gore is lofted lengthwise by bowed horizontal seams, given\n  per row (``PanelRow.bow_bottom``/``bow_top``) or from ``crest_loft``\n  (``docs/theory/gore-geometry.md``). Panel-row heights are tape lengths.\n\n``profile_interpolation`` is ``\"segments\"`` when ``profile_segments`` gives, for every\nspan between consecutive control points, a line, an arc or a smooth curve and whether\nthe joint at its start is smooth (:mod:`envelopelab.geometry.profile_segments`), or\n``profile_interpolation`` is ``\"spline\"`` (parametric cubic spline through the control\npoints) or ``\"linear\"`` (straight tape segments). ``panel_zones`` gives single panels\n(row and gores) their own material zone, e.g. an applique or a doubled panel.",
+      "description": "Standard-gore envelope: meridian, gores, panel rows and openings (m).\n\n``construction`` says how a gore is cut:\n\n* ``\"lobe\"`` (default): the flat gore follows the width model, with a circular lobe\n  between tapes set by ``loft`` (:class:`LoftPoint`), interpolated linearly between\n  stations and constant beyond the first and last; ``None`` is the small-bulge gore\n  (ratio 1 everywhere). Horizontal seams are straight.\n* ``\"flat_chord\"``: every row is a flat tape-to-tape trapezoid with straight sides of\n  the row's tape length; the gore is lofted lengthwise by bowed horizontal seams, given\n  per row (``PanelRow.bow_bottom``/``bow_top``) or from ``crest_loft``\n  (``docs/theory/gore-geometry.md``). Panel-row heights are tape lengths.\n\n``profile_interpolation`` is ``\"segments\"`` when ``profile_segments`` gives, for every\nspan between consecutive control points, a line, an arc or a smooth curve and whether\nthe joint at its start is smooth (:mod:`envelopelab.geometry.profile_segments`), or\n``\"anchors\"`` when ``profile_handles`` gives every control point its tangent handles\n(cubic B\u00e9zier spans, :mod:`envelopelab.curves`), or ``profile_interpolation`` is\n``\"spline\"`` (parametric cubic spline through the control\npoints) or ``\"linear\"`` (straight tape segments). ``panel_zones`` gives single panels\n(row and gores) their own material zone, e.g. an applique or a doubled panel.",
       "properties": {
         "construction": {
           "default": "lobe",
@@ -1079,12 +1079,28 @@ clean exit, and offered for recovery at the next start otherwise.
           "title": "Parachute Hole Diameter",
           "type": "number"
         },
+        "profile_handles": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/ProfileHandles"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Profile Handles"
+        },
         "profile_interpolation": {
           "default": "spline",
           "enum": [
             "spline",
             "linear",
-            "segments"
+            "segments",
+            "anchors"
           ],
           "title": "Profile Interpolation",
           "type": "string"
@@ -2024,6 +2040,60 @@ clean exit, and offered for recovery at the next start otherwise.
         }
       },
       "title": "PatternSet",
+      "type": "object"
+    },
+    "ProfileHandles": {
+      "additionalProperties": false,
+      "description": "The tangent handles at one control point of an anchor profile\n(``profile_interpolation: anchors``; :mod:`envelopelab.curves`, ADR-0079).\n\nAttributes\n----------\nhandle_in, handle_out : (float, float)\n    The handles towards the previous and the next control point, relative to the\n    point, (radius, height) m; (0, 0) is no handle. The first point's ``handle_in``\n    and the last point's ``handle_out`` are not used.\nkind : {\"smooth\", \"symmetric\", \"corner\"}\n    How the two handles are tied: in line (the profile has no kink there), in line\n    and of equal length, or free (a corner).",
+      "properties": {
+        "handle_in": {
+          "default": [
+            0.0,
+            0.0
+          ],
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Handle In",
+          "type": "array"
+        },
+        "handle_out": {
+          "default": [
+            0.0,
+            0.0
+          ],
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "title": "Handle Out",
+          "type": "array"
+        },
+        "kind": {
+          "default": "smooth",
+          "enum": [
+            "smooth",
+            "symmetric",
+            "corner"
+          ],
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "title": "ProfileHandles",
       "type": "object"
     },
     "ProfileSegment": {

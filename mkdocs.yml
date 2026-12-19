@@ -142,6 +142,7 @@ nav:
       - ADR-0076: adr/ADR-0076-anchor-and-handle-curves.md
       - ADR-0077: adr/ADR-0077-revolved-profiles-as-anchor-curves.md
       - ADR-0078: adr/ADR-0078-basic-profile-shapes.md
+      - ADR-0079: adr/ADR-0079-envelope-profile-anchors.md
 theme:
   name: material
 markdown_extensions:

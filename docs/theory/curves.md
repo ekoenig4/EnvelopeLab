@@ -95,6 +95,45 @@ a ball, 5.9 m of meridian) takes 10 anchors within 1 mm and 6 within 5 mm. The f
 passes through every corner and kept point exactly; elsewhere it stays within the
 tolerance of the input points.
 
+## Envelope profiles
+
+In an anchor profile (`profile_interpolation: anchors`, ADR-0079;
+`envelopelab.curves.meridian`) the envelope's control points are the anchors, mouth
+first, and each carries its two handles. The profile used by the geometry, the patterns
+and the solvers is the path sampled by arc length: every span is evaluated at 1024
+uniform \( t \), the cumulative chord length of that dense polyline is the arc length
+\( s \), and 2001 even stations, with the anchors added so a corner stays sharp, are
+interpolated on it. The chord error of the dense polyline is below \( 10^{-8} \) m
+for envelope-sized spans.
+
+**From a spline, exactly.** The spline through the control points
+(\( r(u), z(u) \), chord-length parameter \( u \)) is a cubic polynomial in \( u \)
+on every span \( [u_i, u_{i+1}] \), \( h_i = u_{i+1} - u_i \). A cubic Bézier span
+with the same ends and end derivatives is the same polynomial, so
+
+\[
+\mathbf{h}^+_i = \frac{h_i}{3}\,\mathbf{d}(u_i), \qquad
+\mathbf{h}^-_{i+1} = -\frac{h_i}{3}\,\mathbf{d}(u_{i+1}),
+\]
+
+with \( \mathbf{d} = (r'(u), z'(u)) \). The spline is \( C^2 \), so both handles of
+an interior anchor lie on one line (a smooth anchor). Switching a spline profile to
+anchors changes the sampled profile by less than 0.01 mm (a test).
+
+**Under the locks.** A lock correction maps the points,
+\( \mathbf{p} \mapsto F(\mathbf{p}) \): scaled across (\( r \mapsto k r \)), scaled
+up (\( z \mapsto z_0 + k (z - z_0) \)), or fuller
+(\( r \mapsto r_{\max} (r / r_{\max})^{1/k} \)). A handle is a short vector at its
+anchor, so it is mapped by the Jacobian there,
+\( \mathbf{h} \mapsto J_F(\mathbf{p})\,\mathbf{h} \). Both handles of an anchor take the
+same matrix, so a smooth anchor stays smooth; for the two linear maps this is exact. For
+the fuller map the radial stretch \( \tfrac1k (r/r_{\max})^{1/k - 1} \) is bounded to
+0.2–5 so that a handle near the axis stays finite.
+
+**Benchmark.** A cone, a cylinder and a hemispherical cap of radius 3 m, the cap drawn as
+two 45° spans, matches the closed-form volume and tape length within 0.1 % (see
+[analytic geometry](../validation/analytic-geometry.md)).
+
 ## Valid range
 
 Any finite coordinates; the model is 2D. Fitting assumes dense input (a coarse

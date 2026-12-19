@@ -75,6 +75,7 @@ def test_owned_fields_have_their_editors(gore_window: MainWindow) -> None:
         ("gores", "construction"): editor.construction,
         ("gores", "profile_interpolation"): editor.interpolation,
         ("gores", "profile_segments"): editor.points_table,
+        ("gores", "profile_handles"): editor.points_table,
         ("zones",): gore_window.materials.zones,
     }
     for pattern, name in OWNED.items():

@@ -3,6 +3,12 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Added: the envelope profile can be drawn with **anchors and handles** (design schema 10,
+  ADR-0079): choose *Anchors and handles* under *Profile between points*. Your current
+  spline is kept exactly. Drag the tangent handles of the selected points, set a point
+  smooth, symmetric or corner in the table or from its right-click menu, and make a span
+  straight or curved. The locks, rows, references and point tools keep working. Designs
+  in the other modes are unchanged.
 - Added: **basic shapes** for revolved profiles (ADR-0078): start a profile from a circle
   (ball), ellipse, triangle (cone), rectangle (cylinder) or teardrop of the sizes you give,
   or shape the selection: a ball, ellipsoid, cone point or flat top from the selected anchor
