@@ -32,6 +32,11 @@ calibration lines, across and along the page. Their labels are generated
 from the lengths that draw them; each line is preceded by a ``%CAL L T`` or ``%CALV L T``
 comment in the page stream so that :mod:`envelopelab.export.qa` can measure it, and each
 page by ``%PAGE <sheet> 1 1 <turn> <marking sheets drawn over it>``.
+
+With nesting on (ADR-0062) the pack also has ``<slug>-nested-roll.pdf``: every template
+page's piece once more, nested several to a page across the full roll width
+(:mod:`envelopelab.export.nesting`, :func:`write_nested_pdf`), so fewer sheets need
+printing. A piece that cannot share a sheet is printed from its own template only.
 """
 
 from __future__ import annotations
@@ -49,6 +54,7 @@ from envelopelab.solvers.membrane import FloatArray
 
 if TYPE_CHECKING:
     from envelopelab.export.build_pack import Sheet
+    from envelopelab.export.nesting import NestLayout, NestSettings
     from envelopelab.features.primitives import DesignCheck
 
 PT_PER_M = 72.0 / 0.0254
@@ -538,6 +544,27 @@ def dimensions(sheet: Sheet) -> list[tuple[str, float]]:
     return out
 
 
+def dimension_lines(sheet: Sheet) -> list[tuple[str, float, FloatArray]]:
+    """The blue finished-dimension lines drawn on a page: name, value (m) and the line's
+    two ends in the sheet's coordinates (m). Skin pieces and overlays have none. The
+    height line runs beside the piece's finished outline, so it may lie outside a tapered
+    piece's cut outline: nesting keeps other pieces off it (:func:`nest_templates`)."""
+    if sheet.kind in ("skin piece", "overlay"):
+        return []
+    lo, hi = sheet.finished.min(axis=0), sheet.finished.max(axis=0)
+    out: list[tuple[str, float, FloatArray]] = []
+    for name, value in dimensions(sheet):
+        if name in sheet.edges:
+            e = sheet.edges[name]
+            inset = -0.04 if name == "top" else 0.04
+            seg = np.array([[e[0][0], e[0][1] + inset], [e[-1][0], e[-1][1] + inset]], dtype=float)
+        else:
+            x = float(hi[0]) - 0.06
+            seg = np.array([[x, lo[1]], [x, hi[1]]], dtype=float)
+        out.append((name, value, seg))
+    return out
+
+
 def write_template_pdf(
     tfile: TemplateFile, path: str | Path, roll_width: float
 ) -> list[dict[str, object]]:
@@ -614,7 +641,11 @@ def _draw_page(
     size: tuple[float, float],
     band: int,
     bands: int,
+    box: tuple[float, float, float, float] | None = None,
 ) -> None:
+    """Draw one piece. ``box`` (pt: x0, y0, x1, y1) is the part of the page that is the
+    piece's own (default the whole page, ``size``): its text scales with it and stays in
+    it, so a piece nested among others (:func:`write_nested_pdf`) reads as on its own page."""
     from envelopelab.export.build_pack import MM, calibration_label
     from envelopelab.project.colours import colour_rgb
     from envelopelab.report.pdf import PdfCanvas
@@ -622,7 +653,8 @@ def _draw_page(
     assert isinstance(canvas, PdfCanvas)
     sheet = tpage.sheet
     # Text scales with the piece so that it reads on a sheet a metre or more across.
-    u = min(max(min(size) / 400.0, 1.0), 12.0)
+    bx0, by0, bx1, by1 = box if box is not None else (0.0, 0.0, size[0], size[1])
+    u = min(max(min(bx1 - bx0, by1 - by0) / 400.0, 1.0), 12.0)
     pts: Callable[[FloatArray], list[tuple[float, float]]] = lambda a: [  # noqa: E731
         p(float(x), float(y)) for x, y in a
     ]
@@ -657,33 +689,25 @@ def _draw_page(
         tx, ty = p(x, y)
         canvas.text(tx - 1.3 * u * len(text), ty - 1.5 * u, text, size=3 * u)
     # Finished dimensions in blue, from the drawn edges.
-    lo, hi = sheet.finished.min(axis=0), sheet.finished.max(axis=0)
-    for name, value in dimensions(sheet) if sheet.kind not in ("skin piece", "overlay") else []:
+    for name, value, seg in dimension_lines(sheet):
+        (ax, ay), (bx, by) = (
+            p(float(seg[0, 0]), float(seg[0, 1])),
+            p(float(seg[1, 0]), float(seg[1, 1])),
+        )
+        canvas.line(ax, ay, bx, by, color=BLUE, width=0.8)
+        label = f"{value * MM:.0f} mm"
         if name in sheet.edges:
-            e = sheet.edges[name]
-            a, b = e[0], e[-1]
-            inset = -0.04 if name == "top" else 0.04
-            (ax, ay), (bx, by) = (
-                p(float(a[0]), float(a[1]) + inset),
-                p(float(b[0]), float(b[1]) + inset),
-            )
-            canvas.line(ax, ay, bx, by, color=BLUE, width=0.8)
             mx, my = (ax + bx) / 2, (ay + by) / 2
-            canvas.text(mx - 8 * u, my + 2 * u, f"{value * MM:.0f} mm", size=4 * u, color=BLUE)
+            canvas.text(mx - 8 * u, my + 2 * u, label, size=4 * u, color=BLUE)
         else:
-            x = float(hi[0]) - 0.06
-            (ax, ay), (bx, by) = p(x, float(lo[1])), p(x, float(hi[1]))
-            canvas.line(ax, ay, bx, by, color=BLUE, width=0.8)
-            label = f"{value * MM:.0f} mm"
             canvas.text(
                 (ax + bx) / 2 - 2.4 * u * len(label), (ay + by) / 2, label, 4 * u, color=BLUE
             )
     # Everything else sits inside the piece (the page is only as large as the piece):
     # positions are taken from the part of the cut outline shown on this page.
-    pw, ph = size
     shown = np.array(pts(sheet.cut))
-    x0p, x1p = max(float(shown[:, 0].min()), 0.0), min(float(shown[:, 0].max()), pw)
-    y0p, y1p = max(float(shown[:, 1].min()), 0.0), min(float(shown[:, 1].max()), ph)
+    x0p, x1p = max(float(shown[:, 0].min()), bx0), min(float(shown[:, 0].max()), bx1)
+    y0p, y1p = max(float(shown[:, 1].min()), by0), min(float(shown[:, 1].max()), by1)
     cx, cy = (x0p + x1p) / 2, (y0p + y1p) / 2
     span_x, span_y = x1p - x0p, y1p - y0p
     title = tpage.title
@@ -767,3 +791,166 @@ def _draw_page(
         yt = vy + j * vtick * PT_PER_M
         canvas.line(vx, yt, vx + 3 * u, yt, width=0.6)
     canvas.text(vx + 4 * u, vy - 4 * u, "along: " + calibration_label(along, vtick), size=3 * u)
+
+
+# Nested sheets (ADR-0062)
+
+#: File-name suffix of a pack's nested sheets (after the design slug).
+NESTED_SUFFIX = "nested-roll.pdf"
+
+
+def nested_file_name(name: str) -> str:
+    """The nested sheets' file name of a design called ``name``."""
+    return f"{slug(name)}-{NESTED_SUFFIX}"
+
+
+def nest_templates(
+    files: Sequence[TemplateFile], roll_width: float, settings: NestSettings | None = None
+) -> NestLayout:
+    """Nest every template page's piece on shared sheets of the roll
+    (:func:`envelopelab.export.nesting.nest`); each piece is keyed by its template file,
+    and its blue dimension lines (:func:`dimension_lines`) are kept clear like its outline.
+
+    Parameters
+    ----------
+    files : sequence of TemplateFile
+        The pack's template files (one page each, :func:`template_files`).
+    roll_width : float
+        Print roll width, m.
+    settings : NestSettings, optional
+        Gap and longest sheet.
+    """
+    from envelopelab.export.nesting import nest
+
+    keep = {t.name: [seg for _n, _v, seg in dimension_lines(t.pages[0].sheet)] for t in files}
+    return nest([(t.name, t.pages[0].sheet.cut) for t in files], roll_width, settings, keep=keep)
+
+
+def write_nested_pdf(
+    files: Sequence[TemplateFile], layout: NestLayout, path: str | Path
+) -> list[dict[str, object]]:
+    """Write the nested sheets of ``layout`` as one PDF, a page per sheet.
+
+    Every page is exactly as wide as the roll (across it) and as long as its pieces need
+    (along it). Each piece is drawn at 1:1 as on its own template page (cut and sewn
+    outlines, marks, header, colours, warp arrow, legend and both calibration lines),
+    turned and placed as the layout says. The page stream carries ``%NEST <k> <n>
+    <pieces>`` and, before each piece, ``%PLACE <template> <sheet> <turn> <markings>``
+    for :mod:`envelopelab.export.qa`.
+
+    Parameters
+    ----------
+    files : sequence of TemplateFile
+        The template files the layout was made from.
+    layout : NestLayout
+        The nesting (:func:`nest_templates`).
+    path : str or Path
+        Output file.
+
+    Returns
+    -------
+    list of dict
+        Per page: ``across_roll_mm``, ``along_roll_mm`` and ``placements`` (``template``,
+        ``sheet``, ``turn_deg``, ``origin_mm``, ``markings``).
+    """
+    from envelopelab.report.pdf import PdfCanvas
+
+    if not layout.sheets:
+        raise ValueError("no nested sheets to write")
+    pages = {t.name: t.pages[0] for t in files}
+    canvas: PdfCanvas | None = None
+    written: list[dict[str, object]] = []
+    count = len(layout.sheets)
+    for k, nested in enumerate(layout.sheets, start=1):
+        size = (nested.width * PT_PER_M, nested.length * PT_PER_M)
+        if canvas is None:
+            canvas = PdfCanvas(size)
+        else:
+            canvas.new_page(size)
+        canvas.comment(f"NEST {k} {count} {len(nested.placements)}")
+        records: list[dict[str, object]] = []
+        for placed in nested.placements:
+            tpage = pages[placed.name]
+            sheet = tpage.sheet
+            marks = [o.source for o in tpage.overlays if o.source]
+            canvas.comment(
+                f"PLACE {placed.name} {sheet.name} {placed.angle:g} {','.join(marks) or '-'}"
+            )
+            a = math.radians(placed.angle)
+            c, s = math.cos(a), math.sin(a)
+            ox, oy = placed.origin
+
+            def to_page(
+                x: float, y: float, c: float = c, s: float = s, ox: float = ox, oy: float = oy
+            ) -> tuple[float, float]:
+                return (c * x - s * y + ox) * PT_PER_M, (s * x + c * y + oy) * PT_PER_M
+
+            outline = placed.place(sheet.cut)
+            lo, hi = outline.min(axis=0) - MARGIN, outline.max(axis=0) + MARGIN
+            box = (
+                max(float(lo[0]), 0.0) * PT_PER_M,
+                max(float(lo[1]), 0.0) * PT_PER_M,
+                min(float(hi[0]), nested.width) * PT_PER_M,
+                min(float(hi[1]), nested.length) * PT_PER_M,
+            )
+            _draw_page(canvas, tpage, to_page, size, 0, 1, box)
+            record: dict[str, object] = {
+                "template": placed.name,
+                "sheet": sheet.name,
+                "turn_deg": placed.angle,
+                "origin_mm": [round(ox * 1000.0, 3), round(oy * 1000.0, 3)],
+                "markings": marks,
+            }
+            if tpage.gore is not None:
+                record["gore"] = tpage.gore
+            records.append(record)
+        written.append(
+            {
+                "across_roll_mm": round(nested.width * 1000.0, 1),
+                "along_roll_mm": round(nested.length * 1000.0, 1),
+                "placements": records,
+            }
+        )
+        _draw_nest_roll(canvas, size, k, count, len(nested.placements), nested.length)
+    assert canvas is not None
+    canvas.save(path)
+    return written
+
+
+def _draw_nest_roll(
+    canvas: object, size: tuple[float, float], k: int, count: int, pieces: int, length: float
+) -> None:
+    """The nested sheet's bottom margin: a double arrow across the page, the sheet number
+    and how to print it."""
+    from envelopelab.report.pdf import PdfCanvas
+
+    assert isinstance(canvas, PdfCanvas)
+    pw, _ph = size
+    y = 0.55 * MARGIN * PT_PER_M
+    s = min(0.3 * MARGIN * PT_PER_M, 9.0)
+    canvas.line(4.0, y, pw - 4.0, y, color=BLUE, width=0.8)
+    for x, d in ((4.0, 1.0), (pw - 4.0, -1.0)):
+        canvas.line(x, y, x + d * s, y + 0.5 * s, color=BLUE, width=0.8)
+        canvas.line(x, y, x + d * s, y - 0.5 * s, color=BLUE, width=0.8)
+    text = (
+        f"NESTED SHEET {k} OF {count} - {pieces} pieces at 1:1 - the full "
+        f"{pw / PT_PER_M * 1000:.0f} mm roll across, {length * 1000:.0f} mm along - print at "
+        "100 %, page width across the roll, do not rotate; cut the templates apart on their "
+        "cut lines"
+    )
+    size_t = min(s, 0.9 * (pw - 16.0) / max(len(text), 1) / 0.5)
+    canvas.text(2.0 * s, y + 0.35 * s, text, size=size_t, color=BLUE)
+
+
+def describe_nesting(files: Sequence[TemplateFile], nested: NestLayout) -> str:
+    """The nested sheets in one line: pieces, sheets, roll used, against one page each."""
+    alone = {t.name: layout(t.pages[0].sheet, nested.roll_width).height for t in files}
+    placed = [p.name for s in nested.sheets for p in s.placements]
+    text = (
+        f"{len(placed)} template pieces nested on {len(nested.sheets)} roll-wide sheets, "
+        f"{nested.length * 1000:.0f} mm of roll (one page each: {len(placed)} sheets, "
+        f"{sum(alone[n] for n in placed) * 1000:.0f} mm)"
+    )
+    if nested.not_nested:
+        text += f"; {len(nested.not_nested)} printed from their own template only"
+    return text

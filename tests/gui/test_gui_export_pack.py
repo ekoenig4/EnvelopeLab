@@ -114,3 +114,27 @@ def test_each_special_shape_gets_its_own_3d_page(gore_window: MainWindow, tmp_pa
     assert [m["key"] for m in page["meshes"]] == ["shape:Dome"]
     assert page["status"]["title"] == "Not simulated."  # no metrics without a simulation
     assert (tmp_path / "pack" / f"{stem}-assembly-Dome.pdf").is_file()
+
+
+def test_export_dialog_nests_on_request(
+    gore_window: MainWindow, qtbot: QtBot, tmp_path: Path
+) -> None:
+    from envelopelab.export.nesting import NestSettings
+    from envelopelab.export.templates import nested_file_name
+    from envelopelab_app.export_dialog import ExportPackDialog
+
+    dialog = ExportPackDialog(gore_window, "/tmp/pack")
+    qtbot.addWidget(dialog)
+    assert dialog.nest() is None  # off unless asked for
+    dialog.nest_box.setChecked(True)
+    assert dialog.nest() == NestSettings()
+    assert ExportPackDialog(gore_window, "/tmp/pack", nest=True).nest() is not None
+    design = gore_window.controller.design
+    assert design is not None
+    index = gore_window.export_build_pack(tmp_path / "pack", frozenset(), nest=NestSettings())
+    assert index is not None and check_pack(tmp_path / "pack") == []
+    nested = (tmp_path / "pack" / nested_file_name(design.meta.name)).is_file()
+    import json
+
+    record = json.loads(index.read_text(encoding="utf-8"))["nested"]
+    assert nested == bool(record["pages"])

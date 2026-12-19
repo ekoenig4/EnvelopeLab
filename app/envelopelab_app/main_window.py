@@ -891,18 +891,27 @@ class MainWindow(QMainWindow):
             self.controller.editRejected.emit("a build pack needs a standard-gore design")
             return
         folder = str(self.settings.value("export/pack_folder", "") or "")
+        nest = str(self.settings.value("export/nest", "false")).lower() == "true"
         dialog = ExportPackDialog(
-            self, folder, self.prefs.print_roll_width, lift_settings=self.lift_chart_dialog
+            self,
+            folder,
+            self.prefs.print_roll_width,
+            lift_settings=self.lift_chart_dialog,
+            nest=nest,
         )
         if dialog.exec():
             self.settings.setValue("export/pack_folder", str(dialog.path()))
-            self.export_build_pack(dialog.path(), dialog.include(), dialog.roll_width())
+            self.settings.setValue("export/nest", "true" if dialog.nest() else "false")
+            self.export_build_pack(
+                dialog.path(), dialog.include(), dialog.roll_width(), nest=dialog.nest()
+            )
 
     def export_build_pack(
         self,
         out_dir: str | Path,
         include: frozenset[str] | None = None,
         roll_width: float | None = None,
+        nest: Any = None,
     ) -> Path | None:
         """Write the build pack: the cutting sheets and the documents of ``include``
         (default all of :data:`envelopelab.export.documents.DOCUMENTS`), the 3D view
@@ -916,6 +925,8 @@ class MainWindow(QMainWindow):
             Document keys.
         roll_width : float, optional
             Fabric roll width, m (default: the *Print roll width* preference).
+        nest : NestSettings, optional
+            Also nest the templates on shared roll sheets (ADR-0062); None: do not.
         """
         from envelopelab.export.build_pack import PackExtras
         from envelopelab.export.documents import DOCUMENTS, provenance
@@ -948,7 +959,10 @@ class MainWindow(QMainWindow):
             lift_chart=session.project.state.lift_chart,
         )
         return self.shapes.export_pack(
-            out_dir, extras, self.prefs.print_roll_width if roll_width is None else roll_width
+            out_dir,
+            extras,
+            self.prefs.print_roll_width if roll_width is None else roll_width,
+            nest=nest,
         )
 
     def lift_chart_dialog(self) -> bool:

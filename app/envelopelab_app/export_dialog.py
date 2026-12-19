@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 
 from envelopelab.export.build_pack import DEFAULT_ROLL_WIDTH
 from envelopelab.export.documents import DOCUMENTS
+from envelopelab.export.nesting import NestSettings
 
 INCH = 0.0254  # m
 
@@ -31,7 +32,8 @@ class ExportPackDialog(QDialog):
 
     ``roll_width`` (m) is the starting roll width (the *Print roll width* preference).
     ``lift_settings`` opens the project's lift-chart settings (a button beside the lift
-    charts' check box).
+    charts' check box). ``nest`` is the starting state of *Nest pieces on shared roll
+    sheets* (ADR-0062).
 
     The 1:1 templates and ``cad/`` (one DXF per piece and ``index.json``) are always
     written; the documents are optional.
@@ -43,6 +45,7 @@ class ExportPackDialog(QDialog):
         folder: str = "",
         roll_width: float = DEFAULT_ROLL_WIDTH,
         lift_settings: Callable[[], object] | None = None,
+        nest: bool = False,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Export build pack")
@@ -64,6 +67,16 @@ class ExportPackDialog(QDialog):
         form = QFormLayout()
         form.addRow("Folder", row)
         form.addRow("Roll width", self.roll)
+        self.nest_box = QCheckBox("Nest pieces on shared roll sheets")
+        self.nest_box.setObjectName("packNest")
+        self.nest_box.setChecked(nest)
+        self.nest_box.setToolTip(
+            "Also write <design>-nested-roll.pdf: every 1:1 template nested several to a "
+            "page across the full roll, so fewer sheets need printing. The one-page-per-"
+            "piece templates are still written; a piece wider than the roll stays on its "
+            "own page only."
+        )
+        form.addRow("Printing", self.nest_box)
         self.checks: dict[str, QCheckBox] = {}
         docs = QVBoxLayout()
         always = QLabel(
@@ -119,6 +132,10 @@ class ExportPackDialog(QDialog):
     def include(self) -> frozenset[str]:
         """The documents checked."""
         return frozenset(k for k, box in self.checks.items() if box.isChecked())
+
+    def nest(self) -> NestSettings | None:
+        """The nesting settings when *Nest pieces on shared roll sheets* is checked."""
+        return NestSettings() if self.nest_box.isChecked() else None
 
     def roll_width(self) -> float:
         """The roll width, m."""

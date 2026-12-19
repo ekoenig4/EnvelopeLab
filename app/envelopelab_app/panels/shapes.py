@@ -1611,13 +1611,16 @@ class ShapesPanel(QWidget):
         out_dir: str | Path,
         extras: PackExtras | None = None,
         roll_width: float = DEFAULT_ROLL_WIDTH,
+        nest: Any = None,
     ) -> Path | None:
         """Write the build pack of the envelope and every placed shape; returns the index.
 
         Refused (None) while a shape is being placed or cannot be placed, so a pack never
         silently leaves a shape out. ``extras`` chooses the documents written with the
         sheets (:class:`envelopelab.export.build_pack.PackExtras`; default none);
-        ``roll_width`` is the fabric roll width, m.
+        ``roll_width`` is the fabric roll width, m; ``nest``
+        (:class:`envelopelab.export.nesting.NestSettings`) also nests the templates on
+        shared roll sheets (ADR-0062).
         """
         from envelopelab.export.build_pack import export_build_pack
 
@@ -1647,6 +1650,7 @@ class ShapesPanel(QWidget):
             groups=groups,
             colours=session.state.colours,
             overlays=session.state.overlays,
+            nest=nest,
         )
         if index is not None:
             self.controller.message.emit(f"Build pack written to {out_dir}")

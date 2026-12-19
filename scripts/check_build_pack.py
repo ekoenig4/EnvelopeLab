@@ -8,8 +8,9 @@ dome) cut as half gores and panel colours (ADR-0055) on envelope rows, halves, s
 and unsplit skin pieces and a tip disc, so the colour lines on the DXFs and templates, the
 colour plan and the cloth table are checked too, and three overlays (appliqués: across a
 gore seam, across a row seam, across the last-to-first gore seam) with their pieces,
-marking sheets and seam pairs. Exits non-zero when any check fails. Run
-by ``scripts/verify.py``.
+marking sheets and seam pairs, with the templates also nested on shared roll sheets
+(ADR-0062: every piece once, inside the roll, the gap kept). Exits non-zero when any
+check fails. Run by ``scripts/verify.py``.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import tempfile
 
 from envelopelab.export.build_pack import PackExtras, export_build_pack
 from envelopelab.export.documents import DOCUMENTS
+from envelopelab.export.nesting import NestSettings
 from envelopelab.export.qa import check_pack
 from envelopelab.features.primitives import (
     Dome,
@@ -120,6 +122,7 @@ def main() -> int:
             extras=PackExtras(frozenset(DOCUMENTS)),
             colours=colours,
             overlays=overlays,
+            nest=NestSettings(),
         )
         findings += check_pack(out)
     for f in findings:

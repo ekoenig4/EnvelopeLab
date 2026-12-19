@@ -37,6 +37,18 @@ stream starts with `%PAGE <sheet> 1 1 <turn> <marking sheets>`; each calibration
 preceded by `%CAL L T` (across) or `%CALV L T` (along), and its label (`must measure L mm
 at 1:1, ticks every T mm`, `along: …`) is generated from the same values.
 
+**Nested roll sheets** (optional, ADR-0062): with nesting on, the pack also has
+`<slug>-nested-roll.pdf`, every template page's piece once more, several to a page. Each
+page is **exactly as wide as the roll** and at most `max_length_mm` long (default
+5000 mm), the pieces at least `gap_mm` apart (default 10 mm). Pieces are laid by a
+skyline bottom-left fill (`envelopelab.export.nesting`), turned by 90°, 270°, 0° or 180°
+(a piece that fits only at a slant: that slant or a half turn from it), never mirrored;
+a tapered piece often lies a half turn against its neighbour. Each piece is drawn as on
+its own template. A piece wider than the roll at any turn, or longer than a sheet, is
+not nested and is printed from its own template only. The page stream carries `%NEST
+<k> <n> <pieces>` and, before each piece, `%PLACE <template> <sheet> <turn> <marking
+sheets>`; the bottom margin reads `NESTED SHEET k OF n - … print at 100 %`.
+
 **`cad/`**:
 
 | File | Content |
@@ -152,6 +164,14 @@ every page, preceded by a `%CAL L T` comment in the page's content stream.
                 "across_roll_mm": 1440.2, "along_roll_mm": 2693.7,
                 "markings": []}, "…"]}
   ],
+  "nested": {"file": "sample-nested-roll.pdf", "gap_mm": 10.0, "max_length_mm": 5000.0,
+             "pages": [{"across_roll_mm": 1524.0, "along_roll_mm": 4836.8,
+                        "placements": [{"template": "sample-eye-G4.pdf",
+                                        "sheet": "eye-G4", "turn_deg": 0.0,
+                                        "origin_mm": [20.0, 20.0], "markings": []}, "…"]}],
+             "not_nested": [{"template": "sample-panel-A.pdf",
+                             "reason": "wider than the 1524 mm roll at any turn"}],
+             "nested_along_mm": 22099.5, "templates_along_mm": 42490.5},
   "documents": [
     {"file": "sample-00-BUILD-PACK-INDEX.pdf", "kind": "index", "description": "…"},
     {"file": "sample-3d.html", "kind": "viewer", "description": "interactive 3D model …"}
@@ -190,6 +210,14 @@ cloth per colour) and `<slug>-colour-cloth.csv` (`colour`, `pieces`, `finished_a
 `cut_area_m2`; `no colour chosen` last, the parachute included, so the totals equal the
 fabric totals).
 
+`nested` is present only when the pack was exported with nesting (ADR-0062). A
+placement puts the piece's DXF outline (its own frame, mm) on the sheet: turned
+`turn_deg` counter-clockwise about its origin, then moved by `origin_mm` (sheet origin
+at its lower-left corner, x across the roll, y along it). A marking page's placement also
+records its `gore`. `not_nested` lists the templates printed from their own page only,
+with why; `file` is `null` when nothing could be nested. `nested_along_mm` is the roll the
+nested sheets use and `templates_along_mm` the roll the same pieces use one page each.
+
 `shape_groups` lists the special shapes of every group (one object made of several
 shapes, ADR-0041) by name; it is empty when no shape is grouped, and each grouped shape's
 skin sheets name the object.
@@ -221,6 +249,10 @@ DXFs are in mm, previews are PNG images), the
 panel dimensions list every envelope panel with the index's cut count and fabric, and the
 3D view loads nothing from outside the page and holds a scene
 with a surface and a status banner; and
-every sewn edge pair differs by its planned ease within its tolerance.
+every sewn edge pair differs by its planned ease within its tolerance. With `nested`: every
+template is on exactly one nested sheet or listed as not nested; every nested page is
+as wide as the roll and within its length limit; each piece on it carries both
+calibration lines and its colour line; and each piece's cut outline, read from its DXF
+and placed as recorded, lies on the sheet at least `gap_mm` (less 0.5 mm) from every other.
 `scripts/check_build_pack.py` exports a generic sample pack and checks it;
 `scripts/verify.py` runs it.

@@ -22,6 +22,12 @@
 * every sewn edge pair differs by its planned ease (``ease_mm``, 0 for edges cut to the
   same length) within its tolerance (default 3 mm), measured from the ``EDGE_*``
   polylines and, for a shape's footprint lines, the ``ATTACH`` polylines;
+* nested sheets (ADR-0062, when the index has ``nested``): every template is on exactly
+  one nested sheet or listed as not nested; every sheet is exactly as wide as the roll and
+  no longer than its limit; each piece on it carries both calibration lines (each
+  measuring what its label says) and its colour line; every piece's cut outline, read
+  from its DXF and turned and placed as the index says, lies on the sheet and keeps at
+  least the nesting gap from every other piece;
 * the documents: every PDF opens and has pages, the panel dimensions list every envelope
   panel with the index's cut count and fabric, and the 3D view is self-contained (no
   file or address outside the page) with a readable scene.
@@ -76,6 +82,7 @@ def _read_dxf(path: Path) -> dict[str, Any]:
         "units": doc.header.get("$INSUNITS", 0),
         "edges": {},
         "sew": None,
+        "cut": None,
         "cal_lines": [],
         "cal_text": [],
         "label": [],
@@ -90,6 +97,8 @@ def _read_dxf(path: Path) -> dict[str, Any]:
                 pts.append(pts[0])
             if layer == "SEW":
                 out["sew"] = np.asarray(pts)
+            elif layer == "CUT":
+                out["cut"] = np.asarray(pts)
             elif layer.startswith("EDGE_"):
                 out["edges"][layer[5:].lower()] = pts
             elif layer == "ATTACH":
@@ -185,6 +194,9 @@ def check_pack(out_dir: str | Path) -> list[QAFinding]:
     templates = index.get("templates", [])
     listed = {s["file"] for s in index["sheets"]} | ({index["pdf"]} if "pdf" in index else set())
     listed |= {d["file"] for d in documents} | {t["file"] for t in templates}
+    nested = index.get("nested")
+    if nested and nested.get("file"):
+        listed.add(nested["file"])
     own = index_path.relative_to(root).as_posix()
     present = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()} - {own}
     findings += [QAFinding(f, "index", "listed but missing") for f in sorted(listed - present)]
@@ -250,6 +262,7 @@ def check_pack(out_dir: str | Path) -> list[QAFinding]:
             )
 
     findings += _check_templates(root, index, present)
+    findings += _check_nested(root, index, present, dxfs)
     pdf = root / index.get("pdf", "")
     if "pdf" in index and pdf.is_file():
         roll_pt = index["roll_width_mm"] / 1000.0 * PT_PER_M
@@ -405,6 +418,119 @@ def _check_templates(root: Path, index: dict[str, Any], present: set[str]) -> li
     for entry in index["sheets"]:
         if Path(entry["file"]).stem not in drawn:
             findings.append(QAFinding(entry["file"], "template", "on no template page"))
+    return findings
+
+
+#: Measuring tolerance of a nested piece's position and clearance, mm (the index rounds
+#: positions to 0.001 mm; the DXF outlines are the same vertices as the drawn ones).
+NEST_TOLERANCE_MM = 0.5
+
+
+def _check_nested(
+    root: Path, index: dict[str, Any], present: set[str], dxfs: dict[str, dict[str, Any]]
+) -> list[QAFinding]:
+    """Nested sheets (module docstring); none to check when the index has no ``nested``."""
+    from envelopelab.export.build_pack import CAD_DIR
+    from envelopelab.export.nesting import clearances
+    from envelopelab.export.templates import turn_points
+
+    nested = index.get("nested")
+    if not nested:
+        return []
+    findings: list[QAFinding] = []
+    name = nested.get("file") or "nested"
+    roll_mm = float(index["roll_width_mm"])
+    gap_mm = float(nested["gap_mm"])
+    limit_mm = float(nested["max_length_mm"])
+    seen: dict[str, int] = {}
+    for p in nested["pages"]:
+        for placed in p["placements"]:
+            seen[placed["template"]] = seen.get(placed["template"], 0) + 1
+    left = {n["template"] for n in nested["not_nested"]}
+    for t in index.get("templates", []):
+        times = seen.get(t["file"], 0)
+        if times + (t["file"] in left) != 1:
+            findings.append(
+                QAFinding(
+                    t["file"],
+                    "nesting",
+                    f"on {times} nested sheets, not nested: {t['file'] in left}",
+                )
+            )
+    known = {t["file"] for t in index.get("templates", [])}
+    findings += [
+        QAFinding(n, "nesting", "nested but not a template") for n in sorted(set(seen) - known)
+    ]
+    if not nested.get("file"):
+        if nested["pages"]:
+            findings.append(QAFinding(name, "nesting", "pages listed without a file"))
+        return findings
+    if nested["file"] not in present:
+        return findings
+    pages = _page_boxes(root / nested["file"])
+    if len(pages) != len(nested["pages"]):
+        findings.append(
+            QAFinding(name, "nesting", f"{len(pages)} pages, index lists {len(nested['pages'])}")
+        )
+    by_sheet = {Path(e["file"]).stem: e for e in index["sheets"]}
+    for k, ((w, h, content), entry) in enumerate(zip(pages, nested["pages"], strict=False), 1):
+        across, along = w / PT_PER_M * 1000.0, h / PT_PER_M * 1000.0
+        if abs(across - roll_mm) > 1.0 or abs(float(entry["across_roll_mm"]) - roll_mm) > 1.0:
+            findings.append(
+                QAFinding(
+                    name, "page size", f"sheet {k}: {across:.0f} mm across, roll {roll_mm:.0f}"
+                )
+            )
+        if along > limit_mm + 1.0 or abs(along - float(entry["along_roll_mm"])) > 1.0:
+            findings.append(
+                QAFinding(
+                    name, "page size", f"sheet {k}: {along:.0f} mm along, limit {limit_mm:.0f}"
+                )
+            )
+        chunks = content.split("%PLACE ")[1:]
+        if len(chunks) != len(entry["placements"]):
+            findings.append(
+                QAFinding(
+                    name,
+                    "nesting",
+                    f"sheet {k}: {len(chunks)} pieces drawn, index "
+                    f"lists {len(entry['placements'])}",
+                )
+            )
+        outlines = []
+        for chunk, placed in zip(chunks, entry["placements"], strict=False):
+            where = f"{name} sheet {k} ({placed['template']})"
+            if not chunk.startswith(f"{placed['template']} {placed['sheet']} "):
+                findings.append(QAFinding(where, "nesting", "drawn piece is not the one listed"))
+            findings += _check_cal_pdf(where, k, chunk)
+            findings += _check_cal_vertical(where, k, chunk)
+            sheet_entry = by_sheet.get(str(placed["sheet"]))
+            if sheet_entry is not None and "colours" in sheet_entry:
+                findings += _page_colours(sheet_entry, placed, chunk)
+            cut = dxfs.get(f"{CAD_DIR}/{placed['sheet']}.dxf", {}).get("cut")
+            if cut is None:
+                findings.append(QAFinding(where, "nesting", "no cut outline in its DXF"))
+                continue
+            ring = np.asarray(cut, dtype=np.float64)
+            if len(ring) > 1 and np.allclose(ring[0], ring[-1]):
+                ring = ring[:-1]
+            out = turn_points(ring, float(placed["turn_deg"])) + np.asarray(placed["origin_mm"])
+            lo, hi = out.min(axis=0), out.max(axis=0)
+            tol = NEST_TOLERANCE_MM
+            if lo[0] < -tol or lo[1] < -tol or hi[0] > across + tol or hi[1] > along + tol:
+                findings.append(QAFinding(where, "nesting", "piece runs off the sheet"))
+            outlines.append(out)
+        for i, j, gap in clearances([o / 1000.0 for o in outlines]):
+            if gap * 1000.0 < gap_mm - NEST_TOLERANCE_MM:
+                a = entry["placements"][i]["template"]
+                b = entry["placements"][j]["template"]
+                findings.append(
+                    QAFinding(
+                        f"{name} sheet {k}",
+                        "nesting",
+                        f"{a} and {b} are {gap * 1000:.1f} mm apart, gap {gap_mm:.0f} mm",
+                    )
+                )
     return findings
 
 

@@ -32,7 +32,9 @@ pages) by the template files (ADR-0037). A pack can also hold *documents*
 a cover and index, a spec summary, a cut list, a rigging sheet, a sewing schedule and a
 self-contained 3D view (:mod:`envelopelab.export.viewer`), chosen with
 :class:`PackExtras`. ``index.json`` lists them under ``documents`` with the export's
-provenance.
+provenance. With nesting (ADR-0062, ``nest``) the templates are also laid several to a
+roll-wide page in ``<slug>-nested-roll.pdf`` (:mod:`envelopelab.export.nesting`), listed
+under ``nested``.
 
 Sheet contents (DXF layers)
 ---------------------------
@@ -62,6 +64,7 @@ from envelopelab.solvers.membrane import FloatArray
 
 if TYPE_CHECKING:
     from envelopelab.design.model import DesignDocument
+    from envelopelab.export.nesting import NestSettings
     from envelopelab.features.primitives import PrimitiveDesign
     from envelopelab.project.colours import PanelColours
     from envelopelab.project.model import PatternSet
@@ -964,10 +967,11 @@ def write_pack(
     documents: Sequence[dict[str, str]] = (),
     provenance: dict[str, str] | None = None,
     shape_groups: dict[str, list[str]] | None = None,
+    nest: NestSettings | None = None,
 ) -> Path:
     """Write a build pack: the 1:1 template PDFs at the top of ``out_dir``
-    (:mod:`envelopelab.export.templates`) and, in ``cad/``, one DXF per sheet and
-    ``index.json``.
+    (:mod:`envelopelab.export.templates`), the nested sheets when ``nest`` is given
+    (ADR-0062) and, in ``cad/``, one DXF per sheet and ``index.json``.
 
     Parameters
     ----------
@@ -988,13 +992,23 @@ def write_pack(
         Where the pack comes from (:class:`envelopelab.export.documents.Provenance`).
     shape_groups : dict of str to list of str, optional
         Members of every shape group (object), listed in the index.
+    nest : NestSettings, optional
+        Nest every template page's piece on shared roll-wide sheets as well
+        (:func:`envelopelab.export.templates.write_nested_pdf`), listed in the index under
+        ``nested``; None (default): no nested sheets.
 
     Returns
     -------
     Path
         The index file (``cad/index.json``).
     """
-    from envelopelab.export.templates import template_files, write_template_pdf
+    from envelopelab.export.templates import (
+        nest_templates,
+        nested_file_name,
+        template_files,
+        write_nested_pdf,
+        write_template_pdf,
+    )
 
     names = [s.name for s in sheets]
     if len(set(names)) != len(names):
@@ -1028,8 +1042,10 @@ def write_pack(
             ]
     files = template_files(title, sheets)
     templates = []
+    written: list[list[dict[str, object]]] = []
     for tfile in files:
         pages = write_template_pdf(tfile, out / tfile.name, roll_width)
+        written.append(pages)
         templates.append(
             {
                 "file": tfile.name,
@@ -1037,6 +1053,22 @@ def write_pack(
                 "pages": pages,
             }
         )
+    nested: dict[str, Any] | None = None
+    if nest is not None:
+        lay = nest_templates(files, roll_width, nest)
+        along = {t.name: pages[0]["along_roll_mm"] for t, pages in zip(files, written, strict=True)}
+        placed = [p.name for s in lay.sheets for p in s.placements]
+        nested = {
+            "file": nested_file_name(title) if lay.sheets else None,
+            "gap_mm": round(nest.gap * MM, 3),
+            "max_length_mm": round(nest.max_length * MM, 3),
+            "pages": [],
+            "not_nested": [{"template": n, "reason": why} for n, why in lay.not_nested],
+            "nested_along_mm": round(lay.length * MM, 1),
+            "templates_along_mm": round(sum(float(str(along[n])) for n in placed), 1),
+        }
+        if lay.sheets:
+            nested["pages"] = write_nested_pdf(files, lay, out / nested_file_name(title))
     index = {
         "format": PACK_FORMAT,
         "title": title,
@@ -1044,6 +1076,7 @@ def write_pack(
         "roll_width_mm": round(roll_width * MM, 3),
         "provenance": provenance or {},
         "templates": templates,
+        **({"nested": nested} if nested is not None else {}),
         "documents": list(documents),
         "sheets": entries,
         "shape_groups": shape_groups or {},
@@ -1075,6 +1108,7 @@ def export_build_pack(
     groups: dict[str, str] | None = None,
     colours: PanelColours | None = None,
     overlays: Sequence[OverlaySpec] = (),
+    nest: NestSettings | None = None,
 ) -> Path:
     """Export the envelope rows, the parachute, and every primitive's pieces and marking
     sheets, and the documents chosen in ``extras``.
@@ -1112,6 +1146,9 @@ def export_build_pack(
         sheet per panel its outline crosses and a seam pair
         (:mod:`envelopelab.export.overlays`). The fabric of each is its own, else that of
         the row under its centre.
+    nest : NestSettings, optional
+        Also nest the template pieces on shared roll-wide sheets (ADR-0062,
+        :func:`write_pack`); None (default): one page per piece only.
 
     Returns
     -------
@@ -1169,6 +1206,7 @@ def export_build_pack(
             roll_width,
             colours,
             layouts,
+            nest,
         )
     return write_pack(
         sheets,
@@ -1179,6 +1217,7 @@ def export_build_pack(
         documents=documents,
         provenance=None if prov is None else prov.as_dict(),
         shape_groups=_group_lists(primitives, groups or {}),
+        nest=nest,
     )
 
 
@@ -1246,11 +1285,13 @@ def write_documents(
     roll_width: float = DEFAULT_ROLL_WIDTH,
     colours: PanelColours | None = None,
     overlays: Sequence[Any] = (),
+    nest: NestSettings | None = None,
 ) -> tuple[list[dict[str, str]], Any]:
     """Write the documents of ``extras`` into ``out``; returns their index entries and the
-    provenance used. The build-pack index is written last: it lists every file. With
-    panel ``colours`` the 3D view draws them (when it is the default design scene) and
-    the planning documents add the colour plan."""
+    provenance used. The build-pack index is written last: it lists every file (the
+    nested sheets too, when ``nest`` is given). With panel ``colours`` the 3D view draws
+    them (when it is the default design scene) and the planning documents add the colour
+    plan."""
     from envelopelab.export import documents as docs
     from envelopelab.export.shop import (
         FileEntry,
@@ -1440,6 +1481,23 @@ def write_documents(
         for t in templates:
             group = groups.get(t.pages[0].sheet.kind, "PANEL TEMPLATES")
             files.append(FileEntry(t.name, group, "1:1", t.description))
+        if nest is not None:
+            from envelopelab.export.templates import (
+                describe_nesting,
+                nest_templates,
+                nested_file_name,
+            )
+
+            lay = nest_templates(templates, roll_width, nest)
+            if lay.sheets:
+                files.append(
+                    FileEntry(
+                        nested_file_name(design.meta.name),
+                        "PANEL TEMPLATES",
+                        "1:1",
+                        describe_nesting(templates, lay),
+                    )
+                )
         files.append(
             FileEntry(
                 f"{CAD_DIR}/", "TOP & BOTTOM / CAD", "CAD", "one DXF per piece (mm), index.json"

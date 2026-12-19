@@ -3,6 +3,15 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Added: **nested roll sheets** for the build pack (ADR-0062). *Nest pieces on shared
+  roll sheets* in the export dialog (or `export_build_pack(..., nest=NestSettings())`)
+  also writes `<name>-nested-roll.pdf`: every 1:1 template laid several to a page across
+  the full roll width (pages up to 5 m, pieces 10 mm apart, tapered pieces interlocked
+  head to tail), so far fewer sheets need printing; e.g. 23 special-shape and parachute
+  pages (42.5 m of roll) become 5 sheets (22.1 m). Pieces wider than the roll stay on
+  their own page and are listed. The per-piece templates are unchanged; the output QA
+  checks the nested sheets (every piece once, on the sheet, the gap kept). No pattern or
+  result changes.
 - Added: the crown temperature limit of the lift charts can be set per project in the
   Lift charts tab (*Crown temperature limit*, with its source tag). By default it is still
   the lowest service temperature of the design's fabrics (120 °C *assumed* when a fabric
