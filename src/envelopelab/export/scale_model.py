@@ -716,8 +716,8 @@ def scale_primitive_design(
 ) -> PrimitiveDesign:
     """A placed special shape designed again at model size on the scaled envelope
     ``surface``: the primitive scaled (:func:`scale_primitive`) and its design inputs
-    (seam allowance, feed holes, check tolerance, feed-hole clearance) scaled with it,
-    the seam allowance being the model's fixed one when it has one.
+    (seam allowance, feed holes, check tolerance, feed-hole clearance, footprint slant)
+    scaled with it, the seam allowance being the model's fixed one when it has one.
 
     Raises
     ------
@@ -741,6 +741,7 @@ def scale_primitive_design(
         samples=inputs.samples,
         feed_holes=[(s * k, theta, r * k) for s, theta, r in inputs.feed_holes],
         seam_clearance=inputs.seam_clearance * k,
+        footprint_slant=inputs.footprint_slant * k,
     )
 
 

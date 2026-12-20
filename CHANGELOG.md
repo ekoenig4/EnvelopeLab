@@ -3,6 +3,12 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Fixed: a **scale model's revolved shape is now cut from the full-size pieces scaled**.
+  Its gores switched to a different development when their footprint rose less than the
+  fixed 1 mm across them at model size (but more at full size), so their shape differed
+  from the full-size pieces scaled by up to 3.2 % of their size (1.9 mm on a 1:20 bulb
+  gore). The 1 mm threshold now scales with the model: the difference is below 1e-6.
+  Full-size patterns are unchanged.
 - Added: **nesting for scale models and a longest-sheet setting** (ADR-0085). With *Nest
   pieces on shared sheets* ticked, a scale model also writes
   `<name>-nested-paper.pdf`: its pieces nested on sheets of the chosen paper (portrait or

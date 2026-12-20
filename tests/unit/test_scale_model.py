@@ -483,3 +483,24 @@ def test_sewing_directions_of_small_pieces_stay_on_the_piece() -> None:
     for sheet in skins:
         for x, y, text in sheet.texts:
             assert _inside(np.array([x, y]), sheet.finished), (sheet.name, text)
+
+
+@pytest.mark.parametrize("denominator", [5.0, 20.0])
+def test_a_scaled_shape_is_cut_from_the_full_size_pieces_scaled(denominator: float) -> None:
+    """A special shape designed again at model size is the full-size one scaled (its
+    developed pieces geometrically similar): no length threshold of the design switches
+    method between the two sizes (the bulb's footprint rises a few mm across a gore at
+    full size, a fraction of a mm at 1:20)."""
+    from envelopelab.export.scale_model import scale_primitive_design
+
+    model = ScaleModel(denominator)
+    surface = EnvelopeSurface.from_design(DESIGN)
+    bulb = Revolved("bulb", Placement(10, 11.0), ((0.4, 0.0), (0.7, 0.5), (0.0, 1.2)))
+    full = design_primitive(bulb, surface)
+    small_surface = EnvelopeSurface.from_design(scale_design(DESIGN, model))
+    small = scale_primitive_design(full, small_surface, model)
+    assert len(small.pieces) == len(full.pieces)
+    k = model.factor
+    for a, b in zip(full.pieces, small.pieces, strict=True):
+        height = float(np.ptp(a.finished[:, 1])) * k
+        assert np.abs(a.finished * k - b.finished).max() <= 1e-4 * height, a.label
