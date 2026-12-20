@@ -21,6 +21,61 @@ A4_LANDSCAPE = (842.0, 595.0)
 RGB = tuple[float, float, float]
 
 
+#: Advance widths of the standard Helvetica and Helvetica-Bold fonts for the printable
+#: ASCII characters 32 to 126, in 1/1000 em (Adobe Core 14 AFM files, Helvetica.afm and
+#: Helvetica-Bold.afm; source: datasheet).
+_HELVETICA = (
+    "278 278 355 556 556 889 667 191 333 333 389 584 278 333 278 278 556 556 556 556 556 "
+    "556 556 556 556 556 278 278 584 584 584 556 1015 667 667 722 722 667 611 778 722 278 "
+    "500 667 556 833 722 778 667 778 722 667 611 722 667 944 667 667 611 278 278 278 469 "
+    "556 333 556 556 500 556 556 278 556 556 222 222 500 222 833 556 556 556 556 333 500 "
+    "278 556 500 722 500 500 500 334 260 334 584"
+)
+_HELVETICA_BOLD = (
+    "278 333 474 556 556 889 722 238 333 333 389 584 278 333 278 278 556 556 556 556 556 "
+    "556 556 556 556 556 333 333 584 584 584 611 975 722 722 722 722 667 611 778 722 278 "
+    "556 722 611 833 722 778 667 778 722 667 611 722 667 944 667 667 611 333 278 333 584 "
+    "556 333 556 611 556 611 556 333 611 611 278 278 556 278 889 611 611 611 611 389 556 "
+    "333 611 556 778 556 556 500 389 280 389 584"
+)
+_WIDTHS = {
+    False: [int(w) for w in _HELVETICA.split()],
+    True: [int(w) for w in _HELVETICA_BOLD.split()],
+}
+#: Width of a Latin-1 character outside printable ASCII, 1/1000 em (the widest common
+#: accented letter, conservative for the rest; source: datasheet, as above).
+_OTHER_WIDTH = 722
+#: Glyph extent above and below the baseline, em (Helvetica.afm Ascender 718, Descender
+#: -207, rounded up to cover accents and the bold face; source: datasheet).
+TEXT_ASCENT = 0.75
+TEXT_DESCENT = 0.21
+
+
+def text_width(text: str, size: float, bold: bool = False) -> float:
+    """Width of one line of text in Helvetica (bold: Helvetica-Bold), points.
+
+    Parameters
+    ----------
+    text : str
+        The text, as drawn (Latin-1).
+    size : float
+        Font size, points.
+    bold : bool
+        Helvetica-Bold.
+
+    Returns
+    -------
+    float
+        Advance width of the line, points.
+    """
+    widths = _WIDTHS[bold]
+    total = 0
+    for ch in text:
+        code = ord(ch)
+        total += widths[code - 32] if 32 <= code <= 126 else _OTHER_WIDTH
+    return total * size / 1000.0
+
+
 def _escape(text: str) -> str:
     safe = text.encode("latin-1", errors="replace").decode("latin-1")
     return safe.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")

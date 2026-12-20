@@ -22,7 +22,7 @@ from envelopelab.export.nesting import (
     piece_turns,
 )
 from envelopelab.export.qa import check_pack
-from envelopelab.export.templates import MARGIN, roll_fit
+from envelopelab.export.templates import MARGIN, roll_fit, turn_points
 from envelopelab.project.gore_design import standard_gore_design
 from envelopelab.solvers.membrane import FloatArray
 
@@ -121,24 +121,32 @@ def test_settings_and_names_are_checked() -> None:
         nest([("a", _rect(0.1, 0.1)), ("a", _rect(0.1, 0.1))], ROLL)
 
 
-def test_keep_lines_stay_clear_of_other_pieces() -> None:
-    # A line beside a piece (a dimension line outside a tapered panel) is kept clear.
+def test_extra_lines_stay_clear_of_other_pieces() -> None:
+    # Lines drawn with a piece (a band of labels beside it) are kept clear like it.
     tri = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]])
-    line = np.array([[0.95, 0.0], [0.95, 1.0]])
     pieces = [("tri", tri), ("small", _rect(0.2, 0.2))]
-    free = nest(pieces, ROLL)
-    kept = nest(pieces, ROLL, keep={"tri": [line]})
-    for layout in (free, kept):
-        _check_layout(layout, pieces, layout.settings.gap)
-    tri_at = next(p for p in kept.sheets[0].placements if p.name == "tri")
-    small_at = next(p for p in kept.sheets[0].placements if p.name == "small")
-    seg = tri_at.place(line)
-    box = small_at.place(_rect(0.2, 0.2))
-    # The small piece is off the line's box by at least the gap.
+
+    def band(name: str, angle: float) -> list[FloatArray]:
+        if name != "tri":
+            return []
+        turned = turn_points(tri, angle)
+        lo, hi = turned.min(axis=0), turned.max(axis=0)
+        x0, x1, y = lo[0], hi[0], lo[1]
+        return [
+            np.array([[x0, y - 0.3], [x1, y - 0.3], [x1, y - 0.05], [x0, y - 0.05], [x0, y - 0.3]])
+        ]
+
+    kept = nest(pieces, ROLL, extra=band)
+    _check_layout(kept, pieces, kept.settings.gap)
+    at = {p.name: p for p in kept.sheets[0].placements}
+    (line,) = band("tri", at["tri"].angle)
+    seg = line + np.asarray(at["tri"].origin)
+    box = at["small"].place(_rect(0.2, 0.2))
     lo, hi = box.min(axis=0), box.max(axis=0)
     slo, shi = seg.min(axis=0), seg.max(axis=0)
     apart = max(slo[0] - hi[0], lo[0] - shi[0], slo[1] - hi[1], lo[1] - shi[1])
     assert apart >= kept.settings.gap - 1e-9
+    assert seg[:, 1].min() >= MARGIN - 1e-9  # the band is on the sheet too
 
 
 @settings(max_examples=25, deadline=None)

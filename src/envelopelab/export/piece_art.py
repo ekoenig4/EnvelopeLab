@@ -1,0 +1,766 @@
+"""The drawing of one 1:1 template piece, with every label placed legibly (ADR-0063).
+
+A piece is drawn in its *turned frame*: its sheet coordinates turned by the page's turn
+and scaled to points (no shift), so the same drawing is replayed on its own template page
+and on a nested sheet (:mod:`envelopelab.export.templates`) by moving it.
+
+The cut and sewn outlines, the feature marks (footprint lines, holes, ticks, match-mark
+crosses) and the blue finished-dimension lines are drawn where the geometry puts them;
+the dimension lines lie inside the sewn outline. Every label is then placed with
+:class:`envelopelab.export.page_layout.Placer`, inside the cut outline and clear of
+every line and every other label, at :data:`~envelopelab.export.page_layout.MIN_TEXT_PT`
+or more: first the labels tied to a feature (match-mark numbers, shape names, sewing
+directions, dimension values) near it, with a thin leader line when moved off it; then the
+header, the colour line, the notes, the big title, the two calibration lines, the warp
+arrow, the cut and size lines and the legend, each as near its usual place as fits. A
+long line is wrapped and a large one shrunk (never below the minimum) before it is moved
+off the piece. What still does not fit inside the piece (a small appliqué, a tip disc)
+goes in a *label band* under the piece, stacked, so it never crosses the piece or a
+neighbour; only the legend and the repeated cut and size lines are left out rather than
+moved there. The band is part of the piece's footprint when it is nested.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+
+from envelopelab.export.page_layout import (
+    MIN_TEXT_PT,
+    Box,
+    Placer,
+    line_height,
+    place_lines,
+    polygon_segments,
+    segments_hit_box,
+    wrap,
+)
+from envelopelab.report.pdf import TEXT_ASCENT, TEXT_DESCENT, text_width
+from envelopelab.solvers.membrane import FloatArray
+
+if TYPE_CHECKING:
+    from envelopelab.export.templates import TemplatePage
+
+PT_PER_M = 72.0 / 0.0254
+BLACK = (0.0, 0.0, 0.0)
+GREY = (0.35, 0.38, 0.42)
+RED = (0.8, 0.1, 0.1)
+BLUE = (0.11, 0.37, 0.71)
+#: Calibration lengths tried, longest first, m.
+CAL_LENGTHS = (0.5, 0.3, 0.2, 0.1)
+#: Gap between a piece's cut outline and its label band, pt (about 5 mm).
+BAND_GAP = 14.0
+#: Narrowest label band, m (wide enough for a header at the minimum size in a few lines;
+#: source: assumed).
+BAND_MIN_WIDTH = 0.15
+
+
+class Recorder:
+    """Canvas calls recorded in the turned frame, replayed moved onto a page."""
+
+    def __init__(self) -> None:
+        self.ops: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+
+    def text(self, x: float, y: float, text: str, size: float, **kw: Any) -> None:
+        self.ops.append(("text", (x, y, text, size), kw))
+
+    def line(self, x0: float, y0: float, x1: float, y1: float, **kw: Any) -> None:
+        self.ops.append(("line", (x0, y0, x1, y1), kw))
+
+    def polygon(self, points: Sequence[tuple[float, float]], **kw: Any) -> None:
+        self.ops.append(("polygon", (list(points),), kw))
+
+    def rect(self, x: float, y: float, w: float, h: float, **kw: Any) -> None:
+        self.ops.append(("rect", (x, y, w, h), kw))
+
+    def comment(self, text: str) -> None:
+        self.ops.append(("comment", (text,), {}))
+
+    def replay(self, canvas: Any, dx: float, dy: float) -> None:
+        """Draw every call on ``canvas``, moved by ``(dx, dy)`` pt."""
+        for kind, args, kw in self.ops:
+            if kind == "text":
+                x, y, text, size = args
+                canvas.text(x + dx, y + dy, text, size=size, **kw)
+            elif kind == "line":
+                x0, y0, x1, y1 = args
+                canvas.line(x0 + dx, y0 + dy, x1 + dx, y1 + dy, **kw)
+            elif kind == "polygon":
+                canvas.polygon([(x + dx, y + dy) for x, y in args[0]], **kw)
+            elif kind == "rect":
+                x, y, w, h = args
+                canvas.rect(x + dx, y + dy, w, h, **kw)
+            else:
+                canvas.comment(args[0])
+
+
+@dataclass
+class PieceArt:
+    """A piece's drawing in its turned frame (pt).
+
+    Attributes
+    ----------
+    angle : float
+        Turn, deg.
+    outline : ndarray
+        Cut outline, turned frame, pt.
+    frame : Box
+        Everything drawn: the outline's box and the label band, pt.
+    band : Box or None
+        The label band (labels that did not fit inside the piece), pt.
+    recorder : Recorder
+        The drawing.
+    """
+
+    angle: float
+    outline: FloatArray
+    frame: Box
+    band: Box | None
+    recorder: Recorder = field(repr=False)
+
+    def band_outline(self) -> FloatArray | None:
+        """The label band as a closed polyline in the turned frame, m (None: no band)."""
+        if self.band is None:
+            return None
+        x0, y0, x1, y1 = (v / PT_PER_M for v in self.band)
+        return np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]])
+
+
+def _turn(points: FloatArray, angle: float) -> FloatArray:
+    a = math.radians(angle)
+    c, s = math.cos(a), math.sin(a)
+    pts = np.asarray(points, dtype=np.float64)
+    out: FloatArray = np.column_stack(
+        [c * pts[:, 0] - s * pts[:, 1], s * pts[:, 0] + c * pts[:, 1]]
+    )
+    return out * PT_PER_M
+
+
+def piece_art(tpage: TemplatePage, angle: float, roll_width: float) -> PieceArt:
+    """The drawing of ``tpage``'s piece turned ``angle`` deg (module docstring); cached on
+    the sheet, so a piece laid at the same turn is laid out once.
+
+    Parameters
+    ----------
+    tpage : TemplatePage
+        The piece, its title, the markings drawn over it and its notes.
+    angle : float
+        Turn on the page, deg counter-clockwise.
+    roll_width : float
+        Print roll width, m (bounds the width of a label band).
+    """
+    sheet = tpage.sheet
+    key = (
+        tpage.title,
+        tuple(tpage.notes),
+        tuple(o.source or o.label for o in tpage.overlays),
+        tpage.gore,
+        round(float(angle), 6),
+        round(float(roll_width), 6),
+    )
+    cache: dict[Any, PieceArt] = sheet.__dict__.setdefault("_art_cache", {})
+    hit = cache.get(key)
+    if hit is None:
+        hit = cache[key] = _piece_art(tpage, float(angle), float(roll_width))
+    return hit
+
+
+@dataclass
+class _Pending:
+    """An essential label that did not fit inside the piece (drawn in the label band)."""
+
+    kind: str  # "text", "cal", "calv", "warp", "colour"
+    lines: list[str] = field(default_factory=list)
+    size: float = MIN_TEXT_PT
+    bold: bool = False
+    color: tuple[float, float, float] = BLACK
+    extra: Any = None
+
+
+def _piece_art(tpage: TemplatePage, angle: float, roll_width: float) -> PieceArt:
+    from envelopelab.export.build_pack import MM, calibration_label
+    from envelopelab.export.templates import MARGIN, Overlay, dimension_lines, dimensions
+
+    sheet = tpage.sheet
+    rec = Recorder()
+
+    def p(x: float, y: float) -> tuple[float, float]:
+        ((px, py),) = _turn(np.array([[x, y]]), angle)
+        return float(px), float(py)
+
+    def pts(a: FloatArray) -> list[tuple[float, float]]:
+        return [(float(x), float(y)) for x, y in _turn(np.asarray(a, dtype=np.float64), angle)]
+
+    outline = _turn(sheet.cut, angle)
+    placer = Placer(outline)
+    lo_o, hi_o = outline.min(axis=0), outline.max(axis=0)
+    x0p, y0p, x1p, y1p = float(lo_o[0]), float(lo_o[1]), float(hi_o[0]), float(hi_o[1])
+    span_x, span_y = x1p - x0p, y1p - y0p
+    cx, cy = (x0p + x1p) / 2, (y0p + y1p) / 2
+    # Text scales with the piece so that it reads on a sheet a metre or more across.
+    page_min = min(span_x, span_y) + 2 * MARGIN * PT_PER_M
+    u = min(max(page_min / 400.0, 1.0), 12.0)
+
+    def size(k: float) -> float:
+        return max(k * u, MIN_TEXT_PT)
+
+    # Lines drawn where the geometry puts them; no label may cross them.
+    def draw_poly(points: list[tuple[float, float]], closed: bool = True, **kw: Any) -> None:
+        rec.polygon(points, closed=closed, **kw)
+        if closed:
+            placer.add_lines(polygon_segments(np.array(points)))
+        elif len(points) > 1:
+            placer.add_lines(polygon_segments(np.array(points), closed=False))
+
+    def draw_line(a: tuple[float, float], b: tuple[float, float], **kw: Any) -> None:
+        rec.line(a[0], a[1], b[0], b[1], **kw)
+        placer.add_lines(np.array([[a, b]]))
+
+    rec.polygon(pts(sheet.cut), stroke=BLACK, width=1.0)
+    draw_poly(pts(sheet.finished), stroke=GREY, width=0.6, dash=(3.0, 3.0))
+    ang = np.linspace(0.0, 2 * math.pi, 73)
+    overlays = [Overlay("", sheet.lines, sheet.holes, sheet.hole_cuts, sheet.marks, sheet.ticks)]
+    overlays += tpage.overlays
+    anchored: list[tuple[str, float, bool, tuple[float, float, float], tuple[float, float]]] = []
+    off_piece: list[str] = []
+    for ov in overlays:
+        for ln in ov.lines:
+            draw_poly(pts(ln), closed=False, stroke=RED, width=0.9, dash=(6.0, 3.0))
+        for x, y, r in ov.holes:
+            ring = np.column_stack((x + r * np.cos(ang), y + r * np.sin(ang)))
+            draw_poly(pts(ring), stroke=RED, width=0.9)
+        for x, y, r in ov.hole_cuts:
+            if r > 0.0:
+                ring = np.column_stack((x + r * np.cos(ang), y + r * np.sin(ang)))
+                draw_poly(pts(ring), stroke=BLACK, width=0.8)
+        for seg in ov.ticks:
+            a, b = pts(seg)
+            draw_line(a, b, color=RED, width=0.8)
+        arm = 4 * u
+        for x, y, text in ov.marks:
+            mx, my = p(x, y)
+            if not (x0p - arm <= mx <= x1p + arm and y0p - arm <= my <= y1p + arm):
+                # Off the piece (and off the page): name it rather than draw a leader to
+                # nowhere, so the design can be checked.
+                off_piece.append(text)
+                continue
+            draw_line((mx - arm, my), (mx + arm, my), color=RED, width=0.8)
+            draw_line((mx, my - arm), (mx, my + arm), color=RED, width=0.8)
+            anchored.append((text, size(3), False, RED, (mx, my)))
+        if ov.label and ov.lines:
+            centre = np.vstack(ov.lines).mean(axis=0)
+            anchored.append(
+                (ov.label.upper(), size(4), False, RED, p(float(centre[0]), float(centre[1])))
+            )
+    for x, y, text in sheet.texts:
+        anchored.append((text, size(3), False, BLACK, p(x, y)))
+    for _name, value, seg in dimension_lines(sheet):
+        a, b = pts(seg)
+        draw_line(a, b, color=BLUE, width=0.8)
+        anchored.append(
+            (f"{value * MM:.0f} mm", size(4), False, BLUE, ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2))
+        )
+
+    pending: list[_Pending] = []
+
+    def put(
+        text: str,
+        s: float,
+        bold: bool,
+        color: tuple[float, float, float],
+        near: tuple[float, float],
+        reach: float | None = None,
+        floor: float = MIN_TEXT_PT,
+    ) -> Box | None:
+        """Place ``text`` near ``near``: whole, then wrapped, then smaller (to ``floor``)."""
+        while True:
+            tries: list[list[str]] = [[text]]
+            for frac in (0.8, 0.55, 0.35):
+                lines = wrap(text, s, bold, frac * span_x)
+                if len(lines) > 1 and lines not in tries:
+                    tries.append(lines)
+            for lines in tries:
+                got = place_lines(placer, lines, s, bold, near, reach)
+                if got is not None:
+                    for lx, ly, t in got[0]:
+                        rec.text(lx, ly, t, s, bold=bold, color=color)
+                    return got[1]
+            if s <= floor + 1e-9:
+                return None
+            s = max(floor, s * 0.8)
+
+    # 1. Labels tied to a feature: near it, with a leader line when moved off it.
+    for text, s, bold, color, (ax, ay) in anchored:
+        w, h = text_width(text, s, bold), line_height(s)
+        near = (ax + 0.5 * w + 1.5 * s, ay + 0.5 * h + 1.5 * s)
+        box = None
+        for reach in (6 * s, 20 * s, None):
+            box = _put_anchored(placer, rec, text, s, bold, color, near, (ax, ay), reach)
+            if box is not None:
+                break
+        if box is None:
+            pending.append(_Pending("text", [text], s, bold, color))
+
+    # 2. Header, colours and notes near the top of the piece.
+    head = sheet.header()
+    top = (cx, y1p - 0.12 * span_y)
+    hb = put(head, size(4), True, BLACK, top)
+    if hb is None:
+        pending.append(_Pending("text", [head], size(4), True, BLACK))
+    below = top if hb is None else (cx, hb[1] - 2 * size(3))
+    line = tpage.colour_line()
+    if line:
+        rec.comment(f"COLOURS {line}")
+        swatches = [c for c, _w in tpage.colours() if c]
+        cb = _put_colours(placer, rec, line, swatches, size(3.5), below, span_x)
+        if cb is None:
+            pending.append(_Pending("colour", [line], size(3.5), True, BLACK, swatches))
+        else:
+            below = (cx, cb[1] - 2 * size(3))
+    warn = (
+        [f"CHECK THE DESIGN: match mark {', '.join(off_piece)} falls off this piece"]
+        if off_piece
+        else []
+    )
+    for note, tone in [(n, RED) for n in warn] + [(n, GREY) for n in tpage.notes + sheet.notes]:
+        nb = put(note, size(3), False, tone, below)
+        if nb is None:
+            pending.append(_Pending("text", [note], size(3), False, tone))
+        else:
+            below = (cx, nb[1] - 2 * size(3))
+
+    # 3. The big title, then the calibration lines and the warp arrow.
+    title = tpage.title
+    big = min(14.0 * u, 0.6 * span_x / max(text_width(title, 1.0, True), 1e-9))
+    tb = put(title, max(big, 2 * MIN_TEXT_PT), True, GREY, (cx, cy), floor=MIN_TEXT_PT)
+    if tb is None:
+        pending.append(_Pending("text", [title], MIN_TEXT_PT * 1.5, True, GREY))
+    cs = size(3)
+    cal = _put_cal(placer, rec, cs, u, (cx, y0p + 0.22 * span_y), calibration_label, MM)
+    if not cal:
+        pending.append(_Pending("cal", size=cs))
+    calv = _put_calv(placer, rec, cs, u, (cx - 0.22 * span_x, cy), calibration_label, MM)
+    if not calv:
+        pending.append(_Pending("calv", size=cs))
+    lo_f, hi_f = sheet.finished.min(axis=0), sheet.finished.max(axis=0)
+    up = _turn(np.array([[0.0, 1.0]]), angle)[0] / PT_PER_M
+    mid_x = float(lo_f[0] + hi_f[0]) / 2 + 0.15 * float(hi_f[0] - lo_f[0])
+    wnear = p(mid_x, float(lo_f[1]) + 0.5 * float(hi_f[1] - lo_f[1]))
+    piece_h = float(hi_f[1] - lo_f[1]) * PT_PER_M
+    if not _put_warp(placer, rec, up, size(3.5), u, wnear, piece_h):
+        pending.append(_Pending("warp", size=size(3.5), extra=up))
+
+    # 4. Repeated information and the legend: left out where they do not fit.
+    info = [
+        f"CUT {sheet.cut_count} - {sheet.fabric}" if sheet.cut_count else "MARK ONLY (cut 0)",
+        " - ".join(f"{n} {v * MM:.0f}" for n, v in dimensions(sheet)) + " mm finished",
+    ]
+    inear = (cx, (tb[1] if tb else cy) - 2 * size(4))
+    for text in info:
+        ib = put(text, size(4), False, BLACK, inear, reach=0.25 * span_y)
+        if ib is not None:
+            inear = (cx, ib[1] - 1.5 * size(4))
+    _put_legend(placer, rec, size(3), u, (cx - 0.25 * span_x, y1p - 0.3 * span_y))
+
+    band = None
+    if pending:
+        band = _draw_band(rec, pending, (x0p, y0p, x1p, y1p), roll_width, u, MM, calibration_label)
+    fx0, fy0, fx1, fy1 = x0p, y0p, x1p, y1p
+    if band is not None:
+        fx0, fy0 = min(fx0, band[0]), min(fy0, band[1])
+        fx1, fy1 = max(fx1, band[2]), max(fy1, band[3])
+    return PieceArt(angle, outline, (fx0, fy0, fx1, fy1), band, rec)
+
+
+def _put_anchored(
+    placer: Placer,
+    rec: Recorder,
+    text: str,
+    s: float,
+    bold: bool,
+    color: tuple[float, float, float],
+    near: tuple[float, float],
+    anchor: tuple[float, float],
+    reach: float | None,
+) -> Box | None:
+    """Place a feature's label within ``reach`` of ``near``; a leader from ``anchor`` when
+    the label is not beside it, never through another label."""
+    w, h = text_width(text, s, bold), line_height(s)
+    c = placer.clearance
+    refused: list[Box] = []
+    try:
+        for _attempt in range(8):
+            at = placer.find(w, h, near, reach)
+            if at is None:
+                return None
+            box: Box = (at[0], at[1], at[0] + w, at[1] + h)
+            nx = min(max(anchor[0], box[0]), box[2])
+            ny = min(max(anchor[1], box[1]), box[3])
+            far = math.hypot(nx - anchor[0], ny - anchor[1]) > 3.0 * s
+            leader = np.array([[[anchor[0], anchor[1]], [nx, ny]]])
+            others = placer.boxes[: len(placer.boxes) - len(refused)]
+            if far and any(
+                segments_hit_box(leader, (b[0] - c, b[1] - c, b[2] + c, b[3] + c)).any()
+                for b in others
+            ):
+                # Its leader would cross a label: take the spot out of play, look again.
+                placer.add_box(box)
+                refused.append(box)
+                continue
+            for _b in refused:
+                placer.boxes.pop()
+            refused = []
+            placer.add_box(box)
+            rec.text(box[0], box[1] + TEXT_DESCENT * s, text, s, bold=bold, color=color)
+            if far:
+                rec.line(anchor[0], anchor[1], nx, ny, color=color, width=0.4)
+                placer.add_lines(leader)
+            return box
+        return None
+    finally:
+        for _b in refused:
+            placer.boxes.pop()
+
+
+def _put_colours(
+    placer: Placer,
+    rec: Recorder,
+    line: str,
+    swatches: Sequence[str],
+    s: float,
+    near: tuple[float, float],
+    span_x: float,
+) -> Box | None:
+    """The colour line with a swatch per colour before it (wrapped and shrunk to fit)."""
+    from envelopelab.project.colours import colour_rgb
+
+    while True:
+        sw = 1.6 * s * len(swatches)
+        for frac in (None, 0.8, 0.55):
+            lines = [line] if frac is None else wrap(line, s, True, frac * span_x - sw)
+            widths = [text_width(t, s, True) for t in lines]
+            w = max(sw + widths[0], *widths[1:]) if len(widths) > 1 else sw + widths[0]
+            pitch = 1.25 * s
+            h = line_height(s) + pitch * (len(lines) - 1)
+            at = placer.find(w, h, near)
+            if at is None:
+                continue
+            x0, y0 = at
+            box: Box = (x0, y0, x0 + w, y0 + h)
+            placer.add_box(box)
+            base = y0 + h - TEXT_ASCENT * s
+            x = x0
+            for swatch in swatches:
+                rec.rect(x, base - 0.2 * s, 1.2 * s, 0.9 * s, fill=colour_rgb(swatch), stroke=BLACK)
+                x += 1.6 * s
+            for j, t in enumerate(lines):
+                rec.text(x if j == 0 else x0, base - j * pitch, t, s, bold=True)
+            return box
+        if s <= MIN_TEXT_PT + 1e-9:
+            return None
+        s = max(MIN_TEXT_PT, 0.8 * s)
+
+
+def _put_cal(
+    placer: Placer,
+    rec: Recorder,
+    s: float,
+    u: float,
+    near: tuple[float, float],
+    label_of: Callable[[float, float], str],
+    mm: float,
+) -> bool:
+    """The calibration line across the page (longest that fits), its ticks and label."""
+    from envelopelab.export.templates import calibration
+
+    for length in CAL_LENGTHS:
+        length, tick = calibration(length)
+        label = label_of(length, tick)
+        lw = length * PT_PER_M
+        tw = text_width(label, s)
+        w = max(lw, tw)
+        th = 3 * u
+        h = line_height(s) + 2.0 + th
+        at = placer.find(w, h, near)
+        if at is None:
+            continue
+        x0, y0 = at
+        placer.add_box((x0, y0, x0 + w, y0 + h))
+        _draw_cal(rec, x0, y0, length, tick, label, s, u, mm)
+        return True
+    return False
+
+
+def _draw_cal(
+    rec: Recorder,
+    x0: float,
+    y0: float,
+    length: float,
+    tick: float,
+    label: str,
+    s: float,
+    u: float,
+    mm: float,
+) -> float:
+    """Draw the across calibration line with its label under it, the block's lower-left
+    at ``(x0, y0)``; returns the block's height, pt."""
+    ly = y0 + line_height(s) + 2.0
+    rec.comment(f"CAL {length * mm:.0f} {tick * mm:.0f}")
+    rec.line(x0, ly, x0 + length * PT_PER_M, ly, width=1.0)
+    for j in range(int(round(length / tick)) + 1):
+        xt = x0 + j * tick * PT_PER_M
+        rec.line(xt, ly, xt, ly + 3 * u, width=0.6)
+    rec.text(x0, y0 + TEXT_DESCENT * s, label, s)
+    return line_height(s) + 2.0 + 3 * u
+
+
+def _put_calv(
+    placer: Placer,
+    rec: Recorder,
+    s: float,
+    u: float,
+    near: tuple[float, float],
+    label_of: Callable[[float, float], str],
+    mm: float,
+) -> bool:
+    """The calibration line along the page (longest that fits), its ticks and label."""
+    from envelopelab.export.templates import calibration
+
+    for length in CAL_LENGTHS:
+        length, tick = calibration(length)
+        label = "along: " + label_of(length, tick)
+        lh = length * PT_PER_M
+        w = 3 * u + 3.0 + text_width(label, s)
+        h = max(lh, line_height(s))
+        at = placer.find(w, h, near)
+        if at is None:
+            continue
+        x0, y0 = at
+        placer.add_box((x0, y0, x0 + w, y0 + h))
+        _draw_calv(rec, x0, y0, length, tick, label, s, u, mm)
+        return True
+    return False
+
+
+def _draw_calv(
+    rec: Recorder,
+    x0: float,
+    y0: float,
+    length: float,
+    tick: float,
+    label: str,
+    s: float,
+    u: float,
+    mm: float,
+) -> None:
+    rec.comment(f"CALV {length * mm:.0f} {tick * mm:.0f}")
+    rec.line(x0, y0, x0, y0 + length * PT_PER_M, width=1.0)
+    for j in range(int(round(length / tick)) + 1):
+        yt = y0 + j * tick * PT_PER_M
+        rec.line(x0, yt, x0 + 3 * u, yt, width=0.6)
+    mid = y0 + length * PT_PER_M / 2
+    rec.text(x0 + 3 * u + 3.0, mid - 0.25 * s, label, s)
+
+
+def _warp_parts(
+    up: FloatArray, length: float, s: float, u: float
+) -> tuple[list[tuple[float, float, float, float]], tuple[float, float], Box]:
+    """The warp arrow from the origin along ``up``: its strokes, the label's baseline start
+    and the box of both, pt."""
+    ux, uy = float(up[0]), float(up[1])
+    n = math.hypot(ux, uy) or 1.0
+    ux, uy = ux / n, uy / n
+    ex, ey = ux * length, uy * length
+    a, b = 5 * u, 3 * u
+    strokes = [
+        (0.0, 0.0, ex, ey),
+        (ex, ey, ex - a * ux + b * uy, ey - a * uy - b * ux),
+        (ex, ey, ex - a * ux - b * uy, ey - a * uy + b * ux),
+    ]
+    label = "UP / warp"
+    lw = text_width(label, s)
+    # The label just past the arrow's tip, on the side the arrow points to.
+    gap = 3.0
+    lx = ex + gap if ux >= 0 else ex - gap - lw
+    ly = ey + gap if uy >= 0 else ey - gap - line_height(s)
+    lx = lx if abs(ux) > 0.3 else ex - lw / 2
+    xs = [0.0, ex, lx, lx + lw] + [q for st in strokes for q in (st[0], st[2])]
+    ys = [0.0, ey, ly, ly + line_height(s)] + [q for st in strokes for q in (st[1], st[3])]
+    base = (lx, ly + TEXT_DESCENT * s)
+    return strokes, base, (min(xs), min(ys), max(xs), max(ys))
+
+
+def _put_warp(
+    placer: Placer,
+    rec: Recorder,
+    up: FloatArray,
+    s: float,
+    u: float,
+    near: tuple[float, float],
+    piece_h: float,
+) -> bool:
+    """The UP / warp arrow, as long as fits (20 % of the piece's height down to 30 mm)."""
+    for frac in (0.2, 0.12, 0.07):
+        length = max(frac * piece_h, 0.03 * PT_PER_M)
+        strokes, base, box = _warp_parts(up, length, s, u)
+        w, h = box[2] - box[0], box[3] - box[1]
+        at = placer.find(w, h, near)
+        if at is None:
+            continue
+        dx, dy = at[0] - box[0], at[1] - box[1]
+        placer.add_box((at[0], at[1], at[0] + w, at[1] + h))
+        for x0, y0, x1, y1 in strokes:
+            rec.line(x0 + dx, y0 + dy, x1 + dx, y1 + dy, width=1.0)
+        rec.text(base[0] + dx, base[1] + dy, "UP / warp", s)
+        return True
+    return False
+
+
+LEGEND = (
+    ("CUT LINE - cut here", BLACK, None),
+    ("SEW LINE - finished (dotted)", GREY, (3.0, 3.0)),
+    ("RED - feature marks", RED, (6.0, 3.0)),
+    ("BLUE - finished dimensions", BLUE, None),
+)
+
+
+def _put_legend(
+    placer: Placer, rec: Recorder, s: float, u: float, near: tuple[float, float]
+) -> bool:
+    """The line legend (left out when it does not fit)."""
+    sample = 14 * u
+    pitch = 1.35 * s
+    w = sample + 2 * u + max(text_width(t, s) for t, _c, _d in LEGEND)
+    h = line_height(s) + pitch * (len(LEGEND) - 1)
+    at = placer.find(w, h, near)
+    if at is None:
+        return False
+    x0, y0 = at
+    placer.add_box((x0, y0, x0 + w, y0 + h))
+    top = y0 + h - TEXT_ASCENT * s
+    for j, (text, colour, dash) in enumerate(LEGEND):
+        y = top - j * pitch
+        rec.polygon(
+            [(x0, y + 0.3 * s), (x0 + sample, y + 0.3 * s)],
+            stroke=colour,
+            dash=dash,
+            closed=False,
+        )
+        rec.text(x0 + sample + 2 * u, y, text, s, color=colour)
+    return True
+
+
+def _draw_band(
+    rec: Recorder,
+    pending: Sequence[_Pending],
+    bounds: Box,
+    roll_width: float,
+    u: float,
+    mm: float,
+    label_of: Callable[[float, float], str],
+) -> Box:
+    """Stack the labels that did not fit inside the piece in a band under it; returns
+    the band's box (recorded as ``%LABELS x0 y0 x1 y1`` once moved onto a page)."""
+    from envelopelab.export.templates import MARGIN, calibration
+    from envelopelab.project.colours import colour_rgb
+
+    x0 = bounds[0]
+    width = max(bounds[2] - bounds[0], BAND_MIN_WIDTH * PT_PER_M)
+    width = min(width, max(bounds[2] - bounds[0], (roll_width - 2 * MARGIN) * PT_PER_M))
+    rows: list[tuple[float, Callable[..., None]]] = []  # height, draw at top y
+    for item in pending:
+        s = item.size
+        if item.kind in ("text", "colour"):
+            sw = 1.6 * s * len(item.extra or []) if item.kind == "colour" else 0.0
+            lines: list[str] = []
+            for text in item.lines:
+                lines += wrap(text, s, item.bold, width - sw)
+            pitch = 1.25 * s
+            h = line_height(s) + pitch * (len(lines) - 1)
+
+            def draw(
+                top: float,
+                lines: list[str] = lines,
+                item: _Pending = item,
+                s: float = s,
+                sw: float = sw,
+                pitch: float = pitch,
+            ) -> None:
+                base = top - TEXT_ASCENT * s
+                x = x0
+                for swatch in item.extra or [] if item.kind == "colour" else []:
+                    rec.rect(
+                        x, base - 0.2 * s, 1.2 * s, 0.9 * s, fill=colour_rgb(swatch), stroke=BLACK
+                    )
+                    x += 1.6 * s
+                for j, t in enumerate(lines):
+                    rec.text(
+                        x0 + (sw if j == 0 else 0.0),
+                        base - j * pitch,
+                        t,
+                        s,
+                        bold=item.bold,
+                        color=item.color,
+                    )
+
+            rows.append((h, draw))
+        elif item.kind == "cal":
+            length = max((v for v in CAL_LENGTHS if v * PT_PER_M <= width), default=0.1)
+            length, tick = calibration(length)
+            label = label_of(length, tick)
+            h = line_height(s) + 2.0 + 3 * u
+
+            def draw_cal(
+                top: float,
+                length: float = length,
+                tick: float = tick,
+                label: str = label,
+                s: float = s,
+                h: float = h,
+            ) -> None:
+                _draw_cal(rec, x0, top - h, length, tick, label, s, u, mm)
+
+            rows.append((h, draw_cal))
+        elif item.kind == "calv":
+            length, tick = calibration(0.1)
+            label = "along: " + label_of(length, tick)
+            h = length * PT_PER_M
+
+            def draw_calv(
+                top: float,
+                length: float = length,
+                tick: float = tick,
+                label: str = label,
+                s: float = s,
+                h: float = h,
+            ) -> None:
+                _draw_calv(rec, x0, top - h, length, tick, label, s, u, mm)
+
+            rows.append((h, draw_calv))
+        elif item.kind == "warp":
+            strokes, base, box = _warp_parts(item.extra, 0.05 * PT_PER_M, s, u)
+            h = box[3] - box[1]
+
+            def draw_warp(
+                top: float,
+                strokes: Any = strokes,
+                base: Any = base,
+                box: Box = box,
+                s: float = s,
+            ) -> None:
+                dx, dy = x0 - box[0], top - box[3]
+                for a0, b0, a1, b1 in strokes:
+                    rec.line(a0 + dx, b0 + dy, a1 + dx, b1 + dy, width=1.0)
+                rec.text(base[0] + dx, base[1] + dy, "UP / warp", s)
+
+            rows.append((h, draw_warp))
+    top = bounds[1] - BAND_GAP
+    y = top
+    for h, draw in rows:
+        draw(y)
+        y -= h + 4.0
+    return (x0, y + 4.0, x0 + width, top)

@@ -43,7 +43,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -546,251 +546,184 @@ def dimensions(sheet: Sheet) -> list[tuple[str, float]]:
 
 def dimension_lines(sheet: Sheet) -> list[tuple[str, float, FloatArray]]:
     """The blue finished-dimension lines drawn on a page: name, value (m) and the line's
-    two ends in the sheet's coordinates (m). Skin pieces and overlays have none. The
-    height line runs beside the piece's finished outline, so it may lie outside a tapered
-    piece's cut outline: nesting keeps other pieces off it (:func:`nest_templates`)."""
+    two ends in the sheet's coordinates (m). Skin pieces and overlays have none.
+
+    Every line lies inside the sewn outline, so no label is drawn outside the piece: a
+    bottom or top line runs 40 mm in from its edge, cut to the outline there; the height
+    line runs up the piece where every height is inside it (towards the right; left out
+    when no single vertical line is, e.g. a crescent).
+    """
+    from envelopelab.export.page_layout import interior
+
     if sheet.kind in ("skin piece", "overlay"):
         return []
-    lo, hi = sheet.finished.min(axis=0), sheet.finished.max(axis=0)
+    fin = np.asarray(sheet.finished, dtype=np.float64)
+    lo, hi = fin.min(axis=0), fin.max(axis=0)
     out: list[tuple[str, float, FloatArray]] = []
+    end = 0.02  # m kept clear of the outline at each end
     for name, value in dimensions(sheet):
         if name in sheet.edges:
             e = sheet.edges[name]
-            inset = -0.04 if name == "top" else 0.04
-            seg = np.array([[e[0][0], e[0][1] + inset], [e[-1][0], e[-1][1] + inset]], dtype=float)
+            y = float(np.mean([e[0][1], e[-1][1]])) + (-0.04 if name == "top" else 0.04)
+            a, b = sorted((float(e[0][0]), float(e[-1][0])))
+            mid = (a + b) / 2
+            spans = [sp for sp in interior(fin, y) if sp[0] <= mid <= sp[1]]
+            if not spans:
+                continue
+            a, b = max(a, spans[0][0] + end), min(b, spans[0][1] - end)
+            if b - a < 0.05:
+                continue
+            out.append((name, value, np.array([[a, y], [b, y]], dtype=float)))
         else:
-            x = float(hi[0]) - 0.06
-            seg = np.array([[x, lo[1]], [x, hi[1]]], dtype=float)
-        out.append((name, value, seg))
+            ys = np.linspace(float(lo[1]), float(hi[1]), 81)[1:-1]
+            ys = np.concatenate([ys, fin[(fin[:, 1] > lo[1]) & (fin[:, 1] < hi[1]), 1]])
+            left, right = -np.inf, np.inf
+            for y in ys:
+                spans = interior(fin, float(y))
+                if len(spans) != 1:
+                    left, right = np.inf, -np.inf
+                    break
+                left, right = max(left, spans[0][0]), min(right, spans[0][1])
+            if right - left < 2 * end:
+                continue
+            x = max(min(float(hi[0]) - 0.06, right - end), left + end)
+            out.append((name, value, np.array([[x, lo[1] + end], [x, hi[1] - end]], dtype=float)))
     return out
+
+
+#: Smallest bottom margin of a page, holding its footer, m.
+FOOTER_SIZE = 9.0  # pt, the footer's text size (shrunk to MIN_TEXT_PT on a narrow page)
+
+
+def _footer_lines(text: str, width: float) -> tuple[list[str], float]:
+    """The footer ``text`` wrapped to ``width`` pt: its lines and size (pt)."""
+    from envelopelab.export.page_layout import MIN_TEXT_PT, wrap
+
+    size = FOOTER_SIZE
+    lines = wrap(text, size, False, width)
+    while len(lines) > 2 and size > MIN_TEXT_PT:
+        size = max(MIN_TEXT_PT, size - 0.5)
+        lines = wrap(text, size, False, width)
+    return lines, size
+
+
+def _footer_height(lines: Sequence[str], size: float) -> float:
+    """Height of the page's bottom margin for a footer of ``lines``, pt (at least
+    :data:`MARGIN`): the arrow, the lines and a little space."""
+    return max(MARGIN * PT_PER_M, 6.0 + 9.0 + 1.25 * size * len(lines) + 4.0)
+
+
+def _draw_footer(
+    canvas: object, width: float, lines: Sequence[str], size: float, color: tuple[float, ...]
+) -> None:
+    """A double arrow across the page above its bottom edge and the footer's lines over
+    it (preceded by ``%FOOTER``)."""
+    from envelopelab.report.pdf import PdfCanvas
+
+    assert isinstance(canvas, PdfCanvas)
+    canvas.comment("FOOTER")
+    s = 9.0
+    y = 6.0 + 0.5 * s
+    rgb = (float(color[0]), float(color[1]), float(color[2]))
+    canvas.line(4.0, y, width - 4.0, y, color=rgb, width=0.8)
+    for x, d in ((4.0, 1.0), (width - 4.0, -1.0)):
+        canvas.line(x, y, x + d * s, y + 0.5 * s, color=rgb, width=0.8)
+        canvas.line(x, y, x + d * s, y - 0.5 * s, color=rgb, width=0.8)
+    base = y + 0.5 * s + 4.0 + 0.21 * size
+    for j, text in enumerate(reversed(list(lines))):
+        canvas.text(2.0 * s, base + j * 1.25 * size, text, size=size, color=rgb)
+
+
+def page_size(tpage: TemplatePage, roll_width: float) -> tuple[float, float]:
+    """Size of a piece's own template page, m: across the roll and along it."""
+    from envelopelab.export.piece_art import piece_art
+
+    fit = roll_fit(tpage.sheet.cut, roll_width)
+    art = piece_art(tpage, fit.angle, roll_width)
+    fx0, fy0, fx1, fy1 = art.frame
+    width = fx1 - fx0 + 2 * MARGIN * PT_PER_M
+    lines, size = _footer_lines(_roll_text(fit.angle, width, roll_width), width - 18.0)
+    height = fy1 - fy0 + MARGIN * PT_PER_M + _footer_height(lines, size)
+    return width / PT_PER_M, height / PT_PER_M
+
+
+def _roll_text(angle: float, width: float, roll: float) -> str:
+    """The footer of a piece's own page: how it goes on the roll (``width`` in pt)."""
+    across = width / PT_PER_M * 1000
+    turn = "upright" if angle == 0.0 else f"piece turned {angle:g} deg"
+    if across <= roll * 1000 + 1e-6:
+        return (
+            f"ACROSS THE ROLL: {across:.0f} mm of the {roll * 1000:.0f} mm roll - {turn} - "
+            "print at 100 %, page width across the roll, do not rotate"
+        )
+    return (
+        f"LARGER THAN THE {roll * 1000:.0f} MM ROLL AT ANY TURN: {across:.0f} mm across at its "
+        "narrowest - join paper, or plot this sheet in parts"
+    )
 
 
 def write_template_pdf(
     tfile: TemplateFile, path: str | Path, roll_width: float
 ) -> list[dict[str, object]]:
     """Write one template file; returns a record of every page written (sheet, band,
-    bands, turned, markings drawn over it). Sheet names are free text (a shape called
-    "left ear"), so the records are kept as data, never parsed back from the page."""
+    bands, turn, size, where the piece is on the page, markings drawn over it). Sheet
+    names are free text (a shape called "left ear"), so the records are kept as data,
+    never parsed back from the page.
+
+    The page is the piece's drawing (:func:`envelopelab.export.piece_art.piece_art`, its
+    label band included) plus :data:`MARGIN` round it, and a bottom margin tall enough for
+    the footer. The piece's outline on the page is its sheet outline turned ``turn_deg``
+    and moved by ``origin_mm``.
+    """
+    from envelopelab.export.piece_art import piece_art
     from envelopelab.report.pdf import PdfCanvas
 
     canvas: PdfCanvas | None = None
     written: list[dict[str, object]] = []
+    margin = MARGIN * PT_PER_M
     for tpage in tfile.pages:
         sheet = tpage.sheet
-        lay = layout(sheet, roll_width)
-        size = (lay.width * PT_PER_M, lay.height * PT_PER_M)
+        fit = roll_fit(sheet.cut, roll_width)
+        art = piece_art(tpage, fit.angle, roll_width)
+        fx0, fy0, fx1, fy1 = art.frame
+        width = fx1 - fx0 + 2 * margin
+        text = _roll_text(fit.angle, width, roll_width)
+        lines, fsize = _footer_lines(text, width - 18.0)
+        bottom = _footer_height(lines, fsize)
+        size = (width, fy1 - fy0 + margin + bottom)
         if canvas is None:
             canvas = PdfCanvas(size)
         else:
             canvas.new_page(size)
         over = ",".join(o.source for o in tpage.overlays if o.source) or "-"
-        canvas.comment(f"PAGE {sheet.name} 1 1 {lay.angle:g} {over}")
+        canvas.comment(f"PAGE {sheet.name} 1 1 {fit.angle:g} {over}")
+        dx, dy = margin - fx0, bottom - fy0
+        art.recorder.replay(canvas, dx, dy)
+        if art.band is not None:
+            b = art.band
+            canvas.comment(
+                f"LABELS {b[0] + dx:.2f} {b[1] + dy:.2f} {b[2] + dx:.2f} {b[3] + dy:.2f}"
+            )
+        fits = width <= roll_width * PT_PER_M + 1e-6
+        _draw_footer(canvas, width, lines, fsize, BLUE if fits else RED)
         written.append(
             {
                 "sheet": sheet.name,
                 "band": 1,
                 "bands": 1,
-                "turn_deg": lay.angle,
-                "across_roll_mm": round(lay.width * 1000.0, 1),
-                "along_roll_mm": round(lay.height * 1000.0, 1),
+                "turn_deg": fit.angle,
+                "across_roll_mm": round(width / PT_PER_M * 1000.0, 1),
+                "along_roll_mm": round(size[1] / PT_PER_M * 1000.0, 1),
+                "origin_mm": [round(dx / PT_PER_M * 1000.0, 3), round(dy / PT_PER_M * 1000.0, 3)],
                 "markings": [o.source for o in tpage.overlays if o.source],
             }
         )
         if tpage.gore is not None:
             written[-1]["gore"] = tpage.gore
-        _draw_page(canvas, tpage, lay.to_page, size, 0, 1)
-        _draw_roll(canvas, lay, size, roll_width)
     if canvas is None:
         raise ValueError(f"template {tfile.name} has no pages")
     canvas.save(path)
     return written
-
-
-def _draw_roll(canvas: object, lay: PageLayout, size: tuple[float, float], roll: float) -> None:
-    """How the page goes on the roll, in its bottom margin: a double arrow across the
-    page labelled with its width and the roll's, and the piece's turn; in red when the
-    page is wider than the roll."""
-    from envelopelab.report.pdf import PdfCanvas
-
-    assert isinstance(canvas, PdfCanvas)
-    pw, _ph = size
-    fits = lay.width <= roll
-    colour = BLUE if fits else RED
-    y = 0.55 * MARGIN * PT_PER_M
-    s = min(0.3 * MARGIN * PT_PER_M, 9.0)
-    canvas.line(4.0, y, pw - 4.0, y, color=colour, width=0.8)
-    for x, d in ((4.0, 1.0), (pw - 4.0, -1.0)):
-        canvas.line(x, y, x + d * s, y + 0.5 * s, color=colour, width=0.8)
-        canvas.line(x, y, x + d * s, y - 0.5 * s, color=colour, width=0.8)
-    turn = "upright" if lay.angle == 0.0 else f"piece turned {lay.angle:g} deg"
-    text = (
-        f"ACROSS THE ROLL: {lay.width * 1000:.0f} mm of the {roll * 1000:.0f} mm roll - "
-        f"{turn} - print at 100 %, page width across the roll, do not rotate"
-        if fits
-        else f"LARGER THAN THE {roll * 1000:.0f} MM ROLL AT ANY TURN: {lay.width * 1000:.0f} mm "
-        "across at its narrowest - join paper, or plot this sheet in parts"
-    )
-    size_t = min(s, 0.9 * (pw - 16.0) / max(len(text), 1) / 0.5)
-    canvas.text(2.0 * s, y + 0.35 * s, text, size=size_t, bold=not fits, color=colour)
-
-
-def _draw_page(
-    canvas: object,
-    tpage: TemplatePage,
-    p: Callable[[float, float], tuple[float, float]],
-    size: tuple[float, float],
-    band: int,
-    bands: int,
-    box: tuple[float, float, float, float] | None = None,
-) -> None:
-    """Draw one piece. ``box`` (pt: x0, y0, x1, y1) is the part of the page that is the
-    piece's own (default the whole page, ``size``): its text scales with it and stays in
-    it, so a piece nested among others (:func:`write_nested_pdf`) reads as on its own page."""
-    from envelopelab.export.build_pack import MM, calibration_label
-    from envelopelab.project.colours import colour_rgb
-    from envelopelab.report.pdf import PdfCanvas
-
-    assert isinstance(canvas, PdfCanvas)
-    sheet = tpage.sheet
-    # Text scales with the piece so that it reads on a sheet a metre or more across.
-    bx0, by0, bx1, by1 = box if box is not None else (0.0, 0.0, size[0], size[1])
-    u = min(max(min(bx1 - bx0, by1 - by0) / 400.0, 1.0), 12.0)
-    pts: Callable[[FloatArray], list[tuple[float, float]]] = lambda a: [  # noqa: E731
-        p(float(x), float(y)) for x, y in a
-    ]
-    canvas.polygon(pts(sheet.cut), stroke=BLACK, width=1.0)
-    canvas.polygon(pts(sheet.finished), stroke=GREY, width=0.6, dash=(3.0, 3.0))
-    ang = np.linspace(0.0, 2 * math.pi, 73)
-    overlays = [Overlay("", sheet.lines, sheet.holes, sheet.hole_cuts, sheet.marks, sheet.ticks)]
-    overlays += tpage.overlays
-    for ov in overlays:
-        for ln in ov.lines:
-            canvas.polygon(pts(ln), stroke=RED, width=0.9, dash=(6.0, 3.0), closed=False)
-        for x, y, r in ov.holes:
-            ring = np.column_stack((x + r * np.cos(ang), y + r * np.sin(ang)))
-            canvas.polygon(pts(ring), stroke=RED, width=0.9)
-        for x, y, r in ov.hole_cuts:
-            if r > 0.0:
-                ring = np.column_stack((x + r * np.cos(ang), y + r * np.sin(ang)))
-                canvas.polygon(pts(ring), stroke=BLACK, width=0.8)
-        for seg in ov.ticks:
-            (ax, ay), (bx, by) = pts(seg)
-            canvas.line(ax, ay, bx, by, color=RED, width=0.8)
-        for x, y, text in ov.marks:
-            cx, cy = p(x, y)
-            canvas.line(cx - 4 * u, cy, cx + 4 * u, cy, color=RED, width=0.8)
-            canvas.line(cx, cy - 4 * u, cx, cy + 4 * u, color=RED, width=0.8)
-            canvas.text(cx + 6 * u, cy + 6 * u, text, size=3 * u, color=RED)
-        if ov.label and ov.lines:
-            centre = np.vstack(ov.lines).mean(axis=0)
-            lx, ly = p(float(centre[0]), float(centre[1]))
-            canvas.text(lx - 1.8 * u * len(ov.label), ly, ov.label.upper(), size=4 * u, color=RED)
-    for x, y, text in sheet.texts:
-        tx, ty = p(x, y)
-        canvas.text(tx - 1.3 * u * len(text), ty - 1.5 * u, text, size=3 * u)
-    # Finished dimensions in blue, from the drawn edges.
-    for name, value, seg in dimension_lines(sheet):
-        (ax, ay), (bx, by) = (
-            p(float(seg[0, 0]), float(seg[0, 1])),
-            p(float(seg[1, 0]), float(seg[1, 1])),
-        )
-        canvas.line(ax, ay, bx, by, color=BLUE, width=0.8)
-        label = f"{value * MM:.0f} mm"
-        if name in sheet.edges:
-            mx, my = (ax + bx) / 2, (ay + by) / 2
-            canvas.text(mx - 8 * u, my + 2 * u, label, size=4 * u, color=BLUE)
-        else:
-            canvas.text(
-                (ax + bx) / 2 - 2.4 * u * len(label), (ay + by) / 2, label, 4 * u, color=BLUE
-            )
-    # Everything else sits inside the piece (the page is only as large as the piece):
-    # positions are taken from the part of the cut outline shown on this page.
-    shown = np.array(pts(sheet.cut))
-    x0p, x1p = max(float(shown[:, 0].min()), bx0), min(float(shown[:, 0].max()), bx1)
-    y0p, y1p = max(float(shown[:, 1].min()), by0), min(float(shown[:, 1].max()), by1)
-    cx, cy = (x0p + x1p) / 2, (y0p + y1p) / 2
-    span_x, span_y = x1p - x0p, y1p - y0p
-    title = tpage.title
-    big = min(14.0 * u, 0.6 * span_x / max(len(title), 1) / 0.62)
-    canvas.text(cx - 0.31 * big * len(title), cy + 2 * u, title, size=big, bold=True, color=GREY)
-    w, h = sheet.finished_size
-    info = [
-        f"CUT {sheet.cut_count} - {sheet.fabric}" if sheet.cut_count else "MARK ONLY (cut 0)",
-        " - ".join(f"{n} {v * MM:.0f}" for n, v in dimensions(sheet)) + " mm finished",
-    ]
-    for j, text in enumerate(info):
-        canvas.text(cx - 1.25 * u * len(text), cy - 5 * u - 5 * u * j, text, size=4 * u)
-    # Warp arrow (UP the piece), in the piece's own direction.
-    lo, hi = sheet.finished.min(axis=0), sheet.finished.max(axis=0)
-    mid_x = float(lo[0] + hi[0]) / 2 + 0.15 * float(hi[0] - lo[0])
-    gx, gy = p(mid_x, float(lo[1]) + 0.40 * float(hi[1] - lo[1]))
-    gx2, gy2 = p(mid_x, float(lo[1]) + 0.60 * float(hi[1] - lo[1]))
-    canvas.line(gx, gy, gx2, gy2, width=1.0)
-    ux, uy = gx2 - gx, gy2 - gy
-    n = math.hypot(ux, uy) or 1.0
-    ux, uy = ux / n, uy / n
-    a, b = 5 * u, 3 * u
-    canvas.line(gx2, gy2, gx2 - a * ux + b * uy, gy2 - a * uy - b * ux, width=1.0)
-    canvas.line(gx2, gy2, gx2 - a * ux - b * uy, gy2 - a * uy + b * ux, width=1.0)
-    canvas.text(gx2 + 3 * u, gy2 + 2 * u, "UP / warp", size=3.5 * u)
-    # Header (generated from the sheet data), notes and legend near the top of the piece.
-    head = sheet.header() + (f"  [band {band + 1} of {bands}]" if bands > 1 else "")
-    top = y1p - 0.12 * span_y
-    hs = min(4 * u, 0.8 * span_x / max(len(head), 1) / 0.55)
-    canvas.text(cx - 0.27 * hs * len(head), top, head, size=hs, bold=True)
-    # Panel colours (ADR-0055): a swatch per colour, then the colours in words.
-    line = tpage.colour_line()
-    shift = 0
-    if line:
-        canvas.comment(f"COLOURS {line}")
-        swatches = [c for c, _w in tpage.colours() if c]
-        cs = min(3.5 * u, 0.8 * span_x / max(len(line) + 3 * len(swatches), 1) / 0.52)
-        width = 0.26 * cs * len(line) + 1.6 * cs * len(swatches)
-        x = cx - width / 2
-        y = top - (hs + 1.4 * cs)
-        for swatch in swatches:
-            canvas.rect(x, y - 0.2 * cs, 1.2 * cs, 1.2 * cs, fill=colour_rgb(swatch), stroke=BLACK)
-            x += 1.6 * cs
-        canvas.text(x, y, line, size=cs, bold=True)
-        shift = 1
-    for j, note in enumerate([*tpage.notes, *sheet.notes][: 3 - shift]):
-        ns = min(3 * u, 0.8 * span_x / max(len(note), 1) / 0.52)
-        canvas.text(
-            cx - 0.26 * ns * len(note),
-            top - (hs + 1.2 * ns) * (j + 1 + shift),
-            note,
-            ns,
-            color=GREY,
-        )
-    legend = [
-        ("CUT LINE - cut here", BLACK, None),
-        ("SEW LINE - finished (dotted)", GREY, (3.0, 3.0)),
-        ("RED - feature marks", RED, (6.0, 3.0)),
-        ("BLUE - finished dimensions", BLUE, None),
-    ]
-    lx = cx - 0.30 * span_x
-    for j, (text, colour, dash) in enumerate(legend):
-        y = top - 20 * u - 4 * u * j
-        canvas.polygon([(lx, y + u), (lx + 14 * u, y + u)], stroke=colour, dash=dash, closed=False)
-        canvas.text(lx + 16 * u, y, text, size=3 * u, color=colour)
-    # Calibration lines across and along the page, inside the piece; their labels come
-    # from the lengths that draw them.
-    across, tick = calibration(0.4 * span_x / PT_PER_M)
-    ax0, ay0 = cx - across * PT_PER_M / 2, y0p + 0.22 * span_y
-    canvas.comment(f"CAL {across * MM:.0f} {tick * MM:.0f}")
-    canvas.line(ax0, ay0, ax0 + across * PT_PER_M, ay0, width=1.0)
-    for j in range(int(round(across / tick)) + 1):
-        xt = ax0 + j * tick * PT_PER_M
-        canvas.line(xt, ay0, xt, ay0 + 3 * u, width=0.6)
-    canvas.text(ax0, ay0 - 4 * u, calibration_label(across, tick), size=3 * u)
-    along, vtick = calibration(0.4 * span_y / PT_PER_M)
-    vx, vy = cx - 0.22 * span_x, cy - along * PT_PER_M / 2
-    canvas.comment(f"CALV {along * MM:.0f} {vtick * MM:.0f}")
-    canvas.line(vx, vy, vx, vy + along * PT_PER_M, width=1.0)
-    for j in range(int(round(along / vtick)) + 1):
-        yt = vy + j * vtick * PT_PER_M
-        canvas.line(vx, yt, vx + 3 * u, yt, width=0.6)
-    canvas.text(vx + 4 * u, vy - 4 * u, "along: " + calibration_label(along, vtick), size=3 * u)
 
 
 # Nested sheets (ADR-0062)
@@ -808,8 +741,9 @@ def nest_templates(
     files: Sequence[TemplateFile], roll_width: float, settings: NestSettings | None = None
 ) -> NestLayout:
     """Nest every template page's piece on shared sheets of the roll
-    (:func:`envelopelab.export.nesting.nest`); each piece is keyed by its template file,
-    and its blue dimension lines (:func:`dimension_lines`) are kept clear like its outline.
+    (:func:`envelopelab.export.nesting.nest`); each piece is keyed by its template file.
+    A piece's footprint is its cut outline and, at a turn where some of its labels do not
+    fit inside it, its label band (:func:`envelopelab.export.piece_art.piece_art`).
 
     Parameters
     ----------
@@ -821,9 +755,15 @@ def nest_templates(
         Gap and longest sheet.
     """
     from envelopelab.export.nesting import nest
+    from envelopelab.export.piece_art import piece_art
 
-    keep = {t.name: [seg for _n, _v, seg in dimension_lines(t.pages[0].sheet)] for t in files}
-    return nest([(t.name, t.pages[0].sheet.cut) for t in files], roll_width, settings, keep=keep)
+    pages = {t.name: t.pages[0] for t in files}
+
+    def extra(name: str, angle: float) -> list[FloatArray]:
+        band = piece_art(pages[name], angle, roll_width).band_outline()
+        return [] if band is None else [band]
+
+    return nest([(t.name, t.pages[0].sheet.cut) for t in files], roll_width, settings, extra=extra)
 
 
 def write_nested_pdf(
@@ -832,11 +772,12 @@ def write_nested_pdf(
     """Write the nested sheets of ``layout`` as one PDF, a page per sheet.
 
     Every page is exactly as wide as the roll (across it) and as long as its pieces need
-    (along it). Each piece is drawn at 1:1 as on its own template page (cut and sewn
-    outlines, marks, header, colours, warp arrow, legend and both calibration lines),
-    turned and placed as the layout says. The page stream carries ``%NEST <k> <n>
+    (along it). Each piece is drawn as on its own template page
+    (:func:`envelopelab.export.piece_art.piece_art`: outlines, marks, header, colours,
+    warp arrow, legend, both calibration lines, every label inside the piece or its label
+    band), turned and placed as the layout says. The page stream carries ``%NEST <k> <n>
     <pieces>`` and, before each piece, ``%PLACE <template> <sheet> <turn> <markings>``
-    for :mod:`envelopelab.export.qa`.
+    (and ``%LABELS x0 y0 x1 y1`` for a label band) for :mod:`envelopelab.export.qa`.
 
     Parameters
     ----------
@@ -853,6 +794,7 @@ def write_nested_pdf(
         Per page: ``across_roll_mm``, ``along_roll_mm`` and ``placements`` (``template``,
         ``sheet``, ``turn_deg``, ``origin_mm``, ``markings``).
     """
+    from envelopelab.export.piece_art import piece_art
     from envelopelab.report.pdf import PdfCanvas
 
     if not layout.sheets:
@@ -876,24 +818,15 @@ def write_nested_pdf(
             canvas.comment(
                 f"PLACE {placed.name} {sheet.name} {placed.angle:g} {','.join(marks) or '-'}"
             )
-            a = math.radians(placed.angle)
-            c, s = math.cos(a), math.sin(a)
+            art = piece_art(tpage, placed.angle, layout.roll_width)
             ox, oy = placed.origin
-
-            def to_page(
-                x: float, y: float, c: float = c, s: float = s, ox: float = ox, oy: float = oy
-            ) -> tuple[float, float]:
-                return (c * x - s * y + ox) * PT_PER_M, (s * x + c * y + oy) * PT_PER_M
-
-            outline = placed.place(sheet.cut)
-            lo, hi = outline.min(axis=0) - MARGIN, outline.max(axis=0) + MARGIN
-            box = (
-                max(float(lo[0]), 0.0) * PT_PER_M,
-                max(float(lo[1]), 0.0) * PT_PER_M,
-                min(float(hi[0]), nested.width) * PT_PER_M,
-                min(float(hi[1]), nested.length) * PT_PER_M,
-            )
-            _draw_page(canvas, tpage, to_page, size, 0, 1, box)
+            dx, dy = ox * PT_PER_M, oy * PT_PER_M
+            art.recorder.replay(canvas, dx, dy)
+            if art.band is not None:
+                b = art.band
+                canvas.comment(
+                    f"LABELS {b[0] + dx:.2f} {b[1] + dy:.2f} {b[2] + dx:.2f} {b[3] + dy:.2f}"
+                )
             record: dict[str, object] = {
                 "template": placed.name,
                 "sheet": sheet.name,
@@ -911,40 +844,22 @@ def write_nested_pdf(
                 "placements": records,
             }
         )
-        _draw_nest_roll(canvas, size, k, count, len(nested.placements), nested.length)
+        text = (
+            f"NESTED SHEET {k} OF {count} - {len(nested.placements)} pieces at 1:1 - the full "
+            f"{nested.width * 1000:.0f} mm roll across, {nested.length * 1000:.0f} mm along - "
+            "print at 100 %, page width across the roll, do not rotate; cut the templates "
+            "apart on their cut lines"
+        )
+        lines, fsize = _footer_lines(text, size[0] - 18.0)
+        _draw_footer(canvas, size[0], lines, fsize, BLUE)
     assert canvas is not None
     canvas.save(path)
     return written
 
 
-def _draw_nest_roll(
-    canvas: object, size: tuple[float, float], k: int, count: int, pieces: int, length: float
-) -> None:
-    """The nested sheet's bottom margin: a double arrow across the page, the sheet number
-    and how to print it."""
-    from envelopelab.report.pdf import PdfCanvas
-
-    assert isinstance(canvas, PdfCanvas)
-    pw, _ph = size
-    y = 0.55 * MARGIN * PT_PER_M
-    s = min(0.3 * MARGIN * PT_PER_M, 9.0)
-    canvas.line(4.0, y, pw - 4.0, y, color=BLUE, width=0.8)
-    for x, d in ((4.0, 1.0), (pw - 4.0, -1.0)):
-        canvas.line(x, y, x + d * s, y + 0.5 * s, color=BLUE, width=0.8)
-        canvas.line(x, y, x + d * s, y - 0.5 * s, color=BLUE, width=0.8)
-    text = (
-        f"NESTED SHEET {k} OF {count} - {pieces} pieces at 1:1 - the full "
-        f"{pw / PT_PER_M * 1000:.0f} mm roll across, {length * 1000:.0f} mm along - print at "
-        "100 %, page width across the roll, do not rotate; cut the templates apart on their "
-        "cut lines"
-    )
-    size_t = min(s, 0.9 * (pw - 16.0) / max(len(text), 1) / 0.5)
-    canvas.text(2.0 * s, y + 0.35 * s, text, size=size_t, color=BLUE)
-
-
 def describe_nesting(files: Sequence[TemplateFile], nested: NestLayout) -> str:
     """The nested sheets in one line: pieces, sheets, roll used, against one page each."""
-    alone = {t.name: layout(t.pages[0].sheet, nested.roll_width).height for t in files}
+    alone = {t.name: page_size(t.pages[0], nested.roll_width)[1] for t in files}
     placed = [p.name for s in nested.sheets for p in s.placements]
     text = (
         f"{len(placed)} template pieces nested on {len(nested.sheets)} roll-wide sheets, "

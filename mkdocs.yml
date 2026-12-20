@@ -123,6 +123,7 @@ nav:
       - ADR-0060: adr/ADR-0060-envelope-shape-mean-temperature.md
       - ADR-0061: adr/ADR-0061-lift-chart-crown-limit.md
       - ADR-0062: adr/ADR-0062-nested-roll-sheets.md
+      - ADR-0063: adr/ADR-0063-legible-template-labels.md
 theme:
   name: material
 markdown_extensions:

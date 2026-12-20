@@ -3,6 +3,13 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Changed: template and nested-sheet **labels are placed so they never overlap and stay
+  legible** (ADR-0063): every label inside its piece, clear of every drawn line and other
+  label, at least 8 pt; text that cannot fit goes into a label band under the piece; the
+  blue dimension lines are drawn inside the sewn outline; a match mark off its piece is
+  named in red instead of drawn off the page. The output QA checks all of it. No pattern
+  geometry, DXF, seam length or calibration value changes; small pieces' pages may be
+  longer by their label band.
 - Added: **nested roll sheets** for the build pack (ADR-0062). *Nest pieces on shared
   roll sheets* in the export dialog (or `export_build_pack(..., nest=NestSettings())`)
   also writes `<name>-nested-roll.pdf`: every 1:1 template laid several to a page across

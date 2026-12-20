@@ -48,7 +48,7 @@ References
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -244,10 +244,10 @@ class _Shape:
 
 
 def _shape(
-    cut: FloatArray, angle: float, column: float, gap: float, keep: Sequence[FloatArray] = ()
+    cut: FloatArray, angle: float, column: float, gap: float, extra: Sequence[FloatArray] = ()
 ) -> _Shape:
     turned = turn_points(cut, angle)
-    lines = [turn_points(np.asarray(ln, dtype=np.float64), angle) for ln in keep]
+    lines = [np.asarray(ln, dtype=np.float64) for ln in extra]
     corner = np.vstack([turned, *lines]).min(axis=0)
     lo, hi = column_profile(turned - corner, column)
     lo, hi = _with_lines(lo, hi, [ln - corner for ln in lines], column)
@@ -314,7 +314,7 @@ def nest(
     roll_width: float,
     settings: NestSettings | None = None,
     column: float = NEST_COLUMN,
-    keep: Mapping[str, Sequence[FloatArray]] | None = None,
+    extra: Callable[[str, float], Sequence[FloatArray]] | None = None,
 ) -> NestLayout:
     """Nest pieces on sheets of the roll (module docstring).
 
@@ -328,9 +328,11 @@ def nest(
         Gap and longest sheet (defaults: :data:`NEST_GAP`, :data:`NEST_MAX_LENGTH`).
     column : float
         Skyline column width, m.
-    keep : mapping of str to sequence of ndarray, optional
-        Open polylines (m, in a piece's own frame) drawn beside a piece, kept clear of
-        other pieces like its outline (e.g. a dimension line outside a tapered piece).
+    extra : callable, optional
+        ``extra(name, angle)``: polylines (m) drawn with a piece turned ``angle`` deg, in
+        the turned piece's frame (its outline turned about its own origin, not moved),
+        kept clear of other pieces like its outline (e.g. a band of labels that did not
+        fit inside a small piece).
 
     Returns
     -------
@@ -356,8 +358,9 @@ def nest(
         if not turns:
             not_nested.append((name, f"wider than the {roll_width * 1000:.0f} mm roll at any turn"))
             continue
-        lines = (keep or {}).get(name, ())
-        shapes = [_shape(pts, a, column, settings.gap, lines) for a in turns]
+        shapes = [
+            _shape(pts, a, column, settings.gap, extra(name, a) if extra else ()) for a in turns
+        ]
         shapes = [s for s in shapes if len(s.lo) <= n]
         if not shapes:
             not_nested.append((name, f"wider than the {roll_width * 1000:.0f} mm roll at any turn"))

@@ -36,6 +36,11 @@ and two calibration lines, across and along the page, inside the piece. Each pag
 stream starts with `%PAGE <sheet> 1 1 <turn> <marking sheets>`; each calibration line is
 preceded by `%CAL L T` (across) or `%CALV L T` (along), and its label (`must measure L mm
 at 1:1, ticks every T mm`, `along: …`) is generated from the same values.
+Every label is placed inside the cut outline, clear of the lines drawn and of every other
+label, and no smaller than 8 pt (ADR-0063); text that does not fit goes into a label band
+under the piece, marked `%LABELS x0 y0 x1 y1` (pt) in the stream, and the bottom margin
+starts with `%FOOTER`. A page record's `origin_mm` is where the DXF cut outline, turned
+`turn_deg`, lies on the page.
 
 **Nested roll sheets** (optional, ADR-0062): with nesting on, the pack also has
 `<slug>-nested-roll.pdf`, every template page's piece once more, several to a page. Each
@@ -162,7 +167,7 @@ every page, preceded by a `%CAL L T` comment in the page's content stream.
     {"file": "sample-panel-A.pdf", "description": "panel A, cut 20",
      "pages": [{"sheet": "envelope-row-A", "band": 1, "bands": 1, "turn_deg": 90.0,
                 "across_roll_mm": 1440.2, "along_roll_mm": 2693.7,
-                "markings": []}, "…"]}
+                "origin_mm": [20.0, 20.0], "markings": []}, "…"]}
   ],
   "nested": {"file": "sample-nested-roll.pdf", "gap_mm": 10.0, "max_length_mm": 5000.0,
              "pages": [{"across_roll_mm": 1524.0, "along_roll_mm": 4836.8,
@@ -254,5 +259,8 @@ template is on exactly one nested sheet or listed as not nested; every nested pa
 as wide as the roll and within its length limit; each piece on it carries both
 calibration lines and its colour line; and each piece's cut outline, read from its DXF
 and placed as recorded, lies on the sheet at least `gap_mm` (less 0.5 mm) from every other.
+On every template page with `origin_mm` and every nested page, every text item is at
+least 8 pt, overlaps no other text, crosses no drawn line and lies inside its piece's cut
+outline or its `%LABELS` band (footer text: on the page).
 `scripts/check_build_pack.py` exports a generic sample pack and checks it;
 `scripts/verify.py` runs it.

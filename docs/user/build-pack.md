@@ -87,6 +87,14 @@ against one page each, and how many must be printed from their own PDF;
 calibration lines on every page (across and along): each must measure what its label
 says. Solid = cut, dotted = sew (finished), red = feature marks, blue = finished sizes.
 
+**Labels.** Every label sits inside its piece, clear of every line and of every other
+label, and is at least 8 pt (about 3 mm) tall. A mark's number that had to move away from
+its mark is joined to it by a thin line. On a piece too small for its text, the text that
+does not fit (header, notes, title or calibration lines) is printed in a band just under
+the piece, so that page is a little longer. A red *CHECK THE DESIGN: match mark N falls
+off this piece* means the design puts that mark outside the piece: check the shape
+before cutting.
+
 ## The 3D view page
 
 `<name>-3d.html` opens in a **realistic look**: the balloon in its fabric colours with

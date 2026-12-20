@@ -22,6 +22,10 @@
 * every sewn edge pair differs by its planned ease (``ease_mm``, 0 for edges cut to the
   same length) within its tolerance (default 3 mm), measured from the ``EDGE_*``
   polylines and, for a shape's footprint lines, the ``ATTACH`` polylines;
+* legible labels (ADR-0063; template pages that record ``origin_mm``, and nested
+  sheets): every line of text, measured from the page stream with the font's advance
+  widths, is at least 8 pt, overlaps no other text, crosses no drawn line and lies inside
+  its own piece's cut outline or label band (the footer inside the page);
 * nested sheets (ADR-0062, when the index has ``nested``): every template is on exactly
   one nested sheet or listed as not nested; every sheet is exactly as wide as the roll and
   no longer than its limit; each piece on it carries both calibration lines (each
@@ -41,6 +45,7 @@ from __future__ import annotations
 import json
 import re
 import zlib
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -48,12 +53,15 @@ from typing import Any
 import numpy as np
 
 from envelopelab.export.build_pack import CAD_DIR, INDEX, PT_PER_M
+from envelopelab.solvers.membrane import FloatArray
 
 HEADER = re.compile(
     r"^(?P<piece>.+?) \| (?P<kind>.+?) \| cut (?P<cut>\d+) \| fabric (?P<fabric>.+?) \| "
     r"finished (?P<w>\d+) x (?P<h>\d+) mm$"
 )
-CAL_LABEL = re.compile(r"must measure (?P<len>\d+) mm at 1:1, ticks every (?P<tick>\d+) mm")
+CAL_LABEL = re.compile(
+    r"(?<!along: )must measure (?P<len>\d+) mm at 1:1, ticks every (?P<tick>\d+) mm"
+)
 SIZE_TOLERANCE_MM = 1.0  # header sizes are rounded to whole mm
 CAL_TOLERANCE_MM = 0.1
 
@@ -415,6 +423,9 @@ def _check_templates(root: Path, index: dict[str, Any], present: set[str]) -> li
             sheet_entry = by_sheet.get(str(entry["sheet"]))
             if sheet_entry is not None and "colours" in sheet_entry:
                 findings += _page_colours(sheet_entry, entry, content)
+            if "origin_mm" in entry:
+                own = _placed_outline(root, entry)
+                findings += _check_text(f"{name} page {k}", content, (w, h), [own])
     for entry in index["sheets"]:
         if Path(entry["file"]).stem not in drawn:
             findings.append(QAFinding(entry["file"], "template", "on no template page"))
@@ -520,6 +531,10 @@ def _check_nested(
             if lo[0] < -tol or lo[1] < -tol or hi[0] > across + tol or hi[1] > along + tol:
                 findings.append(QAFinding(where, "nesting", "piece runs off the sheet"))
             outlines.append(out)
+        if len(outlines) == len(entry["placements"]):
+            findings += _check_text(
+                f"{name} sheet {k}", content, (w, h), [o / 1000.0 * PT_PER_M for o in outlines]
+            )
         for i, j, gap in clearances([o / 1000.0 for o in outlines]):
             if gap * 1000.0 < gap_mm - NEST_TOLERANCE_MM:
                 a = entry["placements"][i]["template"]
@@ -531,6 +546,126 @@ def _check_nested(
                         f"{a} and {b} are {gap * 1000:.1f} mm apart, gap {gap_mm:.0f} mm",
                     )
                 )
+    return findings
+
+
+#: A line of text in a page stream (as :class:`envelopelab.report.pdf.PdfCanvas` writes it).
+TEXT_OP = re.compile(
+    r"BT [\d.]+ [\d.]+ [\d.]+ rg /F(\d) (-?[\d.]+) Tf (-?[\d.]+) (-?[\d.]+) Td "
+    r"\(((?:\\.|[^\\)])*)\) Tj ET"
+)
+#: A stroked or filled path: a move and its line segments, closed by ``h`` or not.
+PATH_OP = re.compile(r"(-?[\d.]+) (-?[\d.]+) m((?: -?[\d.]+ -?[\d.]+ l)+)( h)?")
+LABELS = re.compile(r"%LABELS (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) (-?[\d.]+)")
+#: Measuring slack of a text box, pt (positions are written to 0.01 pt).
+TEXT_SLACK = 0.25
+
+
+def _placed_outline(root: Path, entry: dict[str, Any]) -> FloatArray | None:
+    """A template page's piece outline on its page, pt (None: no DXF to read)."""
+    from envelopelab.export.templates import turn_points
+
+    path = root / CAD_DIR / f"{entry['sheet']}.dxf"
+    if not path.is_file():
+        return None
+    cut = _read_dxf(path)["cut"]
+    if cut is None:
+        return None
+    ring = np.asarray(cut, dtype=np.float64)
+    if len(ring) > 1 and np.allclose(ring[0], ring[-1]):
+        ring = ring[:-1]
+    out: FloatArray = (
+        (turn_points(ring, float(entry["turn_deg"])) + np.asarray(entry["origin_mm"]))
+        / 1000.0
+        * PT_PER_M
+    )
+    return out
+
+
+def _text_items(content: str) -> list[tuple[tuple[float, float, float, float], float, str]]:
+    """Every line of text in a page stream: its box (pt), size (pt) and text."""
+    from envelopelab.export.page_layout import text_box
+
+    out = []
+    for m in TEXT_OP.finditer(content):
+        text = re.sub(r"\\(.)", r"\1", m[5])
+        size = float(m[2])
+        out.append((text_box(float(m[3]), float(m[4]), text, size, m[1] == "2"), size, text))
+    return out
+
+
+def _stroke_segments(content: str) -> FloatArray:
+    """Every line segment drawn in a page stream, shape (n, 2, 2), pt."""
+    segs = []
+    for m in PATH_OP.finditer(content):
+        pts = [(float(m[1]), float(m[2]))]
+        nums = [float(v) for v in m[3].replace(" l", "").split()]
+        pts += list(zip(nums[0::2], nums[1::2], strict=True))
+        if m[4]:
+            pts.append(pts[0])
+        for a, b in zip(pts[:-1], pts[1:], strict=True):
+            segs.append((a, b))
+    out: FloatArray = np.asarray(segs, dtype=np.float64).reshape(-1, 2, 2)
+    return out
+
+
+def _check_text(
+    where: str,
+    content: str,
+    size: tuple[float, float],
+    outlines: Sequence[FloatArray | None],
+) -> list[QAFinding]:
+    """The legibility of every label on one page (module docstring): ``outlines`` are the
+    pieces' cut outlines on the page (pt), in the order the stream draws them (after each
+    ``%PLACE``, or the page's one piece)."""
+    from envelopelab.export.nesting import _inside
+    from envelopelab.export.page_layout import MIN_TEXT_PT, boxes_overlap, segments_hit_box
+
+    findings: list[QAFinding] = []
+    body, _sep, footer = content.partition("%FOOTER")
+    chunks = body.split("%PLACE ")
+    chunks = chunks[1:] if len(chunks) > 1 else chunks
+    items: list[tuple[tuple[float, float, float, float], float, str, int | None]] = []
+    bands: list[tuple[float, float, float, float] | None] = []
+    for k, chunk in enumerate(chunks):
+        m = LABELS.search(chunk)
+        bands.append(None if m is None else (float(m[1]), float(m[2]), float(m[3]), float(m[4])))
+        items += [(b, sz, t, k) for b, sz, t in _text_items(chunk)]
+    items += [(b, sz, t, None) for b, sz, t in _text_items(footer)]
+    segs = _stroke_segments(content)
+    e = TEXT_SLACK
+    boxes = [(b[0] + e, b[1] + e, b[2] - e, b[3] - e) for b, _s, _t, _k in items]
+    for n, ((_b, sz, text, owner), box) in enumerate(zip(items, boxes, strict=True)):
+        label = f"{where}: {text[:40]!r}"
+        if sz < MIN_TEXT_PT - 0.01:
+            findings.append(QAFinding(label, "text", f"{sz:.1f} pt, below {MIN_TEXT_PT:g} pt"))
+        hit = next(
+            (other for other in range(n + 1, len(items)) if boxes_overlap(box, boxes[other])), None
+        )
+        if hit is not None:
+            findings.append(QAFinding(label, "text", f"overlaps {items[hit][2][:40]!r}"))
+        if len(segs) and segments_hit_box(segs, box).any():
+            findings.append(QAFinding(label, "text", "crosses a drawn line"))
+        if owner is None or owner >= len(outlines):
+            if box[0] < 0 or box[1] < 0 or box[2] > size[0] or box[3] > size[1]:
+                findings.append(QAFinding(label, "text", "runs off the page"))
+            continue
+        band = bands[owner]
+        in_band = band is not None and (
+            band[0] - e <= box[0]
+            and box[2] <= band[2] + e
+            and band[1] - e <= box[1]
+            and box[3] <= band[3] + e
+        )
+        poly = outlines[owner]
+        if poly is None:
+            # No DXF of this outline in the pack (a half-gore row's whole panel under its
+            # markings): the size, overlap and line checks above still apply.
+            continue
+        corners = [(box[0], box[1]), (box[2], box[1]), (box[0], box[3]), (box[2], box[3])]
+        in_piece = all(_inside(np.array(c), poly) for c in corners)
+        if not (in_band or in_piece):
+            findings.append(QAFinding(label, "text", "outside its piece's cut outline"))
     return findings
 
 
