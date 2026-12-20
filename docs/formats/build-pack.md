@@ -66,6 +66,18 @@ not nested and is printed from its own template only. The page stream carries `%
 <k> <n> <pieces>` and, before each piece, `%PLACE <template> <sheet> <turn> <marking
 sheets>`; the bottom margin reads `NESTED SHEET k OF n - … print at 100 %`.
 
+**Nested sheets of paper** (a scale model with nesting on, ADR-0085): the pack has
+`<slug>-nested-paper.pdf` instead, the model's templates nested on sheets of its paper.
+A fixed paper size gives pages exactly that size, portrait or landscape (whichever leaves
+fewer pieces out, then needs fewer sheets); a print size with only a width gives pages
+exactly that wide and at most `max_length_mm` long. Every piece and label block lies
+inside the model's margin (`margin_mm`). The pieces have no calibration lines of their
+own: after the page's `%FOOTER` comes the sheet's one pair, `%CAL` (across, with its
+label) and `%CALV` (the line along the page, rising from the left end of the band above
+the footer; its label `along: must measure … (the line up the left side)` is in the band),
+and the footer `NESTED SHEET k OF n - … - SCALE MODEL 1:n - <paper> - print at 100 %`.
+Nesting keeps that band and the line's strip clear of pieces.
+
 **Shared templates (format 6, ADR-0066).** Special-shape skin pieces whose finished and
 cut outlines agree within 1 mm (`share_tolerance_mm`) when moved, turned or turned over
 are cut from one template: a mirrored appendage's pieces and its twin's (each the mirror
@@ -227,6 +239,7 @@ every page, preceded by a `%CAL L T` comment in the page's content stream.
                                         "origin_mm": [20.0, 20.0], "markings": []}, "…"]}],
              "not_nested": [{"template": "sample-panel-A.pdf",
                              "reason": "wider than the 1524 mm roll at any turn"}],
+             "margin_mm": 20.0,
              "nested_along_mm": 22099.5, "templates_along_mm": 42490.5},
   "documents": [
     {"file": "sample-00-BUILD-PACK-INDEX.pdf", "kind": "index", "description": "…"},
@@ -278,8 +291,13 @@ placement puts the piece's DXF outline (its own frame, mm) on the sheet: turned
 `turn_deg` counter-clockwise about its origin, then moved by `origin_mm` (sheet origin
 at its lower-left corner, x across the roll, y along it). A marking page's placement also
 records its `gore`. `not_nested` lists the templates printed from their own page only,
-with why; `file` is `null` when nothing could be nested. `nested_along_mm` is the roll the
+with why; `file` is `null` when nothing could be nested. `margin_mm` is the blank border
+round every nested sheet. `nested_along_mm` is the roll the
 nested sheets use and `templates_along_mm` the roll the same pieces use one page each.
+A scale model's `nested` (ADR-0085) has `paper` (the paper's name) and `template_pages`
+(the model's template pages the nested pieces would take one sheet each) instead of the
+two lengths, and its pages `page_width_mm` and `page_height_mm` instead of
+`across_roll_mm` and `along_roll_mm`.
 
 `scale_model` is `null` for a full-size pack. A **scale-model pack** (ADR-0062,
 ADR-0063, `envelopelab.export.scale_model`) is made from the design, row annotations,
@@ -372,6 +390,9 @@ template is on exactly one nested sheet or listed as not nested; every nested pa
 as wide as the roll and within its length limit; each piece on it carries both
 calibration lines and its colour line; and each piece's cut outline, read from its DXF
 and placed as recorded, lies on the sheet at least `gap_mm` (less 0.5 mm) from every other.
+A nested sheet of paper is instead the paper, portrait or landscape (a width-only size:
+that wide, within the limit), carries one measured calibration line each way and the
+scale, and keeps every piece and label block inside `margin_mm`.
 On every template page with `origin_mm` and every nested page, every text item is at
 least 8 pt and overlaps no other text. It either lies inside its piece's cut outline and
 crosses no drawn line, or lies in its piece's `%LABELS` block, where the cut and sewn

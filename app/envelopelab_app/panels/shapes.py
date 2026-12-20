@@ -1790,7 +1790,8 @@ class ShapesPanel(QWidget):
         ``roll_width`` is the fabric roll width, m; ``scale_model`` writes a 1:n scale
         model on paper instead (:mod:`envelopelab.export.scale_model`; no documents);
         ``nest`` (:class:`envelopelab.export.nesting.NestSettings`) also nests the
-        templates on shared roll sheets (ADR-0082; ignored for a scale model).
+        templates on shared sheets: roll-wide, or of a scale model's paper (ADR-0082,
+        ADR-0085).
         """
         from envelopelab.export.build_pack import export_build_pack
 

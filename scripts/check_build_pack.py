@@ -12,7 +12,7 @@ marking sheets and seam pairs, with the templates also nested on shared roll she
 (ADR-0082: every piece once, inside the roll, the gap kept); then that pack as a scale
 model with every document but the lift charts, every piece on one sheet of US Letter at
 the largest whole scale that fits, and again on a 300 mm strip of any length (ADR-0062,
-ADR-0063). Exits non-zero when any
+ADR-0063), each nested on sheets of its paper too (ADR-0085). Exits non-zero when any
 check fails. Run by ``scripts/verify.py``.
 """
 
@@ -146,6 +146,7 @@ def main() -> int:
                     colours=colours,
                     overlays=overlays,
                     scale_model=model,
+                    nest=NestSettings(max_length=1.0),
                 )
                 findings += check_pack(small)
     for f in findings:

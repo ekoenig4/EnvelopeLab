@@ -3,6 +3,16 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Added: **nesting for scale models and a longest-sheet setting** (ADR-0085). With *Nest
+  pieces on shared sheets* ticked, a scale model also writes
+  `<name>-nested-paper.pdf`: its pieces nested on sheets of the chosen paper (portrait or
+  landscape, whichever needs fewer sheets; a width-only size: that wide), inside the
+  printer margin, with one pair of calibration lines per sheet. For example, 10 small
+  pieces of a 1:20 model on US Letter print on 4 sheets instead of 10. Full-size nested
+  roll sheets now stop at the *Longest sheet* you set (default 5 m, as before). The
+  index's `nested` record adds `margin_mm` (and, for a model, `paper` and
+  `template_pages`); the output QA checks the sheets of paper. Full-size output is
+  unchanged.
 - Fixed: a skin piece's sewing directions ("sew to P2 (its left side)") could be placed
   across a small piece and off its far side (on most scale-model pieces), with a leader
   line running off the page: they were moved a fixed 80 mm in from their edge. They now

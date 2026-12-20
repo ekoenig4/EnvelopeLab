@@ -151,9 +151,18 @@ def test_export_dialog_nests_on_request(
 
     record = json.loads(index.read_text(encoding="utf-8"))["nested"]
     assert nested == bool(record["pages"])
-    # A scale model has no roll: the box is off and nothing is nested.
+    # The longest sheet is the roll's; a scale model nests on its paper (ADR-0085), whose
+    # length only a print size with only a width leaves open.
+    assert dialog.nest_length.isEnabled()
+    dialog.nest_length.setValue(2.5)
+    assert dialog.nest() == NestSettings(max_length=2.5)
     dialog.model_box.setChecked(True)
-    assert not dialog.nest_box.isEnabled() and dialog.nest() is None
+    assert dialog.nest_box.isEnabled() and dialog.nest() == NestSettings(max_length=2.5)
+    assert not dialog.nest_length.isEnabled()  # US Letter: the sheet is the paper
+    dialog.paper.setCurrentIndex(dialog.paper.findData("width"))
+    assert dialog.nest_length.isEnabled()
+    dialog.nest_box.setChecked(False)
+    assert dialog.nest() is None and not dialog.nest_length.isEnabled()
 
 
 def test_scale_model_dialog_fits_the_paper(gore_window: MainWindow, qtbot: QtBot) -> None:
@@ -229,12 +238,17 @@ def test_scale_model_dialog_fits_the_paper(gore_window: MainWindow, qtbot: QtBot
 def test_export_scale_model_writes_every_document(gore_window: MainWindow, tmp_path: Path) -> None:
     import json
 
+    from envelopelab.export.nesting import NestSettings
     from envelopelab.export.scale_model import PAPER_SIZES, ScaleModel
 
     model = ScaleModel(40.0, PAPER_SIZES["letter"], seam_allowance=0.005)
-    index = gore_window.export_scale_model(tmp_path / "model", model)
+    index = gore_window.export_scale_model(tmp_path / "model", model, nest=NestSettings())
     assert index is not None and check_pack(tmp_path / "model") == []
     data = json.loads(index.read_text())
+    # Nested on sheets of the paper too (ADR-0085).
+    assert data["nested"]["paper"] == model.paper.name
+    assert data["nested"]["file"].endswith("-nested-paper.pdf")
+    assert (tmp_path / "model" / data["nested"]["file"]).is_file()
     assert data["scale_model"]["scale"] == "1:40"
     assert data["scale_model"]["seam_allowance_mm"] == 5.0
     files = {d["file"] for d in data["documents"]}

@@ -896,6 +896,10 @@ class MainWindow(QMainWindow):
             return
         folder = str(self.settings.value("export/pack_folder", "") or "")
         nest = str(self.settings.value("export/nest", "false")).lower() == "true"
+        try:
+            nest_length = float(str(self.settings.value("export/nest_length", "5.0")))
+        except ValueError:
+            nest_length = 5.0
         sheets: list[Any] = []
 
         def full_size() -> list[Any] | None:
@@ -934,6 +938,7 @@ class MainWindow(QMainWindow):
             self.prefs.print_roll_width,
             lift_settings=self.lift_chart_dialog,
             nest=nest,
+            nest_length=nest_length,
             fit=fit,
             check=check,
             summary=summary,
@@ -946,24 +951,30 @@ class MainWindow(QMainWindow):
             self.settings.setValue("export/scale_model", dialog.model_state())
             nest_on = dialog.nest_box.isChecked()
             self.settings.setValue("export/nest", "true" if nest_on else "false")
+            self.settings.setValue("export/nest_length", str(dialog.nest_length.value()))
             model = dialog.scale_model()
             if model is not None:
-                self.export_scale_model(dialog.path(), model, dialog.include())
+                self.export_scale_model(dialog.path(), model, dialog.include(), dialog.nest())
             else:
                 self.export_build_pack(
                     dialog.path(), dialog.include(), dialog.roll_width(), nest=dialog.nest()
                 )
 
     def export_scale_model(
-        self, out_dir: str | Path, model: ScaleModel, include: frozenset[str] | None = None
+        self,
+        out_dir: str | Path,
+        model: ScaleModel,
+        include: frozenset[str] | None = None,
+        nest: Any = None,
     ) -> Path | None:
         """Write a 1:n scale model of the design and its shapes: every piece and document
         at model size, each piece printed on one sheet of the model's paper
         (:mod:`envelopelab.export.scale_model`); ``include`` chooses the documents
         (default: all but the lift charts, which a model never has). The 3D views are the
         3D view's (every object in every Shape state) scaled to the model, without the
-        analysis colourings (:func:`envelopelab.export.viewer.scale_scene`). Returns the
-        index (None when refused)."""
+        analysis colourings (:func:`envelopelab.export.viewer.scale_scene`). ``nest``
+        (:class:`envelopelab.export.nesting.NestSettings`) also nests the pieces on shared
+        sheets of the paper (ADR-0085). Returns the index (None when refused)."""
         from envelopelab.export.build_pack import PackExtras
         from envelopelab.export.documents import DOCUMENTS, provenance
 
@@ -983,7 +994,7 @@ class MainWindow(QMainWindow):
             ),
         )
         return self.shapes.export_pack(
-            out_dir, extras, self.prefs.print_roll_width, scale_model=model
+            out_dir, extras, self.prefs.print_roll_width, scale_model=model, nest=nest
         )
 
     def _view_scenes(self, chosen: frozenset[str]) -> tuple[Any, dict[str, Any]] | None:
@@ -1022,7 +1033,7 @@ class MainWindow(QMainWindow):
         roll_width : float, optional
             Fabric roll width, m (default: the *Print roll width* preference).
         nest : NestSettings, optional
-            Also nest the templates on shared roll sheets (ADR-0082); None: do not.
+            Also nest the templates on shared roll-wide sheets (ADR-0082); None: do not.
         """
         from envelopelab.export.build_pack import PackExtras
         from envelopelab.export.documents import DOCUMENTS, provenance

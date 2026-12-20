@@ -25,10 +25,12 @@ panel); the pack format is described in [Build pack](../formats/build-pack.md).
   The dialog starts from the **Print roll width** in **Preferences**; with that width
   the Special shapes panel and **Validation / Warnings** already warn about every panel
   larger than the roll before you export.
-* **Printing - Nest pieces on shared roll sheets** (off by default; remembered): also
+* **Printing - Nest pieces on shared sheets** (off by default; remembered): also
   writes `<name>-nested-roll.pdf`, every 1:1 template nested several to a page across the
   full roll width, so far fewer sheets need printing (see *Nested roll sheets* below). The
-  one-page-per-piece templates are still written.
+  one-page-per-piece templates are still written. **Longest sheet** (default 5 m) is the
+  longest nested page your plotter or print shop takes. For a scale model the pieces are
+  nested on sheets of its paper instead (see *Nesting a scale model* below).
 * **Include**: the documents (all ticked by default). The cutting sheets are always
   written.
 
@@ -69,6 +71,25 @@ fit.
 * **Model**: the model's volume, height and widest diameter at the scale set (the volume
   is the full-size volume / n³), updated as you change the scale.
 
+**Nesting a scale model.** Tick *Nest pieces on shared sheets* as well to fit several
+small pieces on each sheet of your paper: the pack also writes
+`<name> model 1-n-nested-paper.pdf` (for example `generic-model-1-20-nested-paper.pdf`).
+Print it **instead of** the `print/` folder, then print from `print/` only the pieces
+the cover index lists as not nested (those too large to share a sheet).
+
+* Every page is a sheet of your paper, set portrait or landscape (whichever needs fewer
+  sheets). With *Maximum width only*, the page is that wide and no longer than *Longest
+  sheet*.
+* Every piece, label and line stays inside your margin, and the pieces are at least
+  10 mm apart.
+* Each sheet has **one pair of calibration lines** for all its pieces: along the bottom,
+  and up the left side. Measure both before you cut anything out: once the pieces are cut
+  apart they have no calibration lines of their own.
+* The footer names the sheet, the scale and the paper.
+
+For example, a 2,000 m³ sample with two shapes at 1:20 on US Letter prints 10 small
+pieces on 4 sheets instead of 10.
+
 The pack holds the same files as the full-size pack, named `<design> model 1-n` (for
 example `generic-model-1-20-panel-A.pdf`), with every document you tick: the build-pack
 index and build order, spec summary, layout and planning, sewing schedule, build log,
@@ -104,7 +125,7 @@ model says nothing about the full-size envelope's strength
 | `<name>-<shape>-3d.html` | Each special shape in 3D, designed and inflated, with its simulation's metrics |
 | `print/<name>-<shape>-G1.pdf`, … | Cutting each special shape: one PDF per distinct skin piece, the whole piece at 1:1. Identical pieces share one (below) |
 | `print/<name>-parachute-panel.pdf`, `print/<name>-parachute-centre.pdf` | Cutting the parachute |
-| `<name>-nested-roll.pdf` | Only with *Nest pieces on shared roll sheets*: the same 1:1 templates nested several to a roll-wide page, to print fewer sheets. Print it **instead of** the `print/` folder (it is kept out of that folder so the pieces are not printed twice) |
+| `<name>-nested-roll.pdf` | Only with *Nest pieces on shared sheets*: the same 1:1 templates nested several to a roll-wide page, to print fewer sheets. Print it **instead of** the `print/` folder (it is kept out of that folder so the pieces are not printed twice) |
 | `<name>-panels.dxf`, `<name>-panel-templates.dxf`, `<name>-appendage-patterns.dxf` (+ PNG previews) | CAD: the whole envelope developed with its features, the panels on a grid, and the appendage and parachute pieces, in mm |
 | `cad/` | One DXF per piece (mm) and `index.json`, for CAD programs and the automatic checks |
 | `<name>-layout-diagram.html` | The whole envelope as a gore x row grid in its fabric colours, with every feature located |
@@ -134,9 +155,9 @@ swatch per colour), and every special
 shape's skin piece names its colour. The DXFs carry the same line under their header and
 `cad/index.json` lists the colours of every sheet. The 3D view shows the colours.
 
-**Nested roll sheets.** With *Nest pieces on shared roll sheets* ticked, print
+**Nested roll sheets.** With *Nest pieces on shared sheets* ticked, print
 `<name>-nested-roll.pdf` **instead of** the PDFs in `print/`. Every page is
-exactly the width of your roll and up to 5 m long; it holds several templates at 1:1,
+exactly the width of your roll and no longer than *Longest sheet* (default 5 m); it holds several templates at 1:1,
 each with its own header, marks, colours, UP / warp arrow and calibration lines, at
 least 10 mm apart. Tapered pieces are often laid head to tail (a half turn against their
 neighbour) and any piece may be turned a quarter: lay each template on the cloth by its

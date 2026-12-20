@@ -36,8 +36,19 @@ A piece that fits the roll only at a slant is nested at that slant or a half tur
 it. Pieces are never mirrored (their marks and text would read backwards).
 
 Not nested, and so printed from their own template only (listed in the layout and the
-pack index, never dropped silently): a piece wider than the roll at any turn, and a
-piece longer along the roll than a nested sheet may be.
+pack index, never dropped silently): a piece wider than the roll at any turn, a piece
+longer along the roll than a nested sheet may be, and one that fits an empty sheet only
+where room is kept on every sheet.
+
+Sheets of paper (ADR-0085)
+--------------------------
+The same fill nests a scale model's pieces on sheets of its paper: ``roll_width`` is the
+paper's width across, ``max_length`` its height (or the longest page of a width-only
+print size), ``margin`` the printer's blank border, ``bottom`` the band at the foot of
+every sheet that holds its footer and calibration line across, and ``reserved`` the strip
+of its calibration line along the page. A reserved strip raises the empty sheet's
+skyline over its columns, and the gap's width of columns to each side, to its top plus
+the gap.
 
 References
 ----------
@@ -140,15 +151,18 @@ class NestLayout:
     not_nested : tuple of (str, str)
         Pieces left on their own template page only, with the reason.
     roll_width : float
-        Roll width, m.
+        Roll width (a scale model: the page width across the printer), m.
     settings : NestSettings
         Gap and sheet length used.
+    margin : float
+        Blank border round every sheet, m (no piece or label block inside it).
     """
 
     sheets: tuple[NestedSheet, ...]
     not_nested: tuple[tuple[str, str], ...]
     roll_width: float
     settings: NestSettings
+    margin: float = MARGIN
 
     @property
     def length(self) -> float:
@@ -161,15 +175,17 @@ class NestLayout:
         return sum(len(s.placements) for s in self.sheets)
 
 
-def piece_turns(cut: FloatArray, roll_width: float) -> tuple[float, ...]:
+def piece_turns(cut: FloatArray, roll_width: float, margin: float = MARGIN) -> tuple[float, ...]:
     """Turns (deg) at which a piece with cut outline ``cut`` (m) may be nested on a roll
-    ``roll_width`` m wide, in order of preference (module docstring); empty when it is
-    wider than the roll at any turn."""
-    fit = roll_fit(cut, roll_width)
+    (or sheet of paper) ``roll_width`` m wide with ``margin`` m blank each side, in order
+    of preference (module docstring); empty when it is wider than the room at any turn."""
+    # roll_fit keeps MARGIN each side: give it the same room between the margins.
+    room = roll_width - 2 * margin
+    fit = roll_fit(cut, room + 2 * MARGIN)
     if fit.oversize:
         return ()
     if fit.angle in (0.0, 90.0):
-        return tuple(a for a in SQUARE_TURNS if _span(cut, a)[0] + 2 * MARGIN <= roll_width)
+        return tuple(a for a in SQUARE_TURNS if _span(cut, a)[0] <= room)
     return (fit.angle, fit.angle + 180.0)
 
 
@@ -323,6 +339,10 @@ def nest(
     settings: NestSettings | None = None,
     column: float = NEST_COLUMN,
     extra: Callable[[str, float], Sequence[FloatArray]] | None = None,
+    margin: float = MARGIN,
+    stock: str = "roll",
+    bottom: float | None = None,
+    reserved: Sequence[tuple[float, float, float]] = (),
 ) -> NestLayout:
     """Nest pieces on sheets of the roll (module docstring).
 
@@ -341,39 +361,56 @@ def nest(
         the turned piece's frame (its outline turned about its own origin, not moved),
         kept clear of other pieces like its outline (e.g. a band of labels that did not
         fit inside a small piece).
+    margin : float
+        Blank border round every sheet, m (default
+        :data:`~envelopelab.export.templates.MARGIN`; a printer's margin on paper).
+    stock : str
+        What the sheets are printed on, for the reasons a piece is not nested (``roll``,
+        ``paper``).
+    bottom : float, optional
+        Blank border at the bottom of every sheet (where its footer is printed), m;
+        default ``margin``.
+    reserved : sequence of (float, float, float)
+        Room on every sheet kept clear of pieces (e.g. its calibration line along the
+        page): ``(x0, x1, top)``, m from the sheet's lower-left corner; no piece comes
+        within the gap of the strip from ``x0`` to ``x1`` below ``top``.
 
     Returns
     -------
     NestLayout
         The sheets, each exactly ``roll_width`` wide and as long as its pieces need plus
-        :data:`~envelopelab.export.templates.MARGIN`; the pieces not nested, with why.
+        ``margin``; the pieces not nested, with why.
     """
     settings = settings or NestSettings()
     names = [name for name, _cut in pieces]
     if len(set(names)) != len(names):
         raise ValueError("piece names must be unique")
-    usable = roll_width - 2 * MARGIN
+    usable = roll_width - 2 * margin
     if usable <= column:
         raise ValueError("roll width must exceed the page margins")
+    if not settings.max_length > 2 * margin + (0.0 if bottom is None else max(bottom - margin, 0)):
+        raise ValueError("nested sheet length must exceed its margins")
     n = int(math.floor(usable / column + 1e-9))
     g = int(math.ceil(settings.gap / column - 1e-9))
-    limit = settings.max_length - MARGIN
+    limit = settings.max_length - margin
+    floor = margin if bottom is None else max(float(bottom), margin)
+    wide = f"wider than the {roll_width * 1000:.0f} mm {stock} at any turn"
     not_nested: list[tuple[str, str]] = []
     todo: list[tuple[float, str, list[_Shape]]] = []
     for name, cut in pieces:
         pts = np.asarray(cut, dtype=np.float64)
-        turns = piece_turns(pts, roll_width)
+        turns = piece_turns(pts, roll_width, margin)
         if not turns:
-            not_nested.append((name, f"wider than the {roll_width * 1000:.0f} mm roll at any turn"))
+            not_nested.append((name, wide))
             continue
         shapes = [
             _shape(pts, a, column, settings.gap, extra(name, a) if extra else ()) for a in turns
         ]
         shapes = [s for s in shapes if len(s.lo) <= n]
         if not shapes:
-            not_nested.append((name, f"wider than the {roll_width * 1000:.0f} mm roll at any turn"))
+            not_nested.append((name, wide))
             continue
-        if min(s.height for s in shapes) + 2 * MARGIN > settings.max_length:
+        if min(s.height for s in shapes) + floor + margin > settings.max_length:
             not_nested.append(
                 (name, f"longer than a nested sheet ({settings.max_length * 1000:.0f} mm)")
             )
@@ -383,23 +420,52 @@ def nest(
     sheets: list[_Sheet] = []
     for _a, name, shapes in todo:
         for sheet in sheets:
-            if _place(sheet, name, shapes, column, g, limit):
+            if _place(sheet, name, shapes, column, g, limit, margin):
                 break
         else:
-            sheet = _Sheet(np.full(n, MARGIN), [], MARGIN)
+            sheet = _Sheet(_floor(n, floor, reserved, margin, column, g, settings.gap), [], floor)
+            if not _place(sheet, name, shapes, column, g, limit, margin):
+                # Only beside the room kept on every sheet does it not fit.
+                not_nested.append((name, f"too large for a nested sheet's free room ({stock})"))
+                continue
             sheets.append(sheet)
-            if not _place(sheet, name, shapes, column, g, limit):  # pragma: no cover
-                raise AssertionError(f"{name} does not fit an empty sheet")
     return NestLayout(
-        tuple(NestedSheet(float(roll_width), s.top + MARGIN, tuple(s.placements)) for s in sheets),
+        tuple(NestedSheet(float(roll_width), s.top + margin, tuple(s.placements)) for s in sheets),
         tuple(not_nested),
         float(roll_width),
         settings,
+        float(margin),
     )
 
 
+def _floor(
+    n: int,
+    floor: float,
+    reserved: Sequence[tuple[float, float, float]],
+    margin: float,
+    column: float,
+    g: int,
+    gap: float,
+) -> FloatArray:
+    """The skyline of an empty sheet: ``floor`` (m), raised over each reserved strip to
+    its top plus the gap, the gap's width of columns to each side."""
+    sky = np.full(n, floor)
+    for x0, x1, top in reserved:
+        a = max(int(math.floor((x0 - margin) / column)) - g, 0)
+        b = min(int(math.ceil((x1 - margin) / column)) + g, n)
+        if b > a:
+            sky[a:b] = np.maximum(sky[a:b], top + gap)
+    return sky
+
+
 def _place(
-    sheet: _Sheet, name: str, shapes: Sequence[_Shape], column: float, g: int, limit: float
+    sheet: _Sheet,
+    name: str,
+    shapes: Sequence[_Shape],
+    column: float,
+    g: int,
+    limit: float,
+    margin: float = MARGIN,
 ) -> bool:
     best: tuple[float, float, int, int] | None = None
     for j, shape in enumerate(shapes):
@@ -410,7 +476,7 @@ def _place(
         return False
     top, y, s, j = best
     shape = shapes[j]
-    x0 = MARGIN + s * column
+    x0 = margin + s * column
     origin = (float(shape.shift[0] + x0), float(shape.shift[1] + y))
     sheet.placements.append(NestPlacement(name, shape.angle, origin))
     k = len(shape.lo)

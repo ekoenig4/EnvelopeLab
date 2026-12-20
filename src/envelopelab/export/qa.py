@@ -43,7 +43,10 @@
   no longer than its limit; each piece on it carries both calibration lines (each
   measuring what its label says) and its colour line; every piece's cut outline, read
   from its DXF and turned and placed as the index says, lies on the sheet and keeps at
-  least the nesting gap from every other piece;
+  least the nesting gap from every other piece; a scale model's nested sheet of paper
+  (ADR-0085) is instead the paper, portrait or landscape (a width-only size: that wide,
+  within the limit), states the scale and carries one measured calibration line each way
+  for all its pieces, and every piece and label block lies inside the printer margin;
 * the documents: every PDF opens and has pages, the panel dimensions list every envelope
   panel with the index's cut count and fabric, and the 3D view is self-contained (no
   file or address outside the page) with a readable scene.
@@ -630,21 +633,32 @@ def _check_nested(
             QAFinding(name, "nesting", f"{len(pages)} pages, index lists {len(nested['pages'])}")
         )
     by_sheet = {Path(e["file"]).stem: e for e in index["sheets"]}
+    model = index.get("scale_model")
+    # On a scale model's paper (ADR-0085) every piece keeps inside the printer's margin.
+    inset = float(nested.get("margin_mm", 0.0)) if model else 0.0
     for k, ((w, h, content), entry) in enumerate(zip(pages, nested["pages"], strict=False), 1):
         across, along = w / PT_PER_M * 1000.0, h / PT_PER_M * 1000.0
-        if abs(across - roll_mm) > 1.0 or abs(float(entry["across_roll_mm"]) - roll_mm) > 1.0:
-            findings.append(
-                QAFinding(
-                    name, "page size", f"sheet {k}: {across:.0f} mm across, roll {roll_mm:.0f}"
+        if model:
+            findings += _nested_paper_size(name, k, across, along, entry, model, limit_mm)
+            sheet_text = content.partition("%FOOTER")[2]
+            findings += _check_cal_pdf(name, k, sheet_text)
+            findings += _check_cal_vertical(name, k, sheet_text)
+            if f"SCALE MODEL {model['scale']}" not in sheet_text:
+                findings.append(QAFinding(name, "scale", f"sheet {k}: does not state the scale"))
+        else:
+            if abs(across - roll_mm) > 1.0 or abs(float(entry["across_roll_mm"]) - roll_mm) > 1.0:
+                findings.append(
+                    QAFinding(
+                        name, "page size", f"sheet {k}: {across:.0f} mm across, roll {roll_mm:.0f}"
+                    )
                 )
-            )
-        if along > limit_mm + 1.0 or abs(along - float(entry["along_roll_mm"])) > 1.0:
-            findings.append(
-                QAFinding(
-                    name, "page size", f"sheet {k}: {along:.0f} mm along, limit {limit_mm:.0f}"
+            if along > limit_mm + 1.0 or abs(along - float(entry["along_roll_mm"])) > 1.0:
+                findings.append(
+                    QAFinding(
+                        name, "page size", f"sheet {k}: {along:.0f} mm along, limit {limit_mm:.0f}"
+                    )
                 )
-            )
-        chunks = content.split("%PLACE ")[1:]
+        chunks = content.partition("%FOOTER")[0].split("%PLACE ")[1:]
         if len(chunks) != len(entry["placements"]):
             findings.append(
                 QAFinding(
@@ -659,8 +673,14 @@ def _check_nested(
             where = f"{name} sheet {k} ({placed['template']})"
             if not chunk.startswith(f"{placed['template']} {placed['sheet']} "):
                 findings.append(QAFinding(where, "nesting", "drawn piece is not the one listed"))
-            findings += _check_cal_pdf(where, k, chunk)
-            findings += _check_cal_vertical(where, k, chunk)
+            if not model:  # a sheet of paper has one pair for all its pieces (above)
+                findings += _check_cal_pdf(where, k, chunk)
+                findings += _check_cal_vertical(where, k, chunk)
+            band = LABELS.search(chunk)
+            if band is not None and inset:
+                bx = [float(band[i]) / PT_PER_M * 1000.0 for i in range(1, 5)]
+                if not _within(bx[:2], bx[2:], across, along, inset):
+                    findings.append(QAFinding(where, "nesting", "label block in the margin"))
             sheet_entry = by_sheet.get(str(placed["sheet"]))
             if sheet_entry is not None and "colours" in sheet_entry:
                 findings += _page_colours(sheet_entry, placed, chunk)
@@ -673,9 +693,9 @@ def _check_nested(
                 ring = ring[:-1]
             out = turn_points(ring, float(placed["turn_deg"])) + np.asarray(placed["origin_mm"])
             lo, hi = out.min(axis=0), out.max(axis=0)
-            tol = NEST_TOLERANCE_MM
-            if lo[0] < -tol or lo[1] < -tol or hi[0] > across + tol or hi[1] > along + tol:
-                findings.append(QAFinding(where, "nesting", "piece runs off the sheet"))
+            if not _within(lo, hi, across, along, inset):
+                where_off = "into the margin" if inset else "off the sheet"
+                findings.append(QAFinding(where, "nesting", f"piece runs {where_off}"))
             outlines.append(out)
         if len(outlines) == len(entry["placements"]):
             findings += _check_text(
@@ -693,6 +713,54 @@ def _check_nested(
                     )
                 )
     return findings
+
+
+def _within(
+    lo: Sequence[float] | FloatArray,
+    hi: Sequence[float] | FloatArray,
+    across: float,
+    along: float,
+    inset: float,
+) -> bool:
+    """Whether the box ``lo``-``hi`` (mm) lies on a sheet ``across`` x ``along`` mm,
+    ``inset`` mm in from every edge (within :data:`NEST_TOLERANCE_MM`)."""
+    tol = NEST_TOLERANCE_MM
+    return bool(
+        lo[0] >= inset - tol
+        and lo[1] >= inset - tol
+        and hi[0] <= across - inset + tol
+        and hi[1] <= along - inset + tol
+    )
+
+
+def _nested_paper_size(
+    name: str,
+    k: int,
+    across: float,
+    along: float,
+    entry: dict[str, Any],
+    model: dict[str, Any],
+    limit_mm: float,
+) -> list[QAFinding]:
+    """A scale model's nested sheet (mm) is one sheet of its paper, portrait or landscape;
+    with only a width set, exactly that wide and no longer than the nesting limit."""
+    pw, ph = float(model["paper_width_mm"]), model.get("paper_height_mm")
+    if ph is None:
+        ok = abs(across - pw) <= 1.0 and along <= limit_mm + 1.0
+    else:
+        ph = float(ph)
+        ok = (abs(across - pw) <= 1.0 and abs(along - ph) <= 1.0) or (
+            abs(across - ph) <= 1.0 and abs(along - pw) <= 1.0
+        )
+    listed = (float(entry.get("page_width_mm", -1e9)), float(entry.get("page_height_mm", -1e9)))
+    if not ok or abs(listed[0] - across) > 1.0 or abs(listed[1] - along) > 1.0:
+        paper = f"{pw:.0f} x {'any' if ph is None else f'{ph:.0f}'}"
+        return [
+            QAFinding(
+                name, "page size", f"sheet {k}: {across:.0f} x {along:.0f} mm, paper {paper} mm"
+            )
+        ]
+    return []
 
 
 #: A line of text in a page stream (as :class:`envelopelab.report.pdf.PdfCanvas` writes it).

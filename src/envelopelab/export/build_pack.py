@@ -34,8 +34,9 @@ a cover and index, a spec summary, a cut list, a rigging sheet, a sewing schedul
 self-contained 3D view (:mod:`envelopelab.export.viewer`), chosen with
 :class:`PackExtras`. ``index.json`` lists them under ``documents`` with the export's
 provenance. With nesting (ADR-0082, ``nest``) the templates are also laid several to a
-roll-wide page in ``<slug>-nested-roll.pdf`` (:mod:`envelopelab.export.nesting`), listed
-under ``nested``.
+roll-wide page in ``<slug>-nested-roll.pdf`` (:mod:`envelopelab.export.nesting`), or
+for a scale model on sheets of its paper in ``<slug>-nested-paper.pdf`` (ADR-0085),
+listed under ``nested``.
 
 Sheet contents (DXF layers)
 ---------------------------
@@ -1498,9 +1499,10 @@ def write_pack(
     shape_groups : dict of str to list of str, optional
         Members of every shape group (object), listed in the index.
     nest : NestSettings, optional
-        Nest every template page's piece on shared roll-wide sheets as well
-        (:func:`envelopelab.export.templates.write_nested_pdf`), listed in the index under
-        ``nested``; None (default): no nested sheets.
+        Nest every template page's piece on shared sheets as well
+        (:func:`envelopelab.export.templates.write_nested_pdf`): roll-wide, or sheets of
+        a ``scale_model``'s paper (ADR-0085); listed in the index under ``nested``; None
+        (default): no nested sheets.
     scale_model : ScaleModel, optional
         The sheets are a scale model's, already at model size
         (:mod:`envelopelab.export.scale_model`): every template page is one sheet of its
@@ -1590,20 +1592,30 @@ def write_pack(
         )
     nested: dict[str, Any] | None = None
     if nest is not None:
-        lay = nest_templates(files, roll_width, nest)
-        along = {t.name: pages[0]["along_roll_mm"] for t, pages in zip(files, written, strict=True)}
+        lay = nest_templates(files, roll_width, nest, scale_model)
         placed = [p.name for s in lay.sheets for p in s.placements]
+        name = nested_file_name(title, scale_model)
         nested = {
-            "file": nested_file_name(title) if lay.sheets else None,
+            "file": name if lay.sheets else None,
             "gap_mm": round(nest.gap * MM, 3),
             "max_length_mm": round(nest.max_length * MM, 3),
+            "margin_mm": round(lay.margin * MM, 3),
             "pages": [],
             "not_nested": [{"template": n, "reason": why} for n, why in lay.not_nested],
-            "nested_along_mm": round(lay.length * MM, 1),
-            "templates_along_mm": round(sum(float(str(along[n])) for n in placed), 1),
         }
+        if scale_model is None:
+            along = {
+                t.name: pages[0]["along_roll_mm"] for t, pages in zip(files, written, strict=True)
+            }
+            nested["nested_along_mm"] = round(lay.length * MM, 1)
+            nested["templates_along_mm"] = round(sum(float(str(along[n])) for n in placed), 1)
+        else:
+            # Sheets of the model's paper (ADR-0085), against the template pages they save.
+            sheets_alone = {t.name: len(pages) for t, pages in zip(files, written, strict=True)}
+            nested["paper"] = scale_model.paper.name
+            nested["template_pages"] = sum(sheets_alone[n] for n in placed)
         if lay.sheets:
-            nested["pages"] = write_nested_pdf(files, lay, out / nested_file_name(title))
+            nested["pages"] = write_nested_pdf(files, lay, out / name, scale_model)
     index = {
         "format": PACK_FORMAT,
         "title": title,
@@ -1709,9 +1721,9 @@ def export_build_pack(
         (:mod:`envelopelab.export.overlays`). The fabric of each is its own, else that of
         the row under its centre.
     nest : NestSettings, optional
-        Also nest the template pieces on shared roll-wide sheets (ADR-0082,
-        :func:`write_pack`); None (default): one page per piece only. Not with a
-        ``scale_model`` (its pages are sheets of paper, not of the roll): ignored there.
+        Also nest the template pieces on shared sheets (ADR-0082, :func:`write_pack`):
+        roll-wide sheets up to ``nest.max_length`` long, or for a ``scale_model`` sheets
+        of its paper (ADR-0085); None (default): one page per piece only.
     scale_model : ScaleModel, optional
         Write a 1:n scale model instead (:mod:`envelopelab.export.scale_model`,
         ADR-0063): the design, shapes, row annotations and overlays scaled first, so every
@@ -1757,7 +1769,6 @@ def export_build_pack(
         note = f"SCALE MODEL {scale_model.label()} - not a full-size pattern"
         for sheet in sheets:
             sheet.notes = [note, *sheet.notes]
-        nest = None  # a model's pages are sheets of paper, not of the roll
     documents: list[dict[str, str]] = []
     prov = None
     if extras is not None and extras.include:
@@ -2215,14 +2226,14 @@ def write_documents(
                 nested_file_name,
             )
 
-            lay = nest_templates(templates, roll_width, nest)
+            lay = nest_templates(templates, roll_width, nest, scale_model)
             if lay.sheets:
                 files.append(
                     FileEntry(
-                        nested_file_name(design.meta.name),
+                        nested_file_name(design.meta.name, scale_model),
                         "PANEL TEMPLATES",
                         "1:1",
-                        describe_nesting(templates, lay),
+                        describe_nesting(templates, lay, scale_model),
                     )
                 )
         files.append(

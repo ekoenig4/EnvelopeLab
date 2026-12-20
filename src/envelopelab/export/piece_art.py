@@ -25,7 +25,9 @@ it hangs past the cut line and the page grows least, clear of every label (it ma
 the cut line). Every line of text in the block has a white backing, and the cut and sewn
 lines are drawn again over the block so they run on unbroken. Only the legend and the
 repeated cut and size lines are left out rather than moved there. The block is part of
-the piece's footprint when it is nested.
+the piece's footprint when it is nested. On a nested sheet of a scale model's paper the
+piece has no calibration lines of its own: the sheet's one pair serves all its pieces
+(ADR-0085).
 """
 
 from __future__ import annotations
@@ -143,7 +145,9 @@ def _turn(points: FloatArray, angle: float) -> FloatArray:
     return out * PT_PER_M
 
 
-def piece_art(tpage: TemplatePage, angle: float, roll_width: float) -> PieceArt:
+def piece_art(
+    tpage: TemplatePage, angle: float, roll_width: float, calibrate: bool = True
+) -> PieceArt:
     """The drawing of ``tpage``'s piece turned ``angle`` deg (module docstring); cached on
     the sheet, so a piece laid at the same turn is laid out once.
 
@@ -155,6 +159,10 @@ def piece_art(tpage: TemplatePage, angle: float, roll_width: float) -> PieceArt:
         Turn on the page, deg counter-clockwise.
     roll_width : float
         Print roll width, m (bounds the width of a label block).
+    calibrate : bool
+        Draw the piece's own calibration lines (default). False for a piece on a nested
+        sheet of paper, whose one pair of calibration lines serves every piece on it
+        (ADR-0085).
     """
     sheet = tpage.sheet
     key = (
@@ -164,11 +172,12 @@ def piece_art(tpage: TemplatePage, angle: float, roll_width: float) -> PieceArt:
         tpage.gore,
         round(float(angle), 6),
         round(float(roll_width), 6),
+        bool(calibrate),
     )
     cache: dict[Any, PieceArt] = sheet.__dict__.setdefault("_art_cache", {})
     hit = cache.get(key)
     if hit is None:
-        hit = cache[key] = _piece_art(tpage, float(angle), float(roll_width))
+        hit = cache[key] = _piece_art(tpage, float(angle), float(roll_width), bool(calibrate))
     return hit
 
 
@@ -197,7 +206,9 @@ class _Anchored:
     symbol: str | None = None
 
 
-def _piece_art(tpage: TemplatePage, angle: float, roll_width: float) -> PieceArt:
+def _piece_art(
+    tpage: TemplatePage, angle: float, roll_width: float, calibrate: bool = True
+) -> PieceArt:
     from envelopelab.export.build_pack import MM, calibration_label
     from envelopelab.export.templates import (
         FEATURE_STYLES,
@@ -406,12 +417,13 @@ def _piece_art(tpage: TemplatePage, angle: float, roll_width: float) -> PieceArt
     if tb is None:
         pending.append(_Pending("text", [title], MIN_TEXT_PT * 1.5, True, GREY))
     cs = size(3)
-    cal = _put_cal(placer, rec, cs, u, (cx, y0p + 0.22 * span_y), calibration_label, MM)
-    if not cal:
-        pending.append(_Pending("cal", size=cs))
-    calv = _put_calv(placer, rec, cs, u, (cx - 0.22 * span_x, cy), calibration_label, MM)
-    if not calv:
-        pending.append(_Pending("calv", size=cs))
+    if calibrate:
+        cal = _put_cal(placer, rec, cs, u, (cx, y0p + 0.22 * span_y), calibration_label, MM)
+        if not cal:
+            pending.append(_Pending("cal", size=cs))
+        calv = _put_calv(placer, rec, cs, u, (cx - 0.22 * span_x, cy), calibration_label, MM)
+        if not calv:
+            pending.append(_Pending("calv", size=cs))
     lo_f, hi_f = sheet.finished.min(axis=0), sheet.finished.max(axis=0)
     up = _turn(np.array([[0.0, 1.0]]), angle)[0] / PT_PER_M
     mid_x = float(lo_f[0] + hi_f[0]) / 2 + 0.15 * float(hi_f[0] - lo_f[0])
@@ -431,9 +443,13 @@ def _piece_art(tpage: TemplatePage, angle: float, roll_width: float) -> PieceArt
         tb = None
         bs = MIN_TEXT_PT  # the block is as small as legible text allows
         later: list[_Pending] = []
-        if not _put_cal(placer, rec, cs, u, (cx, y0p + 0.22 * span_y), calibration_label, MM):
+        if calibrate and not _put_cal(
+            placer, rec, cs, u, (cx, y0p + 0.22 * span_y), calibration_label, MM
+        ):
             later.append(_Pending("cal", size=bs))
-        if not _put_calv(placer, rec, cs, u, (cx - 0.22 * span_x, cy), calibration_label, MM):
+        if calibrate and not _put_calv(
+            placer, rec, cs, u, (cx - 0.22 * span_x, cy), calibration_label, MM
+        ):
             later.append(_Pending("calv", size=bs))
         if not _put_warp(placer, rec, up, size(3.5), u, wnear, piece_h):
             later.append(_Pending("warp", size=1.1 * bs, extra=up))

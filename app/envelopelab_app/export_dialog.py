@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 
 from envelopelab.export.build_pack import DEFAULT_ROLL_WIDTH
 from envelopelab.export.documents import DOCUMENTS
-from envelopelab.export.nesting import NestSettings
+from envelopelab.export.nesting import NEST_MAX_LENGTH, NestSettings
 from envelopelab.export.scale_model import (
     DEFAULT_PAPER_MARGIN,
     PAPER_SIZES,
@@ -56,8 +56,11 @@ class ExportPackDialog(QDialog):
 
     ``roll_width`` (m) is the starting roll width (the *Print roll width* preference).
     ``lift_settings`` opens the project's lift-chart settings (a button beside the lift
-    charts' check box). ``nest`` is the starting state of *Nest pieces on shared roll
-    sheets* (ADR-0082).
+    charts' check box). ``nest`` is the starting state of *Nest pieces on shared sheets*
+    (ADR-0082) and ``nest_length`` (m) of its *Longest nested sheet*: full size the
+    nested sheets are as wide as the roll and up to that long; for a scale model they
+    are sheets of its paper (ADR-0085), that long only for a print size with only a
+    width.
 
     The 1:1 templates and ``cad/`` (one DXF per piece and ``index.json``) are always
     written; the documents are optional.
@@ -83,6 +86,7 @@ class ExportPackDialog(QDialog):
         roll_width: float = DEFAULT_ROLL_WIDTH,
         lift_settings: Callable[[], object] | None = None,
         nest: bool = False,
+        nest_length: float = NEST_MAX_LENGTH,
         fit: Callable[[ScaleModel], float | None] | None = None,
         check: Callable[[ScaleModel], list[str] | None] | None = None,
         summary: Callable[[ScaleModel], ModelSummary | None] | None = None,
@@ -107,16 +111,34 @@ class ExportPackDialog(QDialog):
         form = QFormLayout()
         form.addRow("Folder", row)
         form.addRow("Roll width", self.roll)
-        self.nest_box = QCheckBox("Nest pieces on shared roll sheets")
+        self.nest_box = QCheckBox("Nest pieces on shared sheets")
         self.nest_box.setObjectName("packNest")
         self.nest_box.setChecked(nest)
         self.nest_box.setToolTip(
-            "Also write <design>-nested-roll.pdf: every 1:1 template nested several to a "
-            "page across the full roll, so fewer sheets need printing. The one-page-per-"
-            "piece templates are still written; a piece wider than the roll stays on its "
-            "own page only."
+            "Also write the templates nested several to a page, so fewer sheets need "
+            "printing: full size, <design>-nested-roll.pdf across the full roll; for a "
+            "scale model, <design>-nested-paper.pdf on sheets of its paper. The "
+            "one-page-per-piece templates are still written; a piece too large for a "
+            "nested sheet stays on its own page only."
         )
-        form.addRow("Printing", self.nest_box)
+        self.nest_length = QDoubleSpinBox()
+        self.nest_length.setObjectName("nestLength")
+        self.nest_length.setRange(0.2, NEST_MAX_LENGTH)
+        self.nest_length.setDecimals(2)
+        self.nest_length.setSingleStep(0.1)
+        self.nest_length.setSuffix(" m")
+        self.nest_length.setValue(min(max(nest_length, 0.2), NEST_MAX_LENGTH))
+        self.nest_length.setToolTip(
+            "Longest nested sheet: along the roll full size, or along a print size with "
+            "only a width (a sheet of a fixed paper size is the paper's size)"
+        )
+        nest_row = QHBoxLayout()
+        nest_row.addWidget(self.nest_box)
+        nest_row.addWidget(QLabel("longest sheet"))
+        nest_row.addWidget(self.nest_length)
+        nest_row.addStretch(1)
+        form.addRow("Printing", nest_row)
+        self.nest_box.toggled.connect(self._enable_nest)
         self.checks: dict[str, QCheckBox] = {}
         docs = QVBoxLayout()
         always = QLabel(
@@ -278,12 +300,17 @@ class ExportPackDialog(QDialog):
         # A model is printed on paper, not a roll, and has no lift charts (lift does not
         # scale with the patterns); every other document is written at model size.
         self.roll.setEnabled(not on)
-        # A model's pages are sheets of paper, not of the roll: nothing to nest.
-        self.nest_box.setEnabled(not on)
+        self._enable_nest()
         if "lift_chart" in self.checks:
             self.checks["lift_chart"].setEnabled(not on)
         if on:
             self.update_model_status()
+
+    def _enable_nest(self) -> None:
+        # The longest sheet applies to the roll and to paper with only a width.
+        model = self.model_box.isChecked()
+        free = not model or str(self.paper.currentData()) == WIDTH_ONLY
+        self.nest_length.setEnabled(self.nest_box.isChecked() and free)
 
     def _enable_size(self) -> None:
         # The print size is typed for a custom size (both) or a maximum width (width).
@@ -293,6 +320,7 @@ class ExportPackDialog(QDialog):
 
     def _paper_changed(self) -> None:
         self._enable_size()
+        self._enable_nest()
         self.update_model_status()
 
     def paper_size(self) -> PaperSize:
@@ -437,11 +465,11 @@ class ExportPackDialog(QDialog):
         return chosen - {"lift_chart"} if self.model_box.isChecked() else chosen
 
     def nest(self) -> NestSettings | None:
-        """The nesting settings when *Nest pieces on shared roll sheets* is checked (None
-        for a scale model, whose pages are sheets of paper)."""
-        if self.model_box.isChecked() or not self.nest_box.isChecked():
+        """The nesting settings when *Nest pieces on shared sheets* is checked (None when
+        not): the longest sheet set (ignored for a fixed paper size)."""
+        if not self.nest_box.isChecked():
             return None
-        return NestSettings()
+        return NestSettings(max_length=float(self.nest_length.value()))
 
     def roll_width(self) -> float:
         """The roll width, m."""
