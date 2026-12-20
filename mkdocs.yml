@@ -23,6 +23,7 @@ nav:
       - Setup: dev/setup.md
       - CalculiX installation: dev/calculix-installation.md
       - Solver trial (Smalley 90K): dev/solver-trial.md
+      - Future work: dev/future-work.md
   - Theory:
       - Atmosphere: theory/atmosphere.md
       - Lift charts and equilibrium: theory/lift-charts.md
