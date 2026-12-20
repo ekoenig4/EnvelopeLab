@@ -671,7 +671,7 @@ def write_template_pdf(
     never parsed back from the page.
 
     The page is the piece's drawing (:func:`envelopelab.export.piece_art.piece_art`, its
-    label band included) plus :data:`MARGIN` round it, and a bottom margin tall enough for
+    label block included) plus :data:`MARGIN` round it, and a bottom margin tall enough for
     the footer. The piece's outline on the page is its sheet outline turned ``turn_deg``
     and moved by ``origin_mm``.
     """
@@ -743,7 +743,7 @@ def nest_templates(
     """Nest every template page's piece on shared sheets of the roll
     (:func:`envelopelab.export.nesting.nest`); each piece is keyed by its template file.
     A piece's footprint is its cut outline and, at a turn where some of its labels do not
-    fit inside it, its label band (:func:`envelopelab.export.piece_art.piece_art`).
+    fit inside it, its label block (:func:`envelopelab.export.piece_art.piece_art`).
 
     Parameters
     ----------
@@ -777,7 +777,7 @@ def write_nested_pdf(
     warp arrow, legend, both calibration lines, every label inside the piece or its label
     band), turned and placed as the layout says. The page stream carries ``%NEST <k> <n>
     <pieces>`` and, before each piece, ``%PLACE <template> <sheet> <turn> <markings>``
-    (and ``%LABELS x0 y0 x1 y1`` for a label band) for :mod:`envelopelab.export.qa`.
+    (and ``%LABELS x0 y0 x1 y1`` for a label block) for :mod:`envelopelab.export.qa`.
 
     Parameters
     ----------

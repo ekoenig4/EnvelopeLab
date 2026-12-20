@@ -198,6 +198,16 @@ class Placer:
         """Mark ``box`` (pt) as taken."""
         self.boxes.append(box)
 
+    def snapshot(self) -> tuple[int, int]:
+        """A mark to :meth:`restore` to (what is placed so far)."""
+        return len(self.boxes), len(self._segments)
+
+    def restore(self, mark: tuple[int, int]) -> None:
+        """Forget everything placed since :meth:`snapshot` returned ``mark``."""
+        del self.boxes[mark[0] :]
+        del self._segments[mark[1] :]
+        self._seg_cache = None
+
     def fits(self, box: Box) -> bool:
         """True when ``box`` (pt) is inside the outline and clear of everything placed."""
         c = self.clearance
@@ -309,3 +319,78 @@ def place_lines(
         for j, (t, tw) in enumerate(zip(lines, widths, strict=True))
     ]
     return out, box
+
+
+def straddle_spot(
+    outline: FloatArray,
+    width: float,
+    height: float,
+    taken: Sequence[Box],
+    lines: FloatArray,
+    near: tuple[float, float],
+    gap: float = TEXT_CLEARANCE,
+) -> tuple[float, float, float]:
+    """Lower-left corner (pt) of a ``width`` x ``height`` block (pt) that hangs as little
+    as it can past the cut ``outline`` (pt), and that spot's cost (pt², below).
+
+    The block may cross the outline but never comes within ``gap`` of a ``taken`` box. On
+    a raster of the region round the piece, each spot costs the block's area outside the
+    outline, plus its area outside the outline's bounding box again (the page grows by
+    that), plus three times the area it covers of the feature ``lines`` (shape (n, 2, 2):
+    they would be hidden under the text); ties go to the spot nearest ``near``.
+    """
+    pts = np.asarray(outline, dtype=np.float64)
+    lo, hi = pts.min(axis=0), pts.max(axis=0)
+    pad = 4.0 * gap
+    x_lo, y_lo = float(lo[0]) - width - pad, float(lo[1]) - height - pad
+    x_hi, y_hi = float(hi[0]) + width + pad, float(hi[1]) + height + pad
+    step = max(1.0, max(x_hi - x_lo, y_hi - y_lo) / 400.0)
+    nx = int(math.ceil((x_hi - x_lo) / step))
+    ny = int(math.ceil((y_hi - y_lo) / step))
+    xs = x_lo + (np.arange(nx) + 0.5) * step
+    ys = y_lo + (np.arange(ny) + 0.5) * step
+    inside = np.zeros((ny, nx), dtype=bool)
+    for j, y in enumerate(ys):
+        for a, b in interior(pts, float(y)):
+            inside[j, (xs >= a) & (xs <= b)] = True
+    in_box = (
+        (xs[None, :] >= lo[0])
+        & (xs[None, :] <= hi[0])
+        & (ys[:, None] >= lo[1])
+        & (ys[:, None] <= hi[1])
+    )
+    cost = (~inside).astype(np.float64) + (~in_box).astype(np.float64)
+    hidden = np.zeros((ny, nx), dtype=bool)
+    for (ax, ay), (bx, by) in np.asarray(lines, dtype=np.float64).reshape(-1, 2, 2):
+        n = int(math.ceil(math.hypot(bx - ax, by - ay) / (0.5 * step))) + 1
+        t = np.linspace(0.0, 1.0, n)
+        ix = ((ax + t * (bx - ax) - x_lo) / step).astype(int)
+        iy = ((ay + t * (by - ay) - y_lo) / step).astype(int)
+        ok = (ix >= 0) & (ix < nx) & (iy >= 0) & (iy < ny)
+        hidden[iy[ok], ix[ok]] = True
+    cost += 3.0 * hidden
+
+    def window_sums(grid: FloatArray, kw: int, kh: int) -> FloatArray:
+        c = np.zeros((grid.shape[0] + 1, grid.shape[1] + 1))
+        c[1:, 1:] = grid.cumsum(axis=0).cumsum(axis=1)
+        out: FloatArray = c[kh:, kw:] - c[:-kh, kw:] - c[kh:, :-kw] + c[:-kh, :-kw]
+        return out
+
+    kw = max(1, int(math.ceil(width / step)))
+    kh = max(1, int(math.ceil(height / step)))
+    total = window_sums(cost, kw, kh)  # spot (j, i): cells j..j+kh-1, i..i+kw-1
+    # A spot is the block's lower-left corner at a cell's lower-left corner.
+    corner_x = x_lo + np.arange(total.shape[1]) * step
+    corner_y = y_lo + np.arange(total.shape[0]) * step
+    bad = np.zeros(total.shape, dtype=bool)
+    for box in taken:
+        cx = (corner_x > box[0] - gap - width) & (corner_x < box[2] + gap)
+        cy = (corner_y > box[1] - gap - height) & (corner_y < box[3] + gap)
+        bad[np.ix_(cy, cx)] = True
+    dist = np.hypot(
+        corner_x[None, :] + width / 2 - near[0], corner_y[:, None] + height / 2 - near[1]
+    )
+    score = total * step * step + 1e-3 * dist
+    score[bad] = np.inf
+    row, col = (int(v) for v in np.unravel_index(int(np.argmin(score)), score.shape))
+    return float(corner_x[col]), float(corner_y[row]), float(score[row, col])

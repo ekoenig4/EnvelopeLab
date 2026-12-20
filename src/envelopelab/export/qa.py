@@ -22,10 +22,12 @@
 * every sewn edge pair differs by its planned ease (``ease_mm``, 0 for edges cut to the
   same length) within its tolerance (default 3 mm), measured from the ``EDGE_*``
   polylines and, for a shape's footprint lines, the ``ATTACH`` polylines;
-* legible labels (ADR-0063; template pages that record ``origin_mm``, and nested
-  sheets): every line of text, measured from the page stream with the font's advance
-  widths, is at least 8 pt, overlaps no other text, crosses no drawn line and lies inside
-  its own piece's cut outline or label band (the footer inside the page);
+* legible labels (ADR-0063, ADR-0064; template pages that record ``origin_mm``, and
+  nested sheets): every line of text, measured from the page stream with the font's
+  advance widths, is at least 8 pt, overlaps no other text, and either lies inside its
+  own piece's cut outline crossing no drawn line, or lies in its piece's label block
+  (``%LABELS``), where the cut and sewn lines run on over the text's white backing (the
+  footer: inside the page, crossing no line);
 * nested sheets (ADR-0062, when the index has ``nested``): every template is on exactly
   one nested sheet or listed as not nested; every sheet is exactly as wide as the roll and
   no longer than its limit; each piece on it carries both calibration lines (each
@@ -644,19 +646,20 @@ def _check_text(
         )
         if hit is not None:
             findings.append(QAFinding(label, "text", f"overlaps {items[hit][2][:40]!r}"))
-        if len(segs) and segments_hit_box(segs, box).any():
-            findings.append(QAFinding(label, "text", "crosses a drawn line"))
-        if owner is None or owner >= len(outlines):
-            if box[0] < 0 or box[1] < 0 or box[2] > size[0] or box[3] > size[1]:
-                findings.append(QAFinding(label, "text", "runs off the page"))
-            continue
-        band = bands[owner]
+        band = None if owner is None else bands[owner]
         in_band = band is not None and (
             band[0] - e <= box[0]
             and box[2] <= band[2] + e
             and band[1] - e <= box[1]
             and box[3] <= band[3] + e
         )
+        # In a label block the cut and sewn lines run on over the text's white backing.
+        if not in_band and len(segs) and segments_hit_box(segs, box).any():
+            findings.append(QAFinding(label, "text", "crosses a drawn line"))
+        if owner is None or owner >= len(outlines):
+            if box[0] < 0 or box[1] < 0 or box[2] > size[0] or box[3] > size[1]:
+                findings.append(QAFinding(label, "text", "runs off the page"))
+            continue
         poly = outlines[owner]
         if poly is None:
             # No DXF of this outline in the pack (a half-gore row's whole panel under its

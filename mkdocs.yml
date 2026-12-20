@@ -124,6 +124,7 @@ nav:
       - ADR-0061: adr/ADR-0061-lift-chart-crown-limit.md
       - ADR-0062: adr/ADR-0062-nested-roll-sheets.md
       - ADR-0063: adr/ADR-0063-legible-template-labels.md
+      - ADR-0064: adr/ADR-0064-label-blocks-may-hang-past-the-cut-line.md
 theme:
   name: material
 markdown_extensions:

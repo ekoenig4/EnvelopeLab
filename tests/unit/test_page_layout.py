@@ -19,6 +19,7 @@ from envelopelab.export.page_layout import (
     place_lines,
     polygon_segments,
     segments_hit_box,
+    straddle_spot,
     text_box,
     wrap,
 )
@@ -144,6 +145,9 @@ def test_qa_accepts_text_in_the_label_band_and_footer() -> None:
     footer = "%FOOTER\n" + _text(10, 380, "ACROSS THE ROLL")
     page = _page(band, _text(60, 20, "OVERFLOW LABEL")) + footer
     assert _check_text("p", page, PAGE, OUTLINE) == []
+    # In its block a label may have the cut line run on through it (ADR-0064).
+    through = _page(band, _text(60, 20, "OVERFLOW LABEL"), "0 0 0 RG 1.0 w 80 0 m 80 45 l S\n")
+    assert _check_text("p", through + footer, PAGE, OUTLINE) == []
     off = _page() + "%FOOTER\n" + _text(380, 380, "RUNS OFF THE PAGE")
     assert any("off the page" in f.message for f in _check_text("p", off, PAGE, OUTLINE))
 
@@ -185,7 +189,7 @@ def test_a_small_piece_keeps_its_text_legible(tmp_path: Path) -> None:
     content, record, width = _small_page(tmp_path, [(0.06, 0.06, "1")])
     sizes = [float(s) for s in re.findall(r"/F\d ([\d.]+) Tf", content)]
     assert min(sizes) >= MIN_TEXT_PT
-    # The header and the note cannot fit on a 120 mm piece: they go to the label band.
+    # The header and the note cannot fit on a 120 mm piece: they go to its label block.
     assert "%LABELS" in content
     assert "crown tab with a long name" in content
     turned = turn_points(_square(120.0), float(record["turn_deg"]))
@@ -197,3 +201,45 @@ def test_a_small_piece_keeps_its_text_legible(tmp_path: Path) -> None:
 def test_a_mark_off_the_piece_is_named_not_drawn(tmp_path: Path) -> None:
     content, _record, _width = _small_page(tmp_path, [(0.06, 0.06, "1"), (0.06, -2.0, "2")])
     assert "match mark 2 falls off this piece" in content
+
+
+# Label blocks that may hang past the cut line (ADR-0064) -------------------------------
+
+
+def test_a_block_that_fits_goes_inside() -> None:
+    x, y, cost = straddle_spot(_square(300.0), 100.0, 60.0, [], np.zeros((0, 2, 2)), (150, 150))
+    assert 0.0 <= x and x + 100.0 <= 300.0 and 0.0 <= y and y + 60.0 <= 300.0
+    assert cost < 1.0  # no area outside (only the small distance tie-break)
+
+
+def test_a_block_too_big_hangs_out_as_little_as_it_can() -> None:
+    # A 150 x 50 block on a 100 mm square piece: at best a third of it hangs out.
+    x, y, cost = straddle_spot(_square(100.0), 150.0, 50.0, [], np.zeros((0, 2, 2)), (50, 50))
+    inside = max(0.0, min(x + 150.0, 100.0) - max(x, 0.0)) * max(
+        0.0, min(y + 50.0, 100.0) - max(y, 0.0)
+    )
+    assert inside == pytest.approx(100.0 * 50.0, rel=0.05)
+    assert cost == pytest.approx(2 * 50.0 * 50.0, rel=0.15)  # outside, and off the box
+
+
+def test_a_block_never_covers_a_placed_label() -> None:
+    taken = [(0.0, 0.0, 300.0, 280.0)]  # nearly the whole piece is taken
+    x, y, _cost = straddle_spot(_square(300.0), 100.0, 60.0, taken, np.zeros((0, 2, 2)), (150, 150))
+    assert not boxes_overlap((x, y, x + 100.0, y + 60.0), taken[0], 2.0 - 1e-6)
+
+
+def test_a_block_keeps_off_feature_lines_when_it_can() -> None:
+    line = np.array([[[0.0, 150.0], [300.0, 150.0]]])
+    x, y, _cost = straddle_spot(_square(300.0), 100.0, 60.0, [], line, (150, 150))
+    assert not segments_hit_box(line, (x, y, x + 100.0, y + 60.0)).any()
+
+
+def test_the_cut_line_runs_on_over_a_label_block(tmp_path: Path) -> None:
+    content, _record, _width = _small_page(tmp_path, [(0.06, 0.06, "1")])
+    assert "%LABELS" in content
+    backing = content.find("1.000 1.000 1.000 rg")
+    assert backing >= 0  # white backing behind the block's text
+    # The cut outline (1.0 pt black) is drawn again after the block's text and backing.
+    cut = content.split("\n")[1]
+    assert cut.startswith("0.000 0.000 0.000 RG 1.00 w")
+    assert content.find(cut, backing) > backing

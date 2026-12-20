@@ -14,10 +14,18 @@ directions, dimension values) near it, with a thin leader line when moved off it
 header, the colour line, the notes, the big title, the two calibration lines, the warp
 arrow, the cut and size lines and the legend, each as near its usual place as fits. A
 long line is wrapped and a large one shrunk (never below the minimum) before it is moved
-off the piece. What still does not fit inside the piece (a small appliqué, a tip disc)
-goes in a *label band* under the piece, stacked, so it never crosses the piece or a
-neighbour; only the legend and the repeated cut and size lines are left out rather than
-moved there. The band is part of the piece's footprint when it is nested.
+off the piece.
+
+When any of the header, colour line, notes, title, calibration lines or warp arrow does
+not fit inside the piece (an arbitrary shape may have no room for it), that pass is
+undone (ADR-0064): the calibration lines and the warp arrow are tried inside again, then
+the feature labels, and everything else essential goes in one *label block*: the
+smallest box that holds it, packed at the minimum text sizes, placed where the least of
+it hangs past the cut line and the page grows least, clear of every label (it may cross
+the cut line). Every line of text in the block has a white backing, and the cut and sewn
+lines are drawn again over the block so they run on unbroken. Only the legend and the
+repeated cut and size lines are left out rather than moved there. The block is part of
+the piece's footprint when it is nested.
 """
 
 from __future__ import annotations
@@ -52,11 +60,6 @@ RED = (0.8, 0.1, 0.1)
 BLUE = (0.11, 0.37, 0.71)
 #: Calibration lengths tried, longest first, m.
 CAL_LENGTHS = (0.5, 0.3, 0.2, 0.1)
-#: Gap between a piece's cut outline and its label band, pt (about 5 mm).
-BAND_GAP = 14.0
-#: Narrowest label band, m (wide enough for a header at the minimum size in a few lines;
-#: source: assumed).
-BAND_MIN_WIDTH = 0.15
 
 
 class Recorder:
@@ -109,9 +112,9 @@ class PieceArt:
     outline : ndarray
         Cut outline, turned frame, pt.
     frame : Box
-        Everything drawn: the outline's box and the label band, pt.
+        Everything drawn: the outline's box and the label block, pt.
     band : Box or None
-        The label band (labels that did not fit inside the piece), pt.
+        The label block (the essentials that did not fit inside the piece), pt.
     recorder : Recorder
         The drawing.
     """
@@ -123,7 +126,7 @@ class PieceArt:
     recorder: Recorder = field(repr=False)
 
     def band_outline(self) -> FloatArray | None:
-        """The label band as a closed polyline in the turned frame, m (None: no band)."""
+        """The label block as a closed polyline in the turned frame, m (None: no block)."""
         if self.band is None:
             return None
         x0, y0, x1, y1 = (v / PT_PER_M for v in self.band)
@@ -151,7 +154,7 @@ def piece_art(tpage: TemplatePage, angle: float, roll_width: float) -> PieceArt:
     angle : float
         Turn on the page, deg counter-clockwise.
     roll_width : float
-        Print roll width, m (bounds the width of a label band).
+        Print roll width, m (bounds the width of a label block).
     """
     sheet = tpage.sheet
     key = (
@@ -171,7 +174,7 @@ def piece_art(tpage: TemplatePage, angle: float, roll_width: float) -> PieceArt:
 
 @dataclass
 class _Pending:
-    """An essential label that did not fit inside the piece (drawn in the label band)."""
+    """An essential label that did not fit inside the piece (drawn in the label block)."""
 
     kind: str  # "text", "cal", "calv", "warp", "colour"
     lines: list[str] = field(default_factory=list)
@@ -220,8 +223,11 @@ def _piece_art(tpage: TemplatePage, angle: float, roll_width: float) -> PieceArt
         rec.line(a[0], a[1], b[0], b[1], **kw)
         placer.add_lines(np.array([[a, b]]))
 
-    rec.polygon(pts(sheet.cut), stroke=BLACK, width=1.0)
-    draw_poly(pts(sheet.finished), stroke=GREY, width=0.6, dash=(3.0, 3.0))
+    cut_pts, sew_pts = pts(sheet.cut), pts(sheet.finished)
+    rec.polygon(cut_pts, stroke=BLACK, width=1.0)
+    draw_poly(sew_pts, stroke=GREY, width=0.6, dash=(3.0, 3.0))
+    # Lines past this mark are features: a label block should not hide them.
+    n_frame = placer.snapshot()[1]
     ang = np.linspace(0.0, 2 * math.pi, 73)
     overlays = [Overlay("", sheet.lines, sheet.holes, sheet.hole_cuts, sheet.marks, sheet.ticks)]
     overlays += tpage.overlays
@@ -293,17 +299,25 @@ def _piece_art(tpage: TemplatePage, angle: float, roll_width: float) -> PieceArt
                 return None
             s = max(floor, s * 0.8)
 
+    # The essentials are placed inside the piece one by one; if any does not fit, that
+    # is undone and they all go in one label block straddling the edge instead.
+    mark, n_ops = placer.snapshot(), len(rec.ops)
+
     # 1. Labels tied to a feature: near it, with a leader line when moved off it.
-    for text, s, bold, color, (ax, ay) in anchored:
-        w, h = text_width(text, s, bold), line_height(s)
-        near = (ax + 0.5 * w + 1.5 * s, ay + 0.5 * h + 1.5 * s)
-        box = None
-        for reach in (6 * s, 20 * s, None):
-            box = _put_anchored(placer, rec, text, s, bold, color, near, (ax, ay), reach)
-            if box is not None:
-                break
-        if box is None:
-            pending.append(_Pending("text", [text], s, bold, color))
+    def put_anchored() -> None:
+        for text, s, bold, color, (ax, ay) in anchored:
+            w, h = text_width(text, s, bold), line_height(s)
+            near = (ax + 0.5 * w + 1.5 * s, ay + 0.5 * h + 1.5 * s)
+            box = None
+            for reach in (6 * s, 20 * s, None):
+                box = _put_anchored(placer, rec, text, s, bold, color, near, (ax, ay), reach)
+                if box is not None:
+                    break
+            if box is None:
+                pending.append(_Pending("text", [text], s, bold, color))
+
+    put_anchored()
+    n_anchored = len(pending)
 
     # 2. Header, colours and notes near the top of the piece.
     head = sheet.header()
@@ -354,6 +368,45 @@ def _piece_art(tpage: TemplatePage, angle: float, roll_width: float) -> PieceArt
     if not _put_warp(placer, rec, up, size(3.5), u, wnear, piece_h):
         pending.append(_Pending("warp", size=size(3.5), extra=up))
 
+    band = None
+    if len(pending) > n_anchored:
+        # Undo it all; the calibration lines and the warp arrow are tried inside again
+        # first (they read best on the cloth), then the feature labels; the text, and any
+        # of those three that still does not fit, go in the block.
+        placer.restore(mark)
+        del rec.ops[n_ops:]
+        pending.clear()
+        tb = None
+        bs = MIN_TEXT_PT  # the block is as small as legible text allows
+        later: list[_Pending] = []
+        if not _put_cal(placer, rec, cs, u, (cx, y0p + 0.22 * span_y), calibration_label, MM):
+            later.append(_Pending("cal", size=bs))
+        if not _put_calv(placer, rec, cs, u, (cx - 0.22 * span_x, cy), calibration_label, MM):
+            later.append(_Pending("calv", size=bs))
+        if not _put_warp(placer, rec, up, size(3.5), u, wnear, piece_h):
+            later.append(_Pending("warp", size=1.1 * bs, extra=up))
+        put_anchored()  # they move more freely than the lines, so go after them here
+        pending.append(_Pending("text", [head], 1.25 * bs, True, BLACK))
+        if line:
+            rec.comment(f"COLOURS {line}")
+            swatches = [c for c, _w in tpage.colours() if c]
+            pending.append(_Pending("colour", [line], 1.1 * bs, True, BLACK, swatches))
+        for note in warn:
+            pending.append(_Pending("text", [note], bs, False, RED))
+        for note in tpage.notes + sheet.notes:
+            pending.append(_Pending("text", [note], bs, False, GREY))
+        pending.append(_Pending("text", [title], 2.0 * bs, True, GREY))
+        pending += later
+    if pending:
+        # One label block, hanging past the cut line as little as it can; the cut and sewn
+        # lines then run on through it, over the white backing of its text.
+        features = np.concatenate([np.zeros((0, 2, 2)), *placer._segments[n_frame:]], axis=0)
+        band = _put_block(
+            rec, placer, pending, outline, features, (cx, y1p), roll_width, MM, calibration_label
+        )
+        rec.polygon(cut_pts, stroke=BLACK, width=1.0)
+        rec.polygon(sew_pts, stroke=GREY, width=0.6, dash=(3.0, 3.0))
+
     # 4. Repeated information and the legend: left out where they do not fit.
     info = [
         f"CUT {sheet.cut_count} - {sheet.fabric}" if sheet.cut_count else "MARK ONLY (cut 0)",
@@ -366,9 +419,6 @@ def _piece_art(tpage: TemplatePage, angle: float, roll_width: float) -> PieceArt
             inear = (cx, ib[1] - 1.5 * size(4))
     _put_legend(placer, rec, size(3), u, (cx - 0.25 * span_x, y1p - 0.3 * span_y))
 
-    band = None
-    if pending:
-        band = _draw_band(rec, pending, (x0p, y0p, x1p, y1p), roll_width, u, MM, calibration_label)
     fx0, fy0, fx1, fy1 = x0p, y0p, x1p, y1p
     if band is not None:
         fx0, fy0 = min(fx0, band[0]), min(fy0, band[1])
@@ -654,52 +704,142 @@ def _put_legend(
     return True
 
 
-def _draw_band(
+#: Widths tried for a label block, m (the narrowest whose spot costs least is used;
+#: source: assumed).
+BLOCK_WIDTHS = (0.10, 0.15, 0.22, 0.30)
+#: Space between items in a label block, pt (source: assumed).
+BLOCK_GAP = 4.0
+
+
+def _put_block(
     rec: Recorder,
+    placer: Placer,
     pending: Sequence[_Pending],
-    bounds: Box,
+    outline: FloatArray,
+    features: FloatArray,
+    near: tuple[float, float],
     roll_width: float,
-    u: float,
     mm: float,
     label_of: Callable[[float, float], str],
 ) -> Box:
-    """Stack the labels that did not fit inside the piece in a band under it; returns
-    the band's box (recorded as ``%LABELS x0 y0 x1 y1`` once moved onto a page)."""
-    from envelopelab.export.templates import MARGIN, calibration
+    """Pack ``pending`` into the smallest label block that suits the piece and place it
+    hanging as little as it can past the cut outline (ADR-0064); returns its box
+    (recorded as ``%LABELS x0 y0 x1 y1`` once moved onto a page). Every line of text in
+    it has a white backing; the caller draws the cut and sewn lines over it again."""
+    from envelopelab.export.page_layout import straddle_spot
+    from envelopelab.export.templates import MARGIN
+
+    widest = max(0.10, roll_width - 2 * MARGIN)
+    best: tuple[float, float, float, list[tuple[float, float, _Item]], float, float] | None
+    best = None
+    for w_m in BLOCK_WIDTHS:
+        if w_m > widest + 1e-9:
+            break
+        width = w_m * PT_PER_M
+        items = _block_items(pending, width, mm, label_of)
+        spots, bw, bh = _shelves(items, width)
+        x, y, cost = straddle_spot(outline, bw, bh, placer.boxes, features, near)
+        if best is None or cost < best[2] - 1e-6:
+            best = (x, y, cost, spots, bw, bh)
+    assert best is not None
+    x0, y0, _cost, spots, bw, bh = best
+    sub = Recorder()
+    for dx, dy_top, item in spots:
+        item.draw(sub, x0 + dx, y0 + bh - dy_top)
+    for op in sub.ops:
+        if op[0] == "text":
+            tx, ty, text, size = op[1]
+            bold = bool(op[2].get("bold", False))
+            rec.rect(
+                tx - 1.0,
+                ty - TEXT_DESCENT * size - 1.0,
+                text_width(text, size, bold) + 2.0,
+                (TEXT_ASCENT + TEXT_DESCENT) * size + 2.0,
+                fill=(1.0, 1.0, 1.0),
+            )
+        rec.ops.append(op)
+    box: Box = (x0, y0, x0 + bw, y0 + bh)
+    placer.add_box(box)
+    return box
+
+
+@dataclass
+class _Item:
+    """One item of a label block: its size (pt) and how to draw it with its top-left
+    corner at a point."""
+
+    width: float
+    height: float
+    draw: Callable[[Recorder, float, float], None]
+    #: A row of its own (text); drawings (calibration lines, arrow) share rows.
+    solo: bool = False
+
+
+def _shelves(
+    items: Sequence[_Item], width: float
+) -> tuple[list[tuple[float, float, _Item]], float, float]:
+    """Lay ``items`` in rows no wider than ``width`` (pt), left to right: each item's
+    offset from the block's top-left corner (right, down) and the block's size, pt."""
+    out: list[tuple[float, float, _Item]] = []
+    x = top = row_h = used = 0.0
+    for item in items:
+        if x > 0.0 and (item.solo or out[-1][2].solo or x + item.width > width):
+            top += row_h + BLOCK_GAP
+            x = row_h = 0.0
+        out.append((x, top, item))
+        used = max(used, x + item.width)
+        x += item.width + 2 * BLOCK_GAP
+        row_h = max(row_h, item.height)
+    return out, used, top + row_h
+
+
+def _block_items(
+    pending: Sequence[_Pending],
+    width: float,
+    mm: float,
+    label_of: Callable[[float, float], str],
+) -> list[_Item]:
+    """The items of a label block ``width`` pt wide, at their own sizes."""
+    from envelopelab.export.templates import calibration
     from envelopelab.project.colours import colour_rgb
 
-    x0 = bounds[0]
-    width = max(bounds[2] - bounds[0], BAND_MIN_WIDTH * PT_PER_M)
-    width = min(width, max(bounds[2] - bounds[0], (roll_width - 2 * MARGIN) * PT_PER_M))
-    rows: list[tuple[float, Callable[..., None]]] = []  # height, draw at top y
+    u = 1.0  # tick and arrow scale of a block: the smallest drawn
+    out: list[_Item] = []
     for item in pending:
         s = item.size
         if item.kind in ("text", "colour"):
-            sw = 1.6 * s * len(item.extra or []) if item.kind == "colour" else 0.0
+            swatches = list(item.extra or []) if item.kind == "colour" else []
+            sw = 1.6 * s * len(swatches)
             lines: list[str] = []
             for text in item.lines:
                 lines += wrap(text, s, item.bold, width - sw)
             pitch = 1.25 * s
             h = line_height(s) + pitch * (len(lines) - 1)
+            w = max(
+                text_width(t, s, item.bold) + (sw if j == 0 else 0.0) for j, t in enumerate(lines)
+            )
 
             def draw(
+                r: Recorder,
+                x: float,
                 top: float,
                 lines: list[str] = lines,
                 item: _Pending = item,
                 s: float = s,
                 sw: float = sw,
                 pitch: float = pitch,
+                swatches: list[str] = swatches,
             ) -> None:
                 base = top - TEXT_ASCENT * s
-                x = x0
-                for swatch in item.extra or [] if item.kind == "colour" else []:
-                    rec.rect(
-                        x, base - 0.2 * s, 1.2 * s, 0.9 * s, fill=colour_rgb(swatch), stroke=BLACK
+                xs = x
+                for swatch in swatches:
+                    r.rect(
+                        xs, base - 0.2 * s, 1.2 * s, 0.9 * s, fill=colour_rgb(swatch), stroke=BLACK
                     )
-                    x += 1.6 * s
+                    xs += 1.6 * s
                 for j, t in enumerate(lines):
-                    rec.text(
-                        x0 + (sw if j == 0 else 0.0),
+                    r.text(
+                        x + (sw if j == 0 else 0.0),
                         base - j * pitch,
                         t,
                         s,
@@ -707,14 +847,17 @@ def _draw_band(
                         color=item.color,
                     )
 
-            rows.append((h, draw))
+            out.append(_Item(w, h, draw, solo=True))
         elif item.kind == "cal":
             length = max((v for v in CAL_LENGTHS if v * PT_PER_M <= width), default=0.1)
             length, tick = calibration(length)
             label = label_of(length, tick)
             h = line_height(s) + 2.0 + 3 * u
+            w = max(length * PT_PER_M, text_width(label, s))
 
             def draw_cal(
+                r: Recorder,
+                x: float,
                 top: float,
                 length: float = length,
                 tick: float = tick,
@@ -722,15 +865,18 @@ def _draw_band(
                 s: float = s,
                 h: float = h,
             ) -> None:
-                _draw_cal(rec, x0, top - h, length, tick, label, s, u, mm)
+                _draw_cal(r, x, top - h, length, tick, label, s, u, mm)
 
-            rows.append((h, draw_cal))
+            out.append(_Item(w, h, draw_cal))
         elif item.kind == "calv":
             length, tick = calibration(0.1)
             label = "along: " + label_of(length, tick)
             h = length * PT_PER_M
+            w = 3 * u + 3.0 + text_width(label, s)
 
             def draw_calv(
+                r: Recorder,
+                x: float,
                 top: float,
                 length: float = length,
                 tick: float = tick,
@@ -738,29 +884,25 @@ def _draw_band(
                 s: float = s,
                 h: float = h,
             ) -> None:
-                _draw_calv(rec, x0, top - h, length, tick, label, s, u, mm)
+                _draw_calv(r, x, top - h, length, tick, label, s, u, mm)
 
-            rows.append((h, draw_calv))
+            out.append(_Item(w, h, draw_calv))
         elif item.kind == "warp":
             strokes, base, box = _warp_parts(item.extra, 0.05 * PT_PER_M, s, u)
-            h = box[3] - box[1]
 
             def draw_warp(
+                r: Recorder,
+                x: float,
                 top: float,
                 strokes: Any = strokes,
                 base: Any = base,
                 box: Box = box,
                 s: float = s,
             ) -> None:
-                dx, dy = x0 - box[0], top - box[3]
+                dx, dy = x - box[0], top - box[3]
                 for a0, b0, a1, b1 in strokes:
-                    rec.line(a0 + dx, b0 + dy, a1 + dx, b1 + dy, width=1.0)
-                rec.text(base[0] + dx, base[1] + dy, "UP / warp", s)
+                    r.line(a0 + dx, b0 + dy, a1 + dx, b1 + dy, width=1.0)
+                r.text(base[0] + dx, base[1] + dy, "UP / warp", s)
 
-            rows.append((h, draw_warp))
-    top = bounds[1] - BAND_GAP
-    y = top
-    for h, draw in rows:
-        draw(y)
-        y -= h + 4.0
-    return (x0, y + 4.0, x0 + width, top)
+            out.append(_Item(box[2] - box[0], box[3] - box[1], draw_warp))
+    return out
