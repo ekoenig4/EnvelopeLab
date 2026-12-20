@@ -137,7 +137,7 @@ from envelopelab.project.shapes import (
 )
 from envelopelab.project.symmetry import axis_gore_label
 from envelopelab_app.controller import WorkspaceController
-from envelopelab_app.curve_editor import CurveTools
+from envelopelab_app.curve_editor import CurveEditor, CurveTools
 from envelopelab_app.hints import set_hint
 from envelopelab_app.marking_view import MarkingView
 from envelopelab_app.overlay_editor import OverlayEditor
@@ -3446,6 +3446,7 @@ class ShapesPanel(QWidget):
         ("Ellipse", "ellipse"),
         ("Polygon by points", "polygon"),
         ("Imported outline (DXF or SVG)", "outline"),
+        ("Anchors and handles", "curve"),
     )
 
     def _cap_shape_box(self) -> QWidget:
@@ -3548,6 +3549,23 @@ class ShapesPanel(QWidget):
         self.cap_import_row = QWidget()
         self.cap_import_row.setLayout(imported)
         layout.addRow(self.cap_import_row)
+        # Anchors and handles (ADR-0080): the shared curve editor, m from where the panels
+        # meet (across, up).
+        self.cap_curve = CurveEditor()
+        self.cap_curve.setObjectName("shapeCapCurve")
+        self.cap_curve.setMinimumHeight(260)
+        self.cap_curve.curveChanged.connect(self._cap_curve_edited)
+        self.cap_curve_tools = CurveTools(self.cap_curve)
+        curve = QVBoxLayout()
+        curve.setContentsMargins(0, 0, 0, 0)
+        curve.addWidget(self.cap_curve, 1)
+        curve.addWidget(self.cap_curve_tools)
+        self.cap_curve_row = QWidget()
+        self.cap_curve_row.setObjectName("shapeCapCurveRow")
+        self.cap_curve_row.setLayout(curve)
+        layout.addRow(self.cap_curve_row)
+        #: The shape whose cap curve is shown (the view is fitted when another is chosen).
+        self._cap_curve_of: str | None = None
         self.cap_shape_note = QLabel()
         self.cap_shape_note.setObjectName("shapeCapNote")
         self.cap_shape_note.setWordWrap(True)
@@ -3589,9 +3607,18 @@ class ShapesPanel(QWidget):
         self.cap_size_row.setVisible(kind == "ellipse")
         self.cap_points_row.setVisible(kind == "polygon")
         self.cap_import_row.setVisible(kind == "outline")
+        self.cap_curve_row.setVisible(kind == "curve")
+        if kind == "curve" and c is not None and c.curve is not None:
+            fit = self._cap_curve_of != spec.name
+            self.cap_curve.set_path(c.curve.path(), fit=fit)
+            self._cap_curve_of = spec.name
+        else:
+            self.cap_curve.set_path(None)
+            self._cap_curve_of = None
         enabled = capped and not tube
         for widget in widgets:
             widget.setEnabled(enabled)
+        self.cap_curve_row.setEnabled(enabled)
         if tube:
             self.cap_shape_note.setText("A tube's tip disc stays round.")
         elif not capped:
@@ -3601,6 +3628,12 @@ class ShapesPanel(QWidget):
         elif kind in ("footprint", "outline"):
             self.cap_shape_note.setText(
                 "Scaled so its widest width is the cap diameter (Feed holes & cap)."
+            )
+        elif kind == "curve":
+            self.cap_shape_note.setText(
+                "Drawn to size, in m from where the panels meet (across, up). The cap is cut "
+                "from the skin inside this outline; every direction from the meeting point "
+                "must cross it once."
             )
         elif kind is not None:
             self.cap_shape_note.setText(
@@ -3655,6 +3688,9 @@ class ShapesPanel(QWidget):
                 self.refresh()
             return
         d = cap_diameter(spec)
+        if kind == "curve":
+            self.cap_to_curve()
+            return
         if kind is None:
             self.set_crown_shape(None)
         elif kind == "footprint":
@@ -3666,6 +3702,37 @@ class ShapesPanel(QWidget):
             self.set_crown_shape(
                 {"kind": "polygon", "points": [[r, r], [-r, r], [-r, -r], [r, -r]]}
             )
+
+    def cap_to_curve(self) -> bool:
+        """Make the selected shape's cap outline anchors and handles, drawn as it is now
+        (:func:`~envelopelab.project.shapes.crown_curve`)."""
+        from envelopelab.project.shapes import crown_curve
+
+        spec = self.spec()
+        if spec is None:
+            return False
+        shown = self.controller.shapes.shown(spec.name)
+        try:
+            curve = crown_curve(spec, None if shown is None else shown.design)
+        except (PrimitiveError, ValueError):
+            curve = None
+        if curve is None:
+            QMessageBox.information(
+                self,
+                "Anchors and handles",
+                "The cap's outline is not known yet (a footprint outline needs the shape "
+                "placed first).",
+            )
+            self.refresh()
+            return False
+        return self.set_crown_shape({"kind": "curve", "curve": curve.model_dump(mode="json")})
+
+    def _cap_curve_edited(self, path: Any) -> None:
+        data = self._cap_data()
+        if data is None or data.get("kind") != "curve":
+            return
+        # A refused outline (not round the meeting point) shows the stored one again.
+        self.set_crown_shape({"kind": "curve", "curve": CurveSpec.of(path).model_dump(mode="json")})
 
     def _choose_cap_outline(self) -> bool:
         path, _ = QFileDialog.getOpenFileName(

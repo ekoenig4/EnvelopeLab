@@ -51,9 +51,9 @@ from envelopelab.project.shapes import ShapeSpec
 from envelopelab.project.symmetry import SymmetryAxis
 
 PROJECT_FORMAT: Literal["envelopelab.project"] = "envelopelab.project"
-PROJECT_FORMAT_VERSION: Literal[15] = 15
+PROJECT_FORMAT_VERSION: Literal[16] = 16
 #: Older versions :func:`load_project_text` still reads (see :func:`migrate_project_data`).
-READABLE_FORMAT_VERSIONS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
+READABLE_FORMAT_VERSIONS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)
 PROJECT_SUFFIX = ".elproj"
 
 NotchEdge = Literal["left", "right", "bottom", "top"]
@@ -534,7 +534,7 @@ class Project(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     format: Literal["envelopelab.project"] = PROJECT_FORMAT
-    format_version: Literal[15] = PROJECT_FORMAT_VERSION
+    format_version: Literal[16] = PROJECT_FORMAT_VERSION
     state: DesignState
     locks: ConstraintLocks = Field(default_factory=ConstraintLocks)
     profile_target: ProfileTarget | None = None
@@ -608,7 +608,9 @@ def migrate_project_data(raw: dict[str, Any]) -> dict[str, Any]:
     ``tape_position``, ``across`` as a fraction of the gore); they are converted to
     distances from the shape's base point on that state's envelope (ADR-0071).
     Versions 1 to 14 have no anchor curves for revolved profiles (a shape's ``curve``);
-    their profiles read as points (ADR-0077).
+    their profiles read as points (ADR-0077). Versions 1 to 15 have no anchor-curve
+    outlines for overlays and crown caps (``outline``/``kind`` ``curve`` with ``curve``);
+    their outlines read as before (ADR-0080).
 
     Raises
     ------

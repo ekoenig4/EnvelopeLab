@@ -134,6 +134,26 @@ the fuller map the radial stretch \( \tfrac1k (r/r_{\max})^{1/k - 1} \) is bound
 two 45° spans, matches the closed-form volume and tape length within 0.1 % (see
 [analytic geometry](../validation/analytic-geometry.md)).
 
+## Appliqué and cap outlines
+
+An appliqué or crown-cap outline of kind `curve` (ADR-0080) is the closed path drawn with
+24 points per span. For a quarter circle as one span the cubic's radius strays from the
+circle by at most 0.027 % and the 24 chords cut at most
+\( r\,(1 - \cos(\pi/96)) \approx 0.05\,\% \) of it, so a 1 m patch is drawn within
+0.5 mm.
+
+With \( k \) mirror axes the curve is the open run of one slice, from the first axis
+(up the tape) to the second (\( 90^\circ + 180^\circ/k \)). Its end anchors are moved
+to the nearest point of their axis's ray, \( \mathbf{p} \mapsto
+\max(0, \mathbf{p}\cdot\mathbf{d})\,\mathbf{d} \), so the slice and its mirror image
+meet; the outline is the slice under the dihedral group \( D_k \) as for a symmetric
+polygon.
+
+Converting another outline keeps it: an ellipse of semi-axes \( a, b \) becomes four
+quarter arcs with handles \( \tfrac43 \tan(\pi/8) \) of the semi-axis along the
+tangent, the standard cubic arc; corners become corner anchors with straight spans; any
+other outline is fitted within 1 mm (see [Fitting](#fitting-anchors-to-a-dense-profile)).
+
 ## Valid range
 
 Any finite coordinates; the model is 2D. Fitting assumes dense input (a coarse

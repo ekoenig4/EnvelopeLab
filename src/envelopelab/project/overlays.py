@@ -45,12 +45,20 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from numpy.typing import ArrayLike
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
+from envelopelab.curves.spec import CurveSpec
 from envelopelab.project.shapes import ShapePlacement
 
 if TYPE_CHECKING:
@@ -59,8 +67,18 @@ if TYPE_CHECKING:
     from envelopelab.project.placement_map import GoreMap
     from envelopelab.solvers.membrane import FloatArray
 
-OutlineKind = Literal["circle", "ellipse", "rectangle", "polygon", "outline"]
-OUTLINE_KINDS: tuple[OutlineKind, ...] = ("circle", "ellipse", "rectangle", "polygon", "outline")
+OutlineKind = Literal["circle", "ellipse", "rectangle", "polygon", "outline", "curve"]
+OUTLINE_KINDS: tuple[OutlineKind, ...] = (
+    "circle",
+    "ellipse",
+    "rectangle",
+    "polygon",
+    "outline",
+    "curve",
+)
+#: Points per span when an anchor-curve outline is drawn (source: assumed; the chords of a
+#: quarter circle drawn as one span are within 1 - cos(pi/96), 0.054 %, of its radius).
+CURVE_SAMPLES = 24
 #: Longest segment of an outline once densified, m (display and marking accuracy; source:
 #: assumed).
 SEGMENT = 0.02
@@ -88,8 +106,8 @@ class OverlaySpec(BaseModel):
     placement : ShapePlacement
         Where its centre lies: gore (from 1), tape position (m) and fraction across the
         gore (``lean`` is not used).
-    outline : {"circle", "ellipse", "rectangle", "polygon", "outline"}
-        Kind of outline.
+    outline : {"circle", "ellipse", "rectangle", "polygon", "outline", "curve"}
+        Kind of outline (``curve``: anchors and tangent handles, ``curve``).
     width, height : float
         Size across and up the tape, m (a circle: ``width`` is its diameter; an imported
         outline is scaled to fit the box, keeping its proportions).
@@ -108,7 +126,11 @@ class OverlaySpec(BaseModel):
     symmetry : int
         Mirror axes of a polygon through its centre (0: none). With :math:`k` axes,
         ``points`` are only the corners of one slice between two neighbouring axes and
-        the outline is generated from them (:func:`symmetric_polygon`).
+        the outline is generated from them (:func:`symmetric_polygon`); for a curve,
+        ``curve`` is then the open slice of the outline between the two axes.
+    curve : CurveSpec or None
+        The outline as anchors and handles (m about the centre; ADR-0080): closed, or
+        with ``symmetry`` the open run from the first axis to the second.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -125,9 +147,27 @@ class OverlaySpec(BaseModel):
     hem: float = Field(default=DEFAULT_HEM, ge=0.0)
     fabric: str | None = None
     symmetry: int = Field(default=0, ge=0, le=MAX_AXES)
+    curve: CurveSpec | None = None
+
+    @model_serializer(mode="wrap")
+    def _without_curve(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # Left out while unset, so overlays without one are stored as before (ADR-0080).
+        data: dict[str, Any] = handler(self)
+        if data.get("curve", 0) is None:
+            data.pop("curve")
+        return data
 
     @model_validator(mode="after")
     def _points(self) -> OverlaySpec:
+        if self.outline == "curve":
+            if self.curve is None:
+                raise ValueError(f"overlay {self.name}: a curve outline needs its anchors")
+            if self.curve.closed == bool(self.symmetry):
+                raise ValueError(
+                    f"overlay {self.name}: a curve is closed, or with mirror axes the open "
+                    "run of one slice between them"
+                )
+            return self
         if self.outline == "polygon" and self.symmetry:
             need = 2 if self.symmetry == 1 else 1
             if len(self.points) < need:
@@ -207,7 +247,7 @@ def axis_angles(axes: int) -> list[float]:
 
 
 def symmetric_polygon(
-    chain: ArrayLike, axes: int
+    chain: ArrayLike, axes: int, snap: bool = True
 ) -> tuple[FloatArray, list[tuple[int, FloatArray]]]:
     r"""The outline of a polygon with ``axes`` mirror axes from the corners of one slice.
 
@@ -224,6 +264,9 @@ def symmetric_polygon(
         Corners of the slice about the centre, m.
     axes : int
         Number of mirror axes :math:`k` (at least 1).
+    snap : bool
+        Move corners within :data:`AXIS_SNAP` of an axis onto it (off: a densely drawn
+        curve whose ends already lie on the axes, :func:`on_axes`).
 
     Returns
     -------
@@ -244,7 +287,7 @@ def symmetric_polygon(
     off = np.column_stack([np.abs(c[:, 0] * d[1] - c[:, 1] * d[0]) for d in dirs])
     nearest = np.argmin(off, axis=1)
     for k, d in enumerate(dirs):
-        near = (nearest == k) & (off[:, k] < AXIS_SNAP)
+        near = (nearest == k) & (off[:, k] < (AXIS_SNAP if snap else 1e-12))
         c[near] = (c[near] @ d)[:, None] * d
     mirror = _reflection(90.0 + 180.0 / axes)
     pts: list[FloatArray] = []
@@ -290,6 +333,105 @@ def slice_corners(outline: ArrayLike, axes: int) -> FloatArray:
     return np.array([[0.0, r], [0.45 * r * math.cos(inner), 0.45 * r * math.sin(inner)]])
 
 
+def curve_points(curve: CurveSpec) -> FloatArray:
+    """An anchor curve drawn as points (m): :data:`CURVE_SAMPLES` per span, a closed
+    curve's first point not repeated."""
+    pts: FloatArray = curve.path().sample(CURVE_SAMPLES)
+    return pts
+
+
+def on_axes(curve: CurveSpec, axes: int) -> CurveSpec:
+    """The open slice ``curve`` (m) of a symmetric outline with its first anchor moved
+    onto the first mirror axis and its last onto the second (:func:`symmetric_polygon`),
+    each to the nearest point of the axis's ray, so its mirror images join it end to
+    end."""
+    anchors = list(curve.anchors)
+    for i, deg in ((0, 90.0), (-1, 90.0 + 180.0 / axes)):
+        d = np.array([math.cos(math.radians(deg)), math.sin(math.radians(deg))])
+        a = anchors[i]
+        reach = max(0.0, float(np.asarray(a.point) @ d))
+        point = (float(reach * d[0]), float(reach * d[1]))
+        anchors[i] = a.model_copy(update={"point": point})
+    return curve.model_copy(update={"anchors": anchors})
+
+
+def _axis_ends(chain: ArrayLike, axes: int) -> FloatArray:
+    """A symmetric polygon's slice corners (m) with, where an end corner lies off its
+    axis, the point where the polygon's edge to its mirror image crosses the axis."""
+    c = np.asarray(chain, dtype=np.float64).reshape(-1, 2)
+    out = [c]
+    for i, deg in ((0, 90.0), (-1, 90.0 + 180.0 / axes)):
+        d = np.array([math.cos(math.radians(deg)), math.sin(math.radians(deg))])
+        if abs(float(c[i, 0] * d[1] - c[i, 1] * d[0])) >= AXIS_SNAP:
+            mid = 0.5 * (c[i] + c[i] @ _reflection(deg))
+            out.insert(0 if i == 0 else len(out), mid[None])
+    joined: FloatArray = np.vstack(out)
+    return joined
+
+
+def ellipse_curve(width: float, height: float) -> CurveSpec:
+    """A closed curve of four exact quarter arcs: the ellipse ``width`` across and
+    ``height`` up (m) about the origin (a circle when they are equal)."""
+    from envelopelab.curves.bezier import Anchor, BezierPath
+    from envelopelab.curves.shapes import arc
+
+    full = arc((0.0, 0.0), 0.5 * width, 0.0, 360.0, 0.5 * height)
+    anchors = full[:-1]
+    # The arc ends where it starts: one smooth anchor there.
+    anchors[0] = Anchor(full[0].point, full[-1].handle_in, full[0].handle_out, "smooth")
+    return CurveSpec.of(BezierPath(tuple(anchors), closed=True), digits=6)
+
+
+def points_curve(points: ArrayLike, closed: bool, fit: bool) -> CurveSpec:
+    """A curve through ``points`` (m): straight spans between corner anchors, or
+    (``fit``) smooth spans fitted within 1 mm of the points."""
+    from envelopelab.curves.bezier import from_points
+    from envelopelab.curves.fit import fit_polyline
+
+    p = np.asarray(points, dtype=np.float64).reshape(-1, 2)
+    path = fit_polyline(p, closed=closed) if fit else from_points(p, closed=closed)
+    return CurveSpec.of(path, digits=6)
+
+
+def as_curve(spec: OverlaySpec) -> OverlaySpec:
+    """``spec`` with its outline turned into anchors and handles (``outline="curve"``),
+    drawn as before: a circle or ellipse as exact arcs, a rectangle or polygon by its
+    corners, a smooth polygon or imported outline fitted within 1 mm. A symmetric polygon
+    keeps its mirror axes (its slice's corners; a smooth one's slice is drawn with
+    straight spans, to be curved in the editor). The turn is kept separately.
+
+    Raises
+    ------
+    ValueError
+        For an outline that cannot be drawn (:func:`outline_points`).
+    """
+    if spec.outline == "curve":
+        return spec
+    symmetry = spec.symmetry if spec.outline == "polygon" else 0
+    if spec.outline in ("circle", "ellipse"):
+        h = spec.width if spec.outline == "circle" else spec.height
+        curve = ellipse_curve(spec.width, h)
+    elif symmetry:
+        curve = on_axes(points_curve(_axis_ends(spec.points, symmetry), False, False), symmetry)
+    elif spec.outline == "rectangle" or (spec.outline == "polygon" and not spec.smooth):
+        unturned = spec.model_copy(update={"turn_deg": 0.0})
+        curve = points_curve(outline_points(unturned), closed=True, fit=False)
+    else:
+        unturned = spec.model_copy(update={"turn_deg": 0.0})
+        curve = points_curve(outline_points(unturned), closed=True, fit=True)
+    return OverlaySpec.model_validate(
+        {
+            **spec.model_dump(mode="json"),
+            "outline": "curve",
+            "curve": curve.model_dump(mode="json"),
+            "points": [],
+            "smooth": False,
+            "source": "",
+            "symmetry": symmetry,
+        }
+    )
+
+
 def densify(points: FloatArray, step: float = SEGMENT) -> FloatArray:
     """A closed polygon (m) with no edge longer than ``step`` (m)."""
     p = np.asarray(points, dtype=np.float64)
@@ -319,6 +461,13 @@ def outline_points(spec: OverlaySpec) -> FloatArray:
         p = 0.5 * np.column_stack([w * np.cos(t), h * np.sin(t)])
     elif spec.outline == "rectangle":
         p = 0.5 * np.array([[-w, -h], [w, -h], [w, h], [-w, h]], dtype=np.float64)
+    elif spec.outline == "curve":
+        assert spec.curve is not None
+        if spec.symmetry:
+            chain = curve_points(on_axes(spec.curve, spec.symmetry))
+            p = symmetric_polygon(chain, spec.symmetry, snap=False)[0]
+        else:
+            p = curve_points(spec.curve)
     elif spec.outline == "polygon" and spec.symmetry:
         p = symmetric_polygon(spec.points, spec.symmetry)[0]
         if spec.smooth:
@@ -333,7 +482,7 @@ def outline_points(spec: OverlaySpec) -> FloatArray:
         elif spec.smooth:
             p = _closed_spline(p)
     # A self-crossing outline first: its signed area may be zero (a bow tie).
-    if spec.outline in ("polygon", "outline") and _self_intersects(p):
+    if spec.outline in ("polygon", "outline", "curve") and _self_intersects(p):
         raise ValueError(f"overlay {spec.name}: the outline crosses itself")
     if _signed_area(p) < 0.0:
         p = p[::-1]
@@ -699,7 +848,13 @@ __all__ = [
     "OverlayLayout",
     "OverlayRun",
     "OverlaySpec",
+    "CURVE_SAMPLES",
+    "as_curve",
     "axis_angles",
+    "curve_points",
+    "ellipse_curve",
+    "on_axes",
+    "points_curve",
     "slice_corners",
     "symmetric_polygon",
     "clip_strip",

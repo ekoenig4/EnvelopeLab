@@ -320,9 +320,10 @@ class CrownShapeSpec(BaseModel):
 
     Attributes
     ----------
-    kind : {"footprint", "ellipse", "polygon", "outline"}
+    kind : {"footprint", "ellipse", "polygon", "outline", "curve"}
         The shape's footprint scaled to the cap's size; an ellipse; a polygon through
-        corner points; or an outline imported from a DXF or SVG file (its points kept here).
+        corner points; an outline imported from a DXF or SVG file (its points kept here);
+        or a closed curve of anchors and handles (``curve``, ADR-0080).
     width, length : float
         An ellipse's width across the gores and length up the tape, m.
     turn_deg : float
@@ -335,20 +336,33 @@ class CrownShapeSpec(BaseModel):
         A polygon's edges are a smooth curve through its corners.
     source : str
         The file an imported outline was read from (for information).
+    curve : CurveSpec or None
+        A curve outline: closed, m across and up from where the panels meet.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["footprint", "ellipse", "polygon", "outline"]
+    kind: Literal["footprint", "ellipse", "polygon", "outline", "curve"]
     width: float = Field(default=0.0, ge=0.0)
     length: float = Field(default=0.0, ge=0.0)
     turn_deg: float = Field(default=0.0, ge=-180.0, le=180.0)
     points: list[tuple[float, float]] = Field(default_factory=list)
     smooth: bool = False
     source: str = ""
+    curve: CurveSpec | None = None
+
+    @model_serializer(mode="wrap")
+    def _without_curve(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # Left out while unset, so other outlines are stored as before (ADR-0080).
+        data: dict[str, Any] = handler(self)
+        if data.get("curve", 0) is None:
+            data.pop("curve")
+        return data
 
     @model_validator(mode="after")
     def _complete(self) -> CrownShapeSpec:
+        if self.kind == "curve" and (self.curve is None or not self.curve.closed):
+            raise ValueError("crown_shape: a curve outline needs a closed curve of anchors")
         if self.kind == "ellipse" and not (self.width > 0.0 and self.length > 0.0):
             raise ValueError("crown_shape: an ellipse needs a positive width and length")
         if self.kind in ("polygon", "outline") and len(self.points) < 3:
@@ -478,6 +492,16 @@ def crown_of(spec: ShapeSpec) -> Any:
     c = spec.crown_shape
     if c is None:
         return None
+    if c.kind == "curve":
+        # A curve is the polygon of its densely drawn points (no further smoothing).
+        assert c.curve is not None
+        from envelopelab.project.overlays import curve_points
+
+        return CrownShape(
+            "polygon",
+            size=cap_diameter(spec),
+            points=tuple((float(a), float(b)) for a, b in curve_points(c.curve)),
+        )
     return CrownShape(
         c.kind,
         size=cap_diameter(spec),
@@ -487,6 +511,34 @@ def crown_of(spec: ShapeSpec) -> Any:
         points=tuple((float(a), float(b)) for a, b in c.points),
         smooth=c.smooth,
     )
+
+
+def crown_curve(spec: ShapeSpec, placed: Any = None) -> CurveSpec | None:
+    """The cap's present outline as a closed curve of anchors and handles (m, across and
+    up from where the panels meet; ADR-0080), drawn as before: a circle or ellipse as
+    exact arcs, a polygon by its corners, any other outline fitted within 1 mm. None:
+    the shape has no cap, or its footprint outline is not known yet (``placed``, as for
+    :func:`crown_view`)."""
+    from envelopelab.curves.bezier import rotation_matrix, transform
+    from envelopelab.project.overlays import ellipse_curve, points_curve
+
+    d = cap_diameter(spec)
+    c = spec.crown_shape
+    if not d > 0.0 or isinstance(spec, TubeShape):
+        return None
+    if c is not None and c.kind == "curve":
+        return c.curve
+    if c is None:
+        return ellipse_curve(d, d)
+    if c.kind == "ellipse":
+        turned = transform(ellipse_curve(c.width, c.length).path(), rotation_matrix(c.turn_deg))
+        return CurveSpec.of(turned, digits=6)
+    if c.kind == "polygon" and not c.smooth:
+        return points_curve(c.points, closed=True, fit=False)
+    view = crown_view(spec, placed)
+    if view is None:
+        return None
+    return points_curve(view * widest_radius(spec), closed=True, fit=True)
 
 
 def _meeting_point(spec: ShapeSpec, prim: Any) -> Primitive:

@@ -44,8 +44,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from envelopelab.curves.spec import CurveSpec
 from envelopelab.project.coordinates import PositionUnits
 from envelopelab.project.overlays import OUTLINE_KINDS
+from envelopelab_app.curve_editor import CurveEditor, CurveTools
 from envelopelab_app.hints import set_hint
 from envelopelab_app.position_editor import PositionEditor
 
@@ -69,6 +71,7 @@ KIND_TEXT = {
     "rectangle": "Rectangle",
     "polygon": "Polygon (corners)",
     "outline": "Imported outline (DXF/SVG)",
+    "curve": "Anchors and handles",
 }
 
 
@@ -542,6 +545,25 @@ class OverlayEditor(QWidget):
         import_layout.addWidget(self.import_button)
         import_layout.addWidget(self.source, 1)
         layout.addWidget(self.import_box)
+        # Anchors and handles (ADR-0080): the shared curve editor, unturned; with mirror
+        # axes, the slice between the first two (its ends kept on the axes).
+        self.curve_box = QWidget()
+        self.curve_box.setObjectName("overlayCurveBox")
+        curve_layout = QVBoxLayout(self.curve_box)
+        curve_layout.setContentsMargins(0, 0, 0, 0)
+        self.curve_label = QLabel()
+        self.curve_label.setWordWrap(True)
+        curve_layout.addWidget(self.curve_label)
+        self.curve_view = CurveEditor()
+        self.curve_view.setObjectName("overlayCurve")
+        self.curve_view.curveChanged.connect(self._curve_edited)
+        self.curve_view.curveDragging.connect(lambda path: self._curve_edited(path, live=True))
+        curve_layout.addWidget(self.curve_view, 1)
+        self.curve_tools = CurveTools(self.curve_view)
+        curve_layout.addWidget(self.curve_tools)
+        layout.addWidget(self.curve_box, 2)
+        #: The overlay whose curve is shown (the view is fitted when another is chosen).
+        self._curve_of: str | None = None
 
         self.preview = PiecePreview()
         self.preview.validate = self._corners_problem
@@ -613,15 +635,16 @@ class OverlayEditor(QWidget):
             self.kind.setCurrentIndex(OUTLINE_KINDS.index(spec.outline))
             self.width_box.setValue(spec.width * 1000.0)
             self.height_box.setValue(spec.height * 1000.0)
-            # A polygon's size is its corners (dragged in the drawing).
-            self.width_box.setEnabled(spec.outline != "polygon")
-            self.height_box.setEnabled(spec.outline not in ("circle", "polygon"))
+            # A polygon's or a curve's size is its corners or anchors (dragged).
+            self.width_box.setEnabled(spec.outline not in ("polygon", "curve"))
+            self.height_box.setEnabled(spec.outline not in ("circle", "polygon", "curve"))
             self.turn.setValue(spec.turn_deg)
             self.hem.setValue(spec.hem * 1000.0)
             self.fabric.setText(spec.fabric or "")
             self.smooth.setChecked(spec.smooth)
             self.points_box.setVisible(spec.outline == "polygon")
             self.import_box.setVisible(spec.outline == "outline")
+            self.curve_box.setVisible(spec.outline == "curve")
             self.source.setText(spec.source or "no file imported")
             self.points.setRowCount(len(spec.points))
             for i, (x, y) in enumerate(spec.points):
@@ -637,6 +660,7 @@ class OverlayEditor(QWidget):
             self._filling = False
         polygon = spec.outline == "polygon"
         self.preview.set_corners(spec.points if polygon else None, spec.turn_deg, spec.symmetry)
+        self._show_curve(spec)
         self._filling = True
         try:
             self.symmetry.setCurrentIndex(
@@ -729,12 +753,17 @@ class OverlayEditor(QWidget):
                 "points": [list(p) for p in spec.points],
                 "width": spec.width,
                 "height": spec.height,
+                "curve": spec.curve,
             }
         base = self._scale_base
-        if spec.outline == "polygon":
+        if spec.outline == "curve" and base["curve"] is not None:
+            from envelopelab.export.scale_model import scaled_curve
+
             values: dict[str, Any] = {
-                "points": np.round(np.asarray(base["points"]) * factor, 4).tolist()
+                "curve": scaled_curve(base["curve"], factor).model_dump(mode="json")
             }
+        elif spec.outline == "polygon":
+            values = {"points": np.round(np.asarray(base["points"]) * factor, 4).tolist()}
         else:
             values = {"width": base["width"] * factor, "height": base["height"] * factor}
         self._emit(values, live=True)
@@ -776,7 +805,12 @@ class OverlayEditor(QWidget):
         kind = self.kind.itemData(index)
         if self._filling or self.spec is None or kind == self.spec.outline:
             return
+        if kind == "curve":
+            self._emit(self.curve_values(self.spec))
+            return
         values: dict[str, Any] = {"outline": kind}
+        if self.spec.outline == "curve":
+            values["curve"] = None
         if kind == "polygon" and len(self.spec.points) < 3:
             w, h = 0.5 * self.spec.width, 0.5 * self.spec.height
             values["points"] = [[0.0, h], [w, -h], [-w, -h]]  # a triangle to start from
@@ -784,6 +818,58 @@ class OverlayEditor(QWidget):
             self.import_dialog_then(values)
             return
         self._emit(values)
+
+    @staticmethod
+    def curve_values(spec: Any) -> dict[str, Any]:
+        """The field values that make ``spec``'s outline anchors and handles drawn as
+        before (:func:`~envelopelab.project.overlays.as_curve`)."""
+        from envelopelab.project.overlays import as_curve
+
+        new = as_curve(spec).model_dump(mode="json")
+        keys = ("outline", "curve", "points", "smooth", "source", "symmetry")
+        return {k: new.get(k) for k in keys}
+
+    def _show_curve(self, spec: Any) -> None:
+        """Show ``spec``'s anchor curve in the curve editor (nothing for other kinds)."""
+        if spec.outline != "curve" or spec.curve is None:
+            self.curve_view.set_path(None)
+            self._curve_of = None
+            return
+        axes = int(spec.symmetry)
+        if axes:
+            from envelopelab.project.overlays import on_axes
+
+            self.curve_label.setText(
+                f"One slice between the first two of {axes} mirror axes (from up the tape, "
+                "anticlockwise); its ends stay on the axes. Seen unturned, in m."
+            )
+
+            def keep_on_axes(path: Any) -> Any:
+                return on_axes(CurveSpec.of(path, digits=9), axes).path()
+
+            self.curve_view.constrain = keep_on_axes
+        else:
+            self.curve_label.setText("The outline about its centre, unturned, in m.")
+            self.curve_view.constrain = None
+        fit = self._curve_of != spec.name
+        self.curve_view.set_path(spec.curve.path(), fit=fit)
+        self._curve_of = spec.name
+
+    def _curve_edited(self, path: Any, live: bool = False) -> None:
+        spec = self.spec
+        if self._filling or spec is None or spec.outline != "curve":
+            return
+        curve = CurveSpec.of(path).model_dump(mode="json")
+        try:  # refuse a curve that crosses itself before it reaches the project
+            from envelopelab.project.overlays import outline_points
+
+            outline_points(spec.model_copy(update={"curve": CurveSpec.model_validate(curve)}))
+        except ValueError as exc:
+            if not live:
+                self.info.setText(f"<span style='color:#b00020'>{exc}</span>")
+                self._show_curve(spec)
+            return
+        self._emit({"curve": curve}, live=live)
 
     def import_dialog_then(self, values: dict[str, Any]) -> None:
         """Ask for an outline file, then apply ``values`` with its points."""

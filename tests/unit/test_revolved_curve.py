@@ -115,7 +115,7 @@ def test_curves_are_saved_in_format_15_and_edits_move_the_profile() -> None:
     session = ProjectSession.open(FIXTURE)
     edits.add_shape(session, _spec())
     data = json.loads(dump_project(session.project))
-    assert data["format_version"] == 15 and "curve" not in data["state"]["shapes"][0]
+    assert data["format_version"] == 16 and "curve" not in data["state"]["shapes"][0]
     curve = profile_to_curve(_spec())
     assert edits.update_shape(session, "Antenna", {"curve": curve.model_dump(mode="json")})
     path = session.state.shapes[0].curve.path()  # type: ignore[union-attr]
@@ -133,4 +133,4 @@ def test_curves_are_saved_in_format_15_and_edits_move_the_profile() -> None:
     del data["state"]["shapes"][0]["curve"]
     data["format_version"] = 14
     old = load_project_text(json.dumps(data))
-    assert old.format_version == 15 and old.state.shapes[0].curve is None  # type: ignore[union-attr]
+    assert old.format_version == 16 and old.state.shapes[0].curve is None  # type: ignore[union-attr]

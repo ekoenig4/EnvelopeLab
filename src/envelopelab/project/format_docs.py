@@ -56,7 +56,9 @@ KEYS: tuple[tuple[str, str], ...] = (
         "across the gores and up the tape; 0, 0: the tip; ADR-0052), and from version 7 "
         "`crown_shape` (the cap's outline seen from above: `kind` footprint, ellipse, "
         "polygon or outline, with `width`, `length`, `turn_deg`, `points`, `smooth` and "
-        "`source`; null: a circle; ADR-0054). "
+        "`source`; null: a circle; ADR-0054), from version 16 also `curve` (a closed "
+        "anchor curve, `anchors` of `point`, `handle_in`, `handle_out` and `kind`, m "
+        "from where the panels meet; written only for that kind; ADR-0080). "
         "Version 1 files read as having no shapes; versions 1 to 3 as having equal, "
         "unturned and unsplit pieces; versions 1 to 4 with the seams meeting the crown as "
         "they leave the rim and the cap centred; versions 1 to 5 without relative meeting "
@@ -82,12 +84,16 @@ KEYS: tuple[tuple[str, str], ...] = (
         "`state.overlays`",
         "Overlays: appliqués sewn on top of the envelope (version 8, ADR-0056): unique "
         "`name`, `placement` (gore from 1, tape position m, fraction across the gore), "
-        "`outline` (`circle`, `ellipse`, `rectangle`, `polygon` or `outline`), `width` and "
+        "`outline` (`circle`, `ellipse`, `rectangle`, `polygon`, `outline` or `curve`), "
+        "`width` and "
         "`height` (m), `turn_deg`, `points` (polygon corners in m about the centre, or an "
         "imported outline in its own units), `smooth`, `source` (imported file name), "
         "`hem` (m turned under), `fabric` (null: as the panel under its centre) and "
         "`symmetry` (a polygon's mirror axes through its centre, 0: none; with k axes "
-        "`points` are the corners of one slice between the first two axes). Written "
+        "`points` are the corners of one slice between the first two axes), and from "
+        "version 16 `curve` for the outline `curve` (anchors and handles in m about the "
+        "centre, unturned: closed, or with mirror axes the open run of one slice from the "
+        "first axis to the second; written only for that kind; ADR-0080). Written "
         "only when there are any; older files read as having none.",
     ),
     (

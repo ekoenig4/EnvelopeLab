@@ -21,6 +21,17 @@ gore 1, half way up, and the overlay editor opens:
   drawn red and not applied. Tick *Smooth curve* for a rounded shape through the corners;
   **Corner table (mm)** unfolds a table to type exact corner positions about the centre.
   A polygon's size is its corners, so *Width* and *Height* are greyed out.
+* **Anchors and handles** (an outline of its own): choosing it turns the present outline
+  into anchors and tangent handles drawn the same (a circle or ellipse as exact arcs, a
+  rectangle or polygon by its corners, a smooth polygon or imported outline fitted within
+  1 mm). It is edited in the shared curve editor, as revolved profiles are: drag anchors
+  (squares) and handles (round), double-click the curve to add an anchor, *Delete* to
+  remove one, right-click for an anchor's kind or a span's shape, and use the tools under
+  it (soft radius, simplify, scale and rotate, curvature comb). The curve is shown
+  unturned; *Turn* still turns it. A polygon with mirror axes keeps them: you edit the run
+  of one slice between the first two axes and its ends stay on the axes. A curve that
+  would cross itself is refused and the stored one shown again. Choosing another outline
+  drops the curve.
 * **Symmetry** (polygons): *1 axis* mirrors left and right, *2 axes* also up and down,
   *5 axes* makes a five-pointed star, and so on up to 8. The axes are drawn as dashed
   green lines through the centre (they turn with the overlay). You shape one slice
@@ -30,7 +41,7 @@ gore 1, half way up, and the overlay editor opens:
   *None* keeps the whole shape as plain corners.
 * **Scale** dial (beside the drawing): turn it to scale the whole shape about its
   centre, ×0.5 to ×2 per turn; one turn of the dial is one undo step. A polygon's corners
-  are scaled; any other outline's width and height.
+  and a curve's anchors and handles are scaled; any other outline's width and height.
 * **Width**, **Height**, **Turn**: its size across and up the tape, and its turn.
 * **Hem turned under**: cloth added round the outline for the hem (12 mm by default).
 * **Fabric** (default: as the panel under its centre) and **Colour**.

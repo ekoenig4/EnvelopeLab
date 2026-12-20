@@ -3,6 +3,11 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Added: **appliqué and crown-cap outlines with anchors and handles** (project format 16,
+  ADR-0080): choose *Anchors and handles* as an overlay's outline or as a cap shape. The
+  present outline is converted and looks the same, then you shape it in the shared curve
+  editor. A symmetric polygon keeps its mirror axes. Files without curve outlines are
+  stored as before.
 - Added: the envelope profile can be drawn with **anchors and handles** (design schema 10,
   ADR-0079): choose *Anchors and handles* under *Profile between points*. Your current
   spline is kept exactly. Drag the tangent handles of the selected points, set a point

@@ -254,7 +254,14 @@ in the editor next to them, and you can move the selected shape on either:
        point must cross the outline once;
      * **Imported outline (DXF or SVG)**: **Import outline…** reads the largest closed
        outline of a drawing, centres it, scales its widest width to the cap diameter and
-       keeps it in the project (turn it with **Turn**).
+       keeps it in the project (turn it with **Turn**);
+     * **Anchors and handles**: the present outline turned into anchors and tangent
+       handles drawn the same (a circle or ellipse as exact arcs, a polygon by its
+       corners, anything else fitted within 1 mm), then shaped in the shared curve
+       editor under the list (drag anchors and handles, double-click to add an anchor,
+       right-click for kinds and spans). It is drawn to size in m from where the panels
+       meet and is not scaled to the cap diameter; a footprint outline needs the shape
+       placed first.
 
      The circle beside **Where the panels meet** draws the cap. The cap is cut from the
      skin inside the outline and flattened, and the gores end on its edge; the balloon,

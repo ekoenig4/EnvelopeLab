@@ -225,6 +225,11 @@ def mirrored(spec: ShapeSpec, line: float, gores: int) -> dict[str, Any]:
     if crown:  # the crown outline mirrored across the gores too (ADR-0054)
         crown["turn_deg"] = _angle(-float(crown.get("turn_deg", 0.0)))
         crown["points"] = [[-float(a), float(b)] for a, b in crown.get("points", [])]
+        if crown.get("curve"):  # an anchor curve: anchors and handles mirrored (ADR-0080)
+            for anchor in crown["curve"]["anchors"]:
+                for key in ("point", "handle_in", "handle_out"):
+                    if key in anchor:
+                        anchor[key] = [-float(anchor[key][0]), float(anchor[key][1])]
     if data["kind"] == "mesh":
         data["vertices"] = [[x, -y, z] for x, y, z in data["vertices"]]
         data["triangles"] = [[a, c, b] for a, b, c in data["triangles"]]

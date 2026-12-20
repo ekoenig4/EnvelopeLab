@@ -54,6 +54,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from envelopelab.curves.spec import CurveSpec
 from envelopelab.export.build_pack import BuildPackError, Sheet
 from envelopelab.export.templates import turn_points
 from envelopelab.geometry.polygon import offset_polygon
@@ -625,8 +626,8 @@ def scale_patterns(patterns: PatternSet, model: ScaleModel) -> PatternSet:
 
 
 def scale_overlay(spec: OverlaySpec, model: ScaleModel) -> OverlaySpec:
-    """An overlay at model size: its position up the tape, size, polygon corners and hem
-    (or the model's fixed allowance) times :math:`k` (m)."""
+    """An overlay at model size: its position up the tape, size, polygon corners, anchor
+    curve and hem (or the model's fixed allowance) times :math:`k` (m)."""
     k = model.factor
     placement = spec.placement.model_copy(
         update={"tape_position": spec.placement.tape_position * k}
@@ -638,8 +639,16 @@ def scale_overlay(spec: OverlaySpec, model: ScaleModel) -> OverlaySpec:
             "height": spec.height * k,
             "points": [(x * k, y * k) for x, y in spec.points],
             "hem": _allowance(model, spec.hem),
+            "curve": None if spec.curve is None else scaled_curve(spec.curve, k),
         }
     )
+
+
+def scaled_curve(curve: CurveSpec, factor: float) -> CurveSpec:
+    """An anchor curve with its anchors and handles times ``factor`` (dimensionless)."""
+    from envelopelab.curves.bezier import scale_matrix, transform
+
+    return CurveSpec.of(transform(curve.path(), scale_matrix(factor, factor)), digits=9)
 
 
 def scale_primitive(primitive: Primitive, factor: float) -> Primitive:
