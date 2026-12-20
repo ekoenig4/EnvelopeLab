@@ -19,7 +19,10 @@ KEYS: tuple[tuple[str, str], ...] = (
         "Pattern annotations of one panel row: printed label, grain angle (degrees from the "
         "panel x axis), fabric zone, seam-allowance override (m), notches, tape paths and "
         "feature locations (panel coordinates, m), and an optional **manual outline "
-        "override** (m) with the time, reason and the geometry hash it was drawn over.",
+        "override** (m) with the time, reason and the geometry hash it was drawn over; "
+        "from version 17 optionally its `side`, the right side as an open anchor curve "
+        "(`anchors`, panel coordinates m; the points are drawn from it, the left side "
+        "mirrored; written only when set; ADR-0081).",
     ),
     (
         "`locks`",

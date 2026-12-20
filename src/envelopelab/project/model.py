@@ -41,8 +41,16 @@ from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
+from envelopelab.curves.spec import CurveSpec
 from envelopelab.design.model import DesignDocument, load_design_document
 from envelopelab.project.colours import PanelColours
 from envelopelab.project.lift_chart_settings import LiftChartSettings
@@ -51,9 +59,9 @@ from envelopelab.project.shapes import ShapeSpec
 from envelopelab.project.symmetry import SymmetryAxis
 
 PROJECT_FORMAT: Literal["envelopelab.project"] = "envelopelab.project"
-PROJECT_FORMAT_VERSION: Literal[16] = 16
+PROJECT_FORMAT_VERSION: Literal[17] = 17
 #: Older versions :func:`load_project_text` still reads (see :func:`migrate_project_data`).
-READABLE_FORMAT_VERSIONS: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)
+READABLE_FORMAT_VERSIONS: tuple[int, ...] = tuple(range(1, PROJECT_FORMAT_VERSION + 1))
 PROJECT_SUFFIX = ".elproj"
 
 NotchEdge = Literal["left", "right", "bottom", "top"]
@@ -139,6 +147,11 @@ class ManualOutline(BaseModel):
         Free text entered by the user or the editor that made the change.
     base_hash : str
         SHA-256 of the design geometry the override was drawn over.
+    side : CurveSpec or None
+        The right side as anchors and handles (ADR-0081): an open curve from the
+        bottom-right corner up to the top-right corner, panel coordinates, m. ``points``
+        are then drawn from it, the left side its mirror image
+        (:func:`~envelopelab.project.gore_design.side_outline`). None: points only.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -147,6 +160,21 @@ class ManualOutline(BaseModel):
     created: datetime
     reason: str = "manual edit in the 2D pattern editor"
     base_hash: str = ""
+    side: CurveSpec | None = None
+
+    @model_serializer(mode="wrap")
+    def _without_side(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # Left out while unset, so point overrides are stored as before (ADR-0081).
+        data: dict[str, Any] = handler(self)
+        if data.get("side", 0) is None:
+            data.pop("side")
+        return data
+
+    @model_validator(mode="after")
+    def _open_side(self) -> ManualOutline:
+        if self.side is not None and self.side.closed:
+            raise ValueError("a manual outline's side is an open curve, bottom to top")
+        return self
 
 
 class RowPattern(BaseModel):
@@ -534,7 +562,7 @@ class Project(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     format: Literal["envelopelab.project"] = PROJECT_FORMAT
-    format_version: Literal[16] = PROJECT_FORMAT_VERSION
+    format_version: Literal[17] = PROJECT_FORMAT_VERSION
     state: DesignState
     locks: ConstraintLocks = Field(default_factory=ConstraintLocks)
     profile_target: ProfileTarget | None = None
@@ -610,7 +638,9 @@ def migrate_project_data(raw: dict[str, Any]) -> dict[str, Any]:
     Versions 1 to 14 have no anchor curves for revolved profiles (a shape's ``curve``);
     their profiles read as points (ADR-0077). Versions 1 to 15 have no anchor-curve
     outlines for overlays and crown caps (``outline``/``kind`` ``curve`` with ``curve``);
-    their outlines read as before (ADR-0080).
+    their outlines read as before (ADR-0080). Versions 1 to 16 have no anchor-curve side
+    for manual panel outlines (``manual_outline.side``); their outlines read as points
+    (ADR-0081).
 
     Raises
     ------

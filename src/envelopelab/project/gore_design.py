@@ -81,6 +81,7 @@ from envelopelab.curves.meridian import (
     anchor_points,
     scaled_handles,
 )
+from envelopelab.curves.spec import CurveSpec
 from envelopelab.design.model import (
     CrestLoftSpec,
     DesignDocument,
@@ -1335,6 +1336,53 @@ def editable_outline(row: PanelRow, per_side: int = 9) -> list[tuple[float, floa
     right = np.column_stack((np.interp(t, s, edge[:, 0]), np.interp(t, s, edge[:, 1])))
     left = right[::-1] * np.array([-1.0, 1.0])
     return [(float(x), float(y)) for x, y in np.vstack((right, left))]
+
+
+#: Points per span when a manual outline's side curve is drawn (source: assumed, as
+#: overlay curves: chords within 0.054 % of a quarter circle's radius).
+SIDE_SAMPLES = 24
+#: Fit tolerance when a generated side becomes anchors, m (source: assumed, half the
+#: 1 mm geometry tolerance).
+SIDE_FIT_TOLERANCE = 5e-4
+
+
+def side_outline(side: CurveSpec) -> list[tuple[float, float]]:
+    """A manual outline drawn from its right side (ADR-0081), in the editable layout of
+    :func:`outline_edges` (m): the side curve sampled from the bottom-right corner up,
+    then its mirror image across the panel centreline (x = 0) from the top-left corner
+    down, so both gore seams have the same length by construction.
+
+    Raises
+    ------
+    ValueError
+        For a side that is closed, does not rise from its first anchor to its last, or
+        crosses the centreline.
+    """
+    if side.closed:
+        raise ValueError("a panel side is an open curve, bottom to top")
+    right = np.asarray(side.path().sample(SIDE_SAMPLES), dtype=np.float64)
+    if not right[-1, 1] > right[0, 1]:
+        raise ValueError("a panel side runs up: its last anchor must be above its first")
+    if float(right[:, 0].min()) < -1e-9:
+        raise ValueError("a panel side must stay on its side of the centreline")
+    right[:, 0] = np.maximum(right[:, 0], 0.0)
+    left = right[::-1] * np.array([-1.0, 1.0])
+    return [(float(x), float(y)) for x, y in np.vstack((right, left))]
+
+
+def side_curve(row: PanelRow, points: Sequence[Sequence[float]] | None = None) -> CurveSpec:
+    """The right side of a row as anchors and handles (m): the side of a manual outline
+    ``points`` (editable layout) through its points as corner anchors, or the generated
+    side fitted within :data:`SIDE_FIT_TOLERANCE`, its corners kept."""
+    from envelopelab.curves.bezier import from_points
+    from envelopelab.curves.fit import fit_polyline
+
+    if points is not None:
+        pts = np.asarray(points, dtype=np.float64)
+        path = from_points(pts[: len(pts) // 2], closed=False)
+    else:
+        path = fit_polyline(row.right_edge, tolerance=SIDE_FIT_TOLERANCE)
+    return CurveSpec.of(path, digits=6)
 
 
 def generated_edges(row: PanelRow) -> dict[str, float]:

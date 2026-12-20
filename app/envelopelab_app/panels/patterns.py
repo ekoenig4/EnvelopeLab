@@ -64,6 +64,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from envelopelab.curves.spec import CurveSpec
 from envelopelab.export.templates import roll_fit, turn_points
 from envelopelab.geometry.gore import PanelRow, half_panel
 from envelopelab.project.deviation import PanelDeviation
@@ -77,6 +78,7 @@ from envelopelab.project.gore_design import (
 from envelopelab.project.model import RowPattern
 from envelopelab.rigging.parachute import CentrePanel
 from envelopelab_app.controller import WorkspaceController
+from envelopelab_app.curve_editor import CurveEditor, CurveTools
 from envelopelab_app.display_geometry import thin
 from envelopelab_app.hints import set_hint
 from envelopelab_app.pattern_layout import shelf_layout
@@ -382,6 +384,35 @@ class PatternPanel(QWidget):
         self.clear_override.clicked.connect(self._clear_override)
         form.addRow(clear_ann)
         form.addRow(self.clear_override)
+        # The side as anchors and handles (ADR-0081): the left side mirrors it.
+        self.side_start = QPushButton("Shape the side with anchors (manual override)")
+        self.side_start.setObjectName("patternSideStart")
+        self.side_start.setToolTip(
+            "Override this row's outline by its right side as anchors and tangent handles, "
+            "starting from the outline as it is now. The left side is always its mirror "
+            "image, so the gore seams keep one length; the top and bottom edges stay "
+            "straight between the corners."
+        )
+        self.side_start.clicked.connect(self._start_side)
+        form.addRow(self.side_start)
+        self.side_box = QWidget()
+        self.side_box.setObjectName("patternSideBox")
+        side_layout = QVBoxLayout(self.side_box)
+        side_layout.setContentsMargins(0, 0, 0, 0)
+        side_layout.addWidget(
+            QLabel("Right side, bottom corner to top corner (m); dashed: the left side")
+        )
+        self.side_view = CurveEditor(mirror=True)
+        self.side_view.setObjectName("patternSide")
+        self.side_view.setMinimumHeight(320)
+        self.side_view.curveChanged.connect(self._side_edited)
+        side_layout.addWidget(self.side_view, 1)
+        self.side_tools = CurveTools(self.side_view)
+        side_layout.addWidget(self.side_tools)
+        self.side_box.setVisible(False)
+        form.addRow(self.side_box)
+        #: The row whose side is shown (the view is fitted when another is chosen).
+        self._side_of: str | None = None
 
         form_holder = QWidget()
         form_holder.setObjectName("sidePanel")  # the shared theme draws its box as a card
@@ -1177,6 +1208,7 @@ class PatternPanel(QWidget):
         for i, f in enumerate(design.features):
             self.feature.addItem(f"{i}: {f.type}", i)
         self.clear_override.setEnabled(ann.manual_outline is not None)
+        self._fill_side(letter, ann)
         self.marks.clear()
         entries = [
             *(
@@ -1295,6 +1327,32 @@ class PatternPanel(QWidget):
         letter = self.selected_letter()
         if letter is not None:
             self.controller.edit("clear_manual_outline", letter)
+
+    def _fill_side(self, letter: str, ann: RowPattern) -> None:
+        """Show the row's side curve, when its outline is shaped by one."""
+        manual = ann.manual_outline
+        side = None if manual is None else manual.side
+        self.side_start.setVisible(side is None)
+        self.side_box.setVisible(side is not None)
+        if side is None:
+            self.side_view.set_path(None)
+            self._side_of = None
+            return
+        self.side_view.set_path(side.path(), fit=self._side_of != letter)
+        self._side_of = letter
+
+    def _start_side(self) -> None:
+        letter = self.selected_letter()
+        if letter is not None:
+            self.controller.edit("set_manual_side", letter)
+
+    def _side_edited(self, path: Any) -> None:
+        letter = self.selected_letter()
+        if letter is None:
+            return
+        side = CurveSpec.of(path).model_dump(mode="json")
+        if not self.controller.edit("set_manual_side", letter, side):
+            self._fill_form()  # refused: the stored side again
 
     def _toggle_edit(self, on: bool) -> None:
         if on and self.controller.artifact_status("patterns") != "current":

@@ -521,6 +521,18 @@ Moving one replaces the generated outline by yours: a **manual override**. It is
 If the design geometry changes after the override was drawn, Validation reports the
 override as outdated. *Remove manual override* restores the generated outline.
 
+**Shape the side with anchors (manual override)** (under the selected row) makes the
+override from the row's right side as anchors and tangent handles instead of loose
+points. It starts from the outline as it is: the generated side fitted within 0.5 mm, or
+the points of an existing override as corner anchors. The shared curve editor appears
+under the button: drag anchors and handles, double-click the curve to add an anchor,
+right-click for an anchor's kind or a span's shape. The dashed curve is the left side,
+always the mirror image of the right, so the two gore seams of the row keep one length;
+the top and bottom edges stay straight between the corners. A side must run up from its
+bottom anchor to its top anchor and stay on its side of the centreline; a change that
+does not is refused. Dragging the outline's points in *Edit outline* afterwards makes it
+a point override again (undo brings the side back).
+
 ## What an edit makes stale
 
 | Edit | Stale afterwards |

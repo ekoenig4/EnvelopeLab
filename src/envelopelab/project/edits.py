@@ -25,6 +25,7 @@ from envelopelab.curves.meridian import (
     path_handles,
     spline_handles,
 )
+from envelopelab.curves.spec import CurveSpec
 from envelopelab.design.model import DesignDocument, row_bottom_fraction
 from envelopelab.geometry import profile_editing
 from envelopelab.geometry.gore import LENGTH_TOLERANCE, GoreLoft, GoreWidthModel
@@ -66,6 +67,8 @@ from envelopelab.project.gore_design import (
     panel_rows,
     profile_from_arrays,
     profile_layout,
+    side_curve,
+    side_outline,
 )
 from envelopelab.project.lift_chart_settings import LiftChartSettings
 from envelopelab.project.model import (
@@ -2150,6 +2153,7 @@ def set_manual_outline(
     letter: str,
     points: Sequence[tuple[float, float]],
     reason: str = "manual edit in the 2D pattern editor",
+    side: CurveSpec | None = None,
 ) -> bool:
     """Replace a row's finished outline by hand: a flagged manual override.
 
@@ -2168,6 +2172,9 @@ def set_manual_outline(
         outline_edges`), m.
     reason : str
         Why the outline was edited.
+    side : CurveSpec, optional
+        The right side as anchors that ``points`` were drawn from (ADR-0081;
+        :func:`set_manual_side`). Points dragged by hand drop it.
     """
     edges = outline_edges(points)
     assert session.design.gores is not None
@@ -2179,6 +2186,7 @@ def set_manual_outline(
         created=utc_now(),
         reason=reason,
         base_hash=geometry_hash(session),
+        side=side,
     )
     detail = (
         f"finished outline overridden by hand ({reason}); largest vertex movement "
@@ -2192,6 +2200,44 @@ def set_manual_outline(
         f"Row {letter}: manual outline override",
         provenance=("manual outline override", f"row {letter}", detail),
     )
+
+
+def set_manual_side(
+    session: ProjectSession,
+    letter: str,
+    side: CurveSpec | dict[str, Any] | None = None,
+    reason: str = "side shaped with anchors in the 2D pattern editor",
+) -> bool:
+    """Override a row's finished outline by its right side as anchors and handles
+    (ADR-0081): the left side is its mirror image, so both gore seams keep one length.
+
+    Parameters
+    ----------
+    session : ProjectSession
+        Session to edit.
+    letter : str
+        Panel row.
+    side : CurveSpec or dict, optional
+        Open curve from the bottom-right corner up to the top-right corner, panel
+        coordinates (m). None: start from the present outline (the manual points as
+        corner anchors, or the generated side fitted within 0.5 mm).
+    reason : str
+        Why the outline was edited.
+
+    Raises
+    ------
+    ValueError
+        For a side that does not rise or crosses the centreline
+        (:func:`~envelopelab.project.gore_design.side_outline`).
+    """
+    if side is None:
+        row = next(r for r in panel_rows(session.design, session.patterns) if r.label == letter)
+        manual = session.patterns.row(letter).manual_outline
+        if manual is not None and manual.side is not None:
+            return False
+        side = side_curve(row, None if manual is None else manual.points)
+    curve = side if isinstance(side, CurveSpec) else CurveSpec.model_validate(side)
+    return set_manual_outline(session, letter, side_outline(curve), reason, side=curve)
 
 
 def clear_manual_outline(session: ProjectSession, letter: str) -> bool:

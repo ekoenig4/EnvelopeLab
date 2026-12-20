@@ -162,7 +162,7 @@ def test_curve_outlines_survive_save_and_load_and_are_left_out_when_unset() -> N
     )
     text = dump_project(project)
     raw = json.loads(text)
-    assert raw["format_version"] == PROJECT_FORMAT_VERSION == 16
+    assert raw["format_version"] == PROJECT_FORMAT_VERSION == 17
     assert "curve" in raw["state"]["overlays"][0] and "curve" not in raw["state"]["overlays"][1]
     back = load_project_text(text)
     assert back.state.overlays[0] == overlay

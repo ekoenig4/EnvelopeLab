@@ -622,6 +622,10 @@ def scale_patterns(patterns: PatternSet, model: ScaleModel) -> PatternSet:
         if row.get("manual_outline") is not None:
             pts = row["manual_outline"]["points"]
             row["manual_outline"]["points"] = [[x * k, y * k] for x, y in pts]
+            side = row["manual_outline"].get("side")
+            if side is not None:  # an anchor-curve side (ADR-0081)
+                curve = scaled_curve(CurveSpec.model_validate(side), k)
+                row["manual_outline"]["side"] = curve.model_dump(mode="json")
     return PatternSet.model_validate(raw)
 
 

@@ -3,6 +3,10 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Added: **manual panel outlines shaped by their side with anchors** (project format 17,
+  ADR-0081): *Shape the side with anchors* under the selected row in the pattern editor.
+  You shape the right side with anchors and tangent handles; the left side mirrors it, so
+  both gore seams keep one length. Point overrides and generated outlines are unchanged.
 - Added: **appliqué and crown-cap outlines with anchors and handles** (project format 16,
   ADR-0080): choose *Anchors and handles* as an overlay's outline or as a cap shape. The
   present outline is converted and looks the same, then you shape it in the shared curve
