@@ -121,6 +121,11 @@ PAPER_SIZES: dict[str, PaperSize] = {
 #: source: assumed).
 DEFAULT_PAPER_MARGIN = 0.5 * INCH
 
+#: Smallest scale of a model's drawn marks against their full-size sizes (ticks, text
+#: offsets, merge distances, DXF annotations), dimensionless: below 1:20 they stay at
+#: their 1:20 size, so a 40 mm tick is still 2 mm (source: assumed).
+MIN_MARK_SCALE = 0.05
+
 #: Turns tried on every piece besides its hull-edge directions, deg.
 _GRID_TURNS = np.arange(0.0, 180.0, 1.0)
 
@@ -176,6 +181,13 @@ class ScaleModel:
             math.inf if h is None else h - 2.0 * self.margin,
         )
 
+    @property
+    def mark_scale(self) -> float:
+        """Scale of the drawn marks against their full-size sizes, dimensionless: the
+        model's factor, at least :data:`MIN_MARK_SCALE`
+        (:attr:`envelopelab.export.build_pack.Sheet.mark_scale`)."""
+        return max(self.factor, MIN_MARK_SCALE)
+
     def label(self) -> str:
         """The scale as builders write it, e.g. ``1:20`` or ``1:12.5``."""
         return f"1:{self.denominator:g}"
@@ -224,6 +236,7 @@ def scale_sheet(sheet: Sheet, factor: float, seam_allowance: float | None = None
         notes=list(sheet.notes),
         whole=None if sheet.whole is None else scale_sheet(sheet.whole, factor, seam_allowance),
         colours=[(c, list(w)) for c, w in sheet.colours],
+        mark_scale=sheet.mark_scale * k,
     )
 
 

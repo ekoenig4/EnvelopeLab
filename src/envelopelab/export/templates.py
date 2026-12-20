@@ -258,6 +258,10 @@ def _rim_pages(stem: str, first: Sheet, others: Sequence[Sheet]) -> list[Templat
         wrap_list,
     )
 
+    # Full-size distances times the mark scale (a scale model's are smaller).
+    merge = SHARED_MARK_MERGE * first.mark_scale
+    margin = RIM_PAGE_MARGIN * first.mark_scale
+
     def moved_marks(x: Sheet) -> list[tuple[float, float, str]]:
         if not x.marks:
             return []
@@ -271,8 +275,7 @@ def _rim_pages(stem: str, first: Sheet, others: Sequence[Sheet]) -> list[Templat
         if len(a) != len(b):
             return False
         return all(
-            any(t == u and abs(x - p) + abs(y - q) < SHARED_MARK_MERGE for p, q, u in b)
-            for x, y, t in a
+            any(t == u and abs(x - p) + abs(y - q) < merge for p, q, u in b) for x, y, t in a
         )
 
     rims: list[tuple[FloatArray, FloatArray, list[Sheet], list[tuple[float, float, str]]]] = []
@@ -294,7 +297,7 @@ def _rim_pages(stem: str, first: Sheet, others: Sequence[Sheet]) -> list[Templat
         else:
             rims.append((sew, trim, [x], marks_x))
     template = first.template_cut if first.template_cut is not None else first.cut
-    top = max(float(max(r[0][:, 1].max(), r[1][:, 1].max())) for r in rims) + RIM_PAGE_MARGIN
+    top = max(float(max(r[0][:, 1].max(), r[1][:, 1].max())) for r in rims) + margin
     crop = clip_below(template, top)
     out: list[TemplateFile] = []
     for k, (sew, trim, pieces, marks) in enumerate(rims, 1):
@@ -314,7 +317,7 @@ def _rim_pages(stem: str, first: Sheet, others: Sequence[Sheet]) -> list[Templat
             texts=[
                 (
                     float(crop[:, 0].mean()),
-                    top - 0.3 * RIM_PAGE_MARGIN,
+                    top - 0.3 * margin,
                     "lay on the cut piece: sides on its sides",
                 )
             ],
@@ -343,7 +346,7 @@ def _rim_pages(stem: str, first: Sheet, others: Sequence[Sheet]) -> list[Templat
             marks=marks,
             source=pieces[0].name,
             trims=[trim],
-            label_at=(float(label_at[0]), float(label_at[1]) + 0.25 * RIM_PAGE_MARGIN),
+            label_at=(float(label_at[0]), float(label_at[1]) + 0.25 * margin),
         )
         more = [Overlay(x.piece, source=x.name) for x in pieces[1:]]
         out.append(

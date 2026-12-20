@@ -3,6 +3,12 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Fixed: a **scale model's marks scale with its pieces**. The attachment-side ticks
+  (40 mm long and apart), the sewing directions' inset from their edge, a feed hole's
+  label offset, the merge distances of shared pieces' marks, and the DXF's match-mark
+  crosses and text heights were drawn at full-size distances on model pieces a few cm
+  across. They are now the full-size ones times the model's factor (at least 0.05). No
+  outline, seam length or calibration value changes; full-size output is unchanged.
 - Fixed: a **scale model's revolved shape is now cut from the full-size pieces scaled**.
   Its gores switched to a different development when their footprint rose less than the
   fixed 1 mm across them at model size (but more at full size), so their shape differed

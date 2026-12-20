@@ -504,3 +504,46 @@ def test_a_scaled_shape_is_cut_from_the_full_size_pieces_scaled(denominator: flo
     for a, b in zip(full.pieces, small.pieces, strict=True):
         height = float(np.ptp(a.finished[:, 1])) * k
         assert np.abs(a.finished * k - b.finished).max() <= 1e-4 * height, a.label
+
+
+def test_a_models_marks_are_the_full_size_marks_scaled(tmp_path: Path) -> None:
+    """A scale model's tick marks, sewing directions and match marks are the full-size
+    sheet's scaled, not drawn at their full-size distances (a 40 mm tick spacing or an
+    80 mm text inset on a piece a few cm across)."""
+    from ezdxf.filemanagement import readfile
+
+    from envelopelab.export.build_pack import write_dxf
+
+    model = ScaleModel(20.0)
+    surface = EnvelopeSurface.from_design(DESIGN)
+    prims = [
+        design_primitive(Dome("dome", Placement(3, 12.0, across=0.5), 1.0, 1.2, 16), surface),
+        design_primitive(Tube("tube", Placement(7, 10.0, lean_deg=20), 0.8, 0.3, 2.0), surface),
+        design_primitive(
+            Revolved("bulb", Placement(10, 11.0), ((0.4, 0.0), (0.7, 0.5), (0.0, 1.2))), surface
+        ),
+    ]
+    full, *_ = pack_sheets(DESIGN, prims)
+    scaled = scale_inputs(DESIGN, prims, None, [], model)
+    small, *_ = pack_sheets(scaled.design, scaled.primitives, mark_scale=model.mark_scale)
+    k = model.factor
+    want = {s.name: scale_sheet(s, k) for s in full}
+    got = {s.name: s for s in small}
+    assert set(want) == set(got)
+    for name, a in want.items():
+        b = got[name]
+        assert b.mark_scale == pytest.approx(k), name
+        assert len(a.ticks) == len(b.ticks), name
+        for x, y in zip(a.ticks, b.ticks, strict=True):
+            np.testing.assert_allclose(y, x, atol=1e-6, err_msg=name)
+        for field in ("texts", "marks"):
+            pairs = zip(getattr(a, field), getattr(b, field), strict=True)
+            for (xa, ya, ta), (xb, yb, tb) in pairs:
+                assert ta == tb and math.hypot(xa - xb, ya - yb) < 1e-6, (name, ta)
+    # The DXF's annotations shrink with the piece: a match mark's cross and text.
+    sheet = next(s for s in small if s.marks)
+    doc = readfile(write_dxf(sheet, tmp_path / "piece.dxf"))
+    cross = next(e for e in doc.modelspace().query("LINE[layer=='MARKS']"))
+    assert (cross.dxf.end - cross.dxf.start).magnitude == pytest.approx(20.0 * k)
+    text = next(e for e in doc.modelspace().query("TEXT[layer=='MARKS']"))
+    assert text.dxf.height == pytest.approx(25.0 * k)

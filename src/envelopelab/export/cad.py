@@ -135,10 +135,11 @@ def _add_sheet(d: Drawing, sheet: Sheet, dx: float, dy: float, marks: bool = Tru
     d.polyline("CUT", sheet.cut * MM + off, True)
     d.polyline("SEW", sheet.finished * MM + off, True)
     if marks:
+        arm = 10.0 * sheet.mark_scale  # mm: full size times the sheet's mark scale
         for x, y, _t in sheet.marks:
             c = np.array([x, y]) * MM + off
-            d.polyline("MARKS", np.array([c - (10, 0), c + (10, 0)]))
-            d.polyline("MARKS", np.array([c - (0, 10), c + (0, 10)]))
+            d.polyline("MARKS", np.array([c - (arm, 0), c + (arm, 0)]))
+            d.polyline("MARKS", np.array([c - (0, arm), c + (0, arm)]))
 
 
 def development(ctx: PackContext) -> Drawing:
@@ -148,6 +149,7 @@ def development(ctx: PackContext) -> Drawing:
     if not rows:
         return d
     widest = max(float(np.ptp(s.finished[:, 0])) for s in rows) * MM
+    ms = rows[0].mark_scale  # annotation sizes (mm) shrink with a scale model's pieces
     marks: dict[tuple[int, str], list[Sheet]] = {}
     for s in ctx.sheets:
         if s.kind == "marking":
@@ -170,9 +172,11 @@ def development(ctx: PackContext) -> Drawing:
                     ring = np.column_stack((cx + r * np.cos(t), cy + r * np.sin(t))) * MM + off
                     d.polyline("FEATURE", ring, True)
             if g == 1:
-                d.text("LABEL", x0 - widest * 0.7, y + s.finished_size[1] * MM / 2, 120, letter)
+                d.text(
+                    "LABEL", x0 - widest * 0.7, y + s.finished_size[1] * MM / 2, 120 * ms, letter
+                )
             y += s.finished_size[1] * MM
-        d.text("LABEL", x0 - 60, -300, 160, str(g))
+        d.text("LABEL", x0 - 60 * ms, -300 * ms, 160 * ms, str(g))
     return d
 
 
@@ -190,7 +194,8 @@ def templates_grid(sheets: Sequence[Sheet], columns: int = 6) -> Drawing:
         dy = -row * cell_h - lo[1]
         _add_sheet(d, s, dx, dy)
         label = f"{s.piece.upper()}  CUT {s.cut_count}"
-        d.text("LABEL", col * cell_w, -row * cell_h - 150, 90, label)
+        ms = s.mark_scale
+        d.text("LABEL", col * cell_w, -row * cell_h - 150 * ms, 90 * ms, label)
     return d
 
 

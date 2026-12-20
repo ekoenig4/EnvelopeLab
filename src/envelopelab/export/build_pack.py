@@ -162,6 +162,11 @@ class Sheet:
     template_cut : ndarray, optional
         Of the deepest piece of a standardized group: the template's cut outline, the
         union of every piece's cut outline laid on it (m; None: its own cut outline).
+    mark_scale : float
+        Scale of the sheet's drawn marks against their full-size sizes, dimensionless: 1
+        full size; a scale model's
+        :attr:`~envelopelab.export.scale_model.ScaleModel.mark_scale`, so its ticks,
+        text offsets, merge distances and DXF annotations shrink with its pieces.
     """
 
     name: str
@@ -186,6 +191,7 @@ class Sheet:
     motion: Any = field(default=None, repr=False)
     trimmed: bool = False
     template_cut: FloatArray | None = field(default=None, repr=False)
+    mark_scale: float = 1.0
 
     @property
     def turned_over(self) -> bool:
@@ -531,6 +537,7 @@ def primitive_sheets(
     hole_hem: float = 0.0,
     hole_tape: str = "",
     group: str | None = None,
+    mark_scale: float = 1.0,
 ) -> list[Sheet]:
     """Sheets of a placed primitive: its skin pieces and its envelope marking sheets.
 
@@ -570,9 +577,11 @@ def primitive_sheets(
 
             # Each top-tier piece's top is sewn between two ticks (ADR-0068).
             edges.update(tip_edges(piece.finished, piece.seam_points))
-        texts, notes = _piece_directions(piece, own, skin, design.primitive.pieces, tip, name)
+        texts, notes = _piece_directions(
+            piece, own, skin, design.primitive.pieces, tip, name, mark_scale
+        )
         ticks = [
-            np.vstack([pt, pt + TICK_LENGTH * (piece.finished.mean(axis=0) - pt) / d])
+            np.vstack([pt, pt + mark_scale * TICK_LENGTH * (piece.finished.mean(axis=0) - pt) / d])
             for pt in (np.asarray(q, dtype=np.float64) for q in piece.seam_points)
             if (d := float(np.linalg.norm(piece.finished.mean(axis=0) - pt))) > 0.0
         ]
@@ -610,7 +619,7 @@ def primitive_sheets(
         texts = [
             (
                 h.centre_xy[0],
-                h.centre_xy[1] + h.radius + 0.04,
+                h.centre_xy[1] + h.radius + HOLE_TEXT_OFFSET * mark_scale,
                 _hole_text(h.radius, hole_hem, hole_tape),
             )
             for h in here
@@ -643,7 +652,7 @@ def primitive_sheets(
                 hole_cuts=[
                     (h.centre_xy[0], h.centre_xy[1], max(h.radius - hole_hem, 0.0)) for h in here
                 ],
-                ticks=[tick for line in lines for tick in _side_ticks(line, inside)],
+                ticks=[tick for line in lines for tick in _side_ticks(line, inside, mark_scale)],
                 texts=texts,
                 note=f"mark {name} on this panel before assembly",
                 notes=notes,
@@ -662,7 +671,8 @@ def default_hole_hem(design: DesignDocument) -> tuple[float, str]:
     return 2.0 * tape.width, tape.tape_class
 
 
-#: Spacing and length of the ticks on the shape's side of a footprint line, m.
+#: Spacing and length of the ticks on the shape's side of a footprint line, m (full size;
+#: times :attr:`Sheet.mark_scale`).
 TICK_SPACING = 0.15
 TICK_LENGTH = 0.04
 #: How far a direction is placed inside a piece from the edge it names, m (at most
@@ -671,6 +681,8 @@ TICK_LENGTH = 0.04
 TEXT_INSET = 0.08
 #: Largest share of the way from an edge to the piece's centre a direction is moved in.
 TEXT_INSET_SHARE = 0.4
+#: How far above a feed hole its text is placed, m (full size; source: assumed).
+HOLE_TEXT_OFFSET = 0.04
 
 
 def _short(label: str, name: str) -> str:
@@ -708,8 +720,9 @@ def _inside_sign(design: PrimitiveDesign) -> float:
     return 1.0 if area > 0.0 else -1.0
 
 
-def _side_ticks(line: FloatArray, sign: float) -> list[FloatArray]:
-    """Short ticks every :data:`TICK_SPACING` on the ``sign`` side (+1 left) of a line."""
+def _side_ticks(line: FloatArray, sign: float, scale: float = 1.0) -> list[FloatArray]:
+    """Short ticks every :data:`TICK_SPACING` on the ``sign`` side (+1 left) of a line,
+    spacing and length times the mark ``scale`` (:attr:`Sheet.mark_scale`)."""
     pts = np.asarray(line, dtype=np.float64)
     seg = np.diff(pts, axis=0)
     lengths = np.linalg.norm(seg, axis=1)
@@ -717,14 +730,15 @@ def _side_ticks(line: FloatArray, sign: float) -> list[FloatArray]:
         return []
     arc = np.concatenate([[0.0], np.cumsum(lengths)])
     out = []
-    for at in np.arange(0.5 * TICK_SPACING, arc[-1], TICK_SPACING):
+    spacing = TICK_SPACING * scale
+    for at in np.arange(0.5 * spacing, arc[-1], spacing):
         k = min(int(np.searchsorted(arc, at, side="right")) - 1, len(seg) - 1)
         if lengths[k] <= 0.0:
             continue
         d = seg[k] / lengths[k]
         p = pts[k] + (at - arc[k]) * d
         normal = sign * np.array([-d[1], d[0]])
-        out.append(np.vstack([p, p + TICK_LENGTH * normal]))
+        out.append(np.vstack([p, p + TICK_LENGTH * scale * normal]))
     return out
 
 
@@ -735,11 +749,12 @@ def _piece_directions(
     m: int,
     tip: Sequence[Any],
     name: str,
+    scale: float = 1.0,
 ) -> tuple[list[tuple[float, float, str]], list[str]]:
     """What every edge of a skin piece is sewn to: texts placed on the piece, and notes.
 
     ``skin`` holds the gores or panels by (tier, index round the axis); ``m`` is the
-    number round the axis.
+    number round the axis; ``scale`` the mark scale (:attr:`Sheet.mark_scale`).
     """
     centre = piece.finished.mean(axis=0)
     tiers = len(skin) // m
@@ -749,7 +764,7 @@ def _piece_directions(
         mid = pts[len(pts) // 2]
         toward = centre - mid
         norm = float(np.linalg.norm(toward))
-        inset = min(TEXT_INSET, TEXT_INSET_SHARE * norm)
+        inset = min(TEXT_INSET * scale, TEXT_INSET_SHARE * norm)
         p = mid + (inset * toward / norm if norm > 0.0 else 0.0)
         return float(p[0]), float(p[1])
 
@@ -763,7 +778,7 @@ def _piece_directions(
             for k, mid in enumerate(_between(piece.finished, piece.seam_points)):
                 inward = centre - mid
                 norm = float(np.linalg.norm(inward))
-                inset = min(0.6 * TEXT_INSET, TEXT_INSET_SHARE * norm)
+                inset = min(0.6 * TEXT_INSET * scale, TEXT_INSET_SHARE * norm)
                 p = mid + (inset * inward / norm if norm > 0.0 else 0.0)
                 label = _short(skin[(tiers - 1, k % m)].label, name)
                 texts.append((float(p[0]), float(p[1]), label))
@@ -791,7 +806,7 @@ def _piece_directions(
     elif tip and len(top) > 1:
         texts.append((*at(top), "TOP: sew to the tip disc"))
     elif len(top):
-        drop = min(TEXT_INSET, TEXT_INSET_SHARE * max(float(top[0][1] - centre[1]), 0.0))
+        drop = min(TEXT_INSET * scale, TEXT_INSET_SHARE * max(float(top[0][1] - centre[1]), 0.0))
         texts.append((float(top[0][0]), float(top[0][1]) - drop, f"APEX of {name}"))
     panels = sorted({(mk.gore, mk.row) for mk in own_marks})
     if panels:
@@ -1268,11 +1283,12 @@ def shared_sheet(first: Sheet, others: Sequence[Sheet]) -> Sheet:
 
     # A standardized group's rim marks lie on each piece's own rim line: they are drawn on
     # its rim page (ADR-0067), not on the template.
+    scale = first.mark_scale
     marks = _merged(
         [placed(s, [] if s.trimmed or s.template_cut is not None else s.marks) for s in every],
-        SHARED_MARK_MERGE,
+        SHARED_MARK_MERGE * scale,
     )
-    texts = _merged([placed(s, s.texts) for s in every], SHARED_TEXT_MERGE)
+    texts = _merged([placed(s, s.texts) for s in every], SHARED_TEXT_MERGE * scale)
     many = [(x, y, t) for x, y, t in texts if len(set(t.split(" / "))) > SHARED_TEXT_PIECES]
     if many:  # too many pieces to name at one place: each piece's directions in the notes
         texts = [
@@ -1282,7 +1298,7 @@ def shared_sheet(first: Sheet, others: Sequence[Sheet]) -> Sheet:
     for s in every:
         for tick in s.ticks:
             t = moved(s, tick)
-            if not any(float(np.linalg.norm(t - u)) < SHARED_MARK_MERGE for u in ticks):
+            if not any(float(np.linalg.norm(t - u)) < SHARED_MARK_MERGE * scale for u in ticks):
                 ticks.append(t)
     shapes = list(dict.fromkeys(s.name.rsplit("-", 1)[0] for s in every))
     trimmed = [s for s in every if s.trimmed]
@@ -1374,7 +1390,7 @@ def envelope_seam_pairs(sheets: Sequence[Sheet]) -> list[SeamPair]:
 
 def _cal_origin(sheet: Sheet) -> tuple[float, float]:
     lo = sheet.cut.min(axis=0)
-    return float(lo[0]), float(lo[1]) - 0.06
+    return float(lo[0]), float(lo[1]) - 0.06 * sheet.mark_scale
 
 
 def write_dxf(sheet: Sheet, path: str | Path) -> Path:
@@ -1411,12 +1427,18 @@ def write_dxf(sheet: Sheet, path: str | Path) -> Path:
     msp.add_lwpolyline(pts(sheet.finished), close=True, dxfattribs={"layer": "SEW"})
     for e, line in sheet.edges.items():
         msp.add_lwpolyline(pts(line), dxfattribs={"layer": f"EDGE_{e.upper()}"})
+    # Annotation sizes (mm) are full size times the sheet's mark scale (a model's are
+    # smaller with its pieces).
+    ms = sheet.mark_scale
     for x, y, text in sheet.marks:
         c = (x * MM, y * MM)
-        msp.add_line((c[0] - 10, c[1]), (c[0] + 10, c[1]), dxfattribs={"layer": "MARKS"})
-        msp.add_line((c[0], c[1] - 10), (c[0], c[1] + 10), dxfattribs={"layer": "MARKS"})
+        arm, off = 10.0 * ms, 12.0 * ms
+        msp.add_line((c[0] - arm, c[1]), (c[0] + arm, c[1]), dxfattribs={"layer": "MARKS"})
+        msp.add_line((c[0], c[1] - arm), (c[0], c[1] + arm), dxfattribs={"layer": "MARKS"})
         msp.add_text(
-            text, height=25.0, dxfattribs={"layer": "MARKS", "insert": (c[0] + 12, c[1] + 12)}
+            text,
+            height=25.0 * ms,
+            dxfattribs={"layer": "MARKS", "insert": (c[0] + off, c[1] + off)},
         )
     for line in sheet.lines:
         msp.add_lwpolyline(pts(line), dxfattribs={"layer": "ATTACH"})
@@ -1429,22 +1451,24 @@ def write_dxf(sheet: Sheet, path: str | Path) -> Path:
         (ax, ay), (bx, by) = seg * MM
         msp.add_line((ax, ay), (bx, by), dxfattribs={"layer": "ATTACH_SIDE"})
     for x, y, text in sheet.texts:  # centred on their point
-        msp.add_text(text, height=25.0, dxfattribs={"layer": "NOTES"}).set_placement(
+        msp.add_text(text, height=25.0 * ms, dxfattribs={"layer": "NOTES"}).set_placement(
             (x * MM, y * MM), align=TextEntityAlignment.MIDDLE_CENTER
         )
     lo, hi = sheet.finished.min(axis=0), sheet.finished.max(axis=0)
     cx, cy = 0.5 * (lo[0] + hi[0]) * MM, 0.5 * (lo[1] + hi[1]) * MM
     g = 0.25 * (hi[1] - lo[1]) * MM
     msp.add_line((cx, cy - g), (cx, cy + g), dxfattribs={"layer": "GRAIN"})
-    msp.add_line((cx, cy + g), (cx - 15, cy + g - 40), dxfattribs={"layer": "GRAIN"})
-    msp.add_line((cx, cy + g), (cx + 15, cy + g - 40), dxfattribs={"layer": "GRAIN"})
+    msp.add_line((cx, cy + g), (cx - 15 * ms, cy + g - 40 * ms), dxfattribs={"layer": "GRAIN"})
+    msp.add_line((cx, cy + g), (cx + 15 * ms, cy + g - 40 * ms), dxfattribs={"layer": "GRAIN"})
     colour = sheet.colour_line()
     lines = [sheet.header()] + ([colour] if colour else [])
     lines += ([sheet.note] if sheet.note else []) + sheet.notes
     # Header first (also the first LABEL text, which the QA reads), the notes under it.
     for k, text in enumerate(lines):
-        y = (hi[1] + 0.08) * MM + 45 * (len(lines) - 1 - k)
-        msp.add_text(text, height=30.0, dxfattribs={"layer": "LABEL", "insert": (lo[0] * MM, y)})
+        y = (hi[1] + 0.08 * ms) * MM + 45 * ms * (len(lines) - 1 - k)
+        msp.add_text(
+            text, height=30.0 * ms, dxfattribs={"layer": "LABEL", "insert": (lo[0] * MM, y)}
+        )
     width = float(sheet.cut[:, 0].max() - sheet.cut[:, 0].min())
     length, tick = calibration(width)
     x0, y0 = _cal_origin(sheet)
@@ -1763,6 +1787,7 @@ def export_build_pack(
         colours,
         overlays,
         standardize,
+        1.0 if scale_model is None else scale_model.mark_scale,
     )
     if scale_model is not None:
         roll_width = scale_model.printable[0]
@@ -1896,9 +1921,11 @@ def pack_sheets(
     colours: PanelColours | None = None,
     overlays: Sequence[OverlaySpec] = (),
     standardize: Collection[str] = (),
+    mark_scale: float = 1.0,
 ) -> tuple[list[Sheet], list[SeamPair], list[Any]]:
     """Every sheet of a build pack at full size, the seam pairs between them and the
-    overlay layouts (:func:`export_build_pack`, whose parameters these are).
+    overlay layouts (:func:`export_build_pack`, whose parameters these are; and
+    ``mark_scale``, :attr:`Sheet.mark_scale`, 1 full size).
 
     Returns
     -------
@@ -1926,7 +1953,7 @@ def pack_sheets(
         name = p.primitive.name
         fabric = skin_fabric if isinstance(skin_fabric, str) else skin_fabric.get(name, "skin")
         group = (groups or {}).get(name)
-        sheets += primitive_sheets(p, fabric, marking_allowance, hem, hole_tape, group)
+        sheets += primitive_sheets(p, fabric, marking_allowance, hem, hole_tape, group, mark_scale)
         pairs += primitive_seam_pairs(p)
     layouts: list[Any] = []
     if overlays:
@@ -1946,6 +1973,8 @@ def pack_sheets(
         more, more_pairs, layouts = overlay_pack(overlays, surface, fabric_of)
         sheets += more
         pairs += more_pairs
+    for sheet in sheets:
+        sheet.mark_scale = float(mark_scale)
     gores = design.gores.count if design.gores is not None else 0
     sheet_colours(sheets, colours, gores, primitives)
     standardize_pieces(sheets, standardize)
