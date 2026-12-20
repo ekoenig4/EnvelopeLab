@@ -117,6 +117,7 @@ OWNED: dict[tuple[str, ...], str] = {
     ("gores", "construction"): "Gore editor",
     ("gores", "profile_interpolation"): "Gore editor",
     ("gores", "profile_segments"): "Gore editor",
+    ("gores", "profile_handles"): "Gore editor",
     ("zones",): "Materials panel",
 }
 

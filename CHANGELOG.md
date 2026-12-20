@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 - Changed: template and nested-sheet **labels are placed so they never overlap and stay
-  legible** (ADR-0063, ADR-0064): every label inside its piece where it can, clear of
+  legible** (ADR-0083, ADR-0084): every label inside its piece where it can, clear of
   every drawn line and other label, at least 8 pt. When a piece has no room for its
   essentials (header, notes, title, calibration lines, warp arrow), they go in one small
   label block that may hang over the cut line, placed to hang out as little as it can,
@@ -15,7 +15,7 @@ All notable changes to this project will be documented in this file.
   larger by the part of the block that hangs out.
 - Fixed: nesting a piece whose label area lies left of its outline could place a
   neighbour on the piece (the outline's skyline profile slid to the area's left edge).
-- Added: **nested roll sheets** for the build pack (ADR-0062). *Nest pieces on shared
+- Added: **nested roll sheets** for the build pack (ADR-0082). *Nest pieces on shared
   roll sheets* in the export dialog (or `export_build_pack(..., nest=NestSettings())`)
   also writes `<name>-nested-roll.pdf`: every 1:1 template laid several to a page across
   the full roll width (pages up to 5 m, pieces 10 mm apart, tapered pieces interlocked
@@ -24,6 +24,136 @@ All notable changes to this project will be documented in this file.
   their own page and are listed. The per-piece templates are unchanged; the output QA
   checks the nested sheets (every piece once, on the sheet, the gap kept). No pattern or
   result changes.
+- Fixed: on macOS running a simulation a second time could crash the app inside the
+  mesher (Gmsh), which was restarted on a background thread. Gmsh now starts once, when
+  the window opens, and stays running. Background threads also get a 32 MB stack
+  instead of macOS's 512 KB default.
+- Added: **manual panel outlines shaped by their side with anchors** (project format 17,
+  ADR-0081): *Shape the side with anchors* under the selected row in the pattern editor.
+  You shape the right side with anchors and tangent handles; the left side mirrors it, so
+  both gore seams keep one length. Point overrides and generated outlines are unchanged.
+- Added: **appliqué and crown-cap outlines with anchors and handles** (project format 16,
+  ADR-0080): choose *Anchors and handles* as an overlay's outline or as a cap shape. The
+  present outline is converted and looks the same, then you shape it in the shared curve
+  editor. A symmetric polygon keeps its mirror axes. Files without curve outlines are
+  stored as before.
+- Added: the envelope profile can be drawn with **anchors and handles** (design schema 10,
+  ADR-0079): choose *Anchors and handles* under *Profile between points*. Your current
+  spline is kept exactly. Drag the tangent handles of the selected points, set a point
+  smooth, symmetric or corner in the table or from its right-click menu, and make a span
+  straight or curved. The locks, rows, references and point tools keep working. Designs
+  in the other modes are unchanged.
+- Added: **basic shapes** for revolved profiles (ADR-0078): start a profile from a circle
+  (ball), ellipse, triangle (cone), rectangle (cylinder) or teardrop of the sizes you give,
+  or shape the selection: a ball, ellipsoid, cone point or flat top from the selected anchor
+  to the axis, or a straight line or arc of a radius between two neighbouring anchors.
+- Added: **Add anchor** and **Delete anchor** buttons in the curve editor, and *Add anchor
+  here* / *Delete anchor* in its right-click menu (double-click and the Delete key still
+  work).
+- Added: zoom and pan in every profile editor (envelope profile, revolved shape points
+  and anchors): the wheel zooms about the pointer, a middle drag pans, + / − zoom, and F,
+  the Fit button or a double click on empty space shows the whole profile. Edits no longer
+  refit a zoomed view.
+- Added: revolved special shapes can be edited as **anchors and tangent handles** (project
+  format 15, ADR-0076, ADR-0077): **Convert to anchors** in the Profile tab fits the
+  profile within a tolerance (a 32-point antenna becomes about 10 anchors within 1 mm) and
+  shows the new shared curve editor (drag anchors or handles, soft selection, insert,
+  delete, smooth / symmetric / corner anchors, straight or curved spans, simplify, scale,
+  rotate, curvature comb). Splits and concave parts work on it; **Back to points**
+  reverses it. Shapes not converted are unchanged.
+- Added: the profile editor finds the **concave parts** of a revolved shape's outline
+  (where it curves away from the axis, such as the neck between a stalk and a ball;
+  ADR-0075): drawn over the outline, their start, sharpest point and end listed with % of
+  the profile, radius and height, and **Put a split at the selected point** puts a
+  horizontal split exactly there; a dragged split snaps onto those points.
+- Fixed: an appliqué outline corner next to the centre of a symmetric polygon is moved onto
+  one mirror axis only (it was moved onto both, up to 1.75 mm instead of at most 1 mm).
+- Added: **Delete version…** in the History panel's Versions tab removes a committed
+  version from the project (asks first; logged in the provenance; the current design is
+  unchanged).
+- Changed: the build pack prints each envelope panel once (pack format 8, ADR-0074): the
+  special shapes', feed holes' and overlays' markings of every gore are drawn on the
+  row's template, each labelled with its shape and gore, instead of a full extra copy of
+  the panel per gore. Every template now reads in black and white: each marking has its
+  own line pattern and match-mark symbol, the sew line is dotted, trim lines are heavy
+  dash-dot, dimension lines have end ticks, and the legend names lines by pattern.
+- Added: scale-model packs can split pieces larger than the paper across several sheets
+  (pack format 7, ADR-0073): tick *Split pieces larger than the paper across several
+  sheets* and print a larger model on the same paper. Sheets overlap by 10 mm with dashed
+  join lines and crosses; each has its own header, calibration lines and sheet number.
+- Changed: special shapes, overlays and symmetry axes keep their place on the balloon when
+  the envelope's gore count, size or profile changes (ADR-0072): each keeps its share of
+  the turn round the axis and of the tape from the mouth, in the same undo step. Before,
+  they kept their gore number and their tape position in metres.
+- Changed: a special shape's extra feed holes are placed from its base point (m round the
+  envelope and up the tape, project format 14, ADR-0071), so moving the shape, its group
+  or its mirror twin carries them. Older projects have their holes converted where they
+  were; the holes table shows where each lands on the envelope.
+- Added: a horizontal split can follow a **circle**, **the footprint**, or a **custom**
+  line set by its height at every seam (project format 13, ADR-0070), for revolved and
+  mesh shapes, chosen in the splits table. A leaning shape can now be split low down (a
+  20° dome at 10 % of its profile, refused as a circle). Patterns, checks, simulation,
+  3D view, sewing guide and build pack follow the line; circle splits are unchanged.
+- Added: mesh-form special shapes can be split across into tiers, like revolved profiles
+  (ADR-0069): **Add split** in the layout tab cuts every panel by a plane square to the
+  shape's axis, in per cent of its height (pieces `P3A`, `P3B`, ...). The patterns, checks,
+  simulation, 3D view, sewing guide and build pack follow; a split below the footprint or
+  into the cap is refused with the allowed range.
+- Changed: each special shape's `<shape>-build.pdf` is now a **sewing guide** (ADR-0068):
+  a cut table (which template each piece is cut from, as printed or turned over, and its
+  rim page), a seam map (every piece flat with every edge numbered), and every seam in
+  order naming both edges and where to start. Its steps are followed virtually on the
+  pieces' edges and the guide says VERIFIED only when they sew one skin open only at the
+  rim; the pack's QA repeats the check. The picture instructions cite the same seam
+  numbers.
+- Added: **Standardize panels in the build pack**, a special-shape setting (project format
+  12, ADR-0067). The rim gores that differ only where the rim crosses the curved envelope
+  are cut from one template (the deepest, cut along all their outlines), and each rim is
+  marked from a small *mark only* rim page and trimmed. A 10-gore antenna and its mirror
+  twin print one rim template and ten rim pages instead of ten 3 m templates. The shape and its
+  simulation are unchanged.
+- Changed: template pages print up to eight note lines (was three), the legend below them.
+- Changed: identical special-shape skin pieces share one printed template (pack format
+  6, ADR-0066). Pieces whose outlines agree within 1 mm when moved, turned or turned over
+  are cut from one PDF in `print/`: a mirrored appendage's pieces from its twin's
+  templates turned over, and the mirror pairs of a symmetric shape. The page gives the
+  total cut count, lists every piece and carries every piece's marks and sewing
+  directions. A 6-gore ear and its mirror print 7 templates instead of 14; the QA
+  re-measures every shared piece from the DXFs.
+- Changed: the 3D view turns with the mouse as the build pack's 3D page does. The balloon
+  turns about its vertical axis and tilts, but never rolls, so it no longer slowly tips
+  away from upright. It turns 0.01 rad per pixel (faster than before), the right button
+  pans (it used to zoom), and a drag is drawn once per pass of the event loop, so the
+  view keeps up with the mouse on a slow renderer.
+- Fixed: a scale model's 3D page now has every object and Shape of the application's 3D
+  view, scaled: the inflated preview and CalculiX envelope and special shapes, and the
+  overlays (it drew only the scaled design). Analysis colours are left out (they do not
+  scale); each inflated Shape's banner says it is the full-size run's shape (ADR-0065).
+- Fixed: the build pack's 3D page draws the seams of the inflated envelope and special
+  shapes, the envelope's panel details and the symmetry axes, as the 3D view does.
+- Changed: a build pack's printable 1:1 templates are in their own folder, `print/`, and
+  nothing else is: send that folder to the printer. Pack format 5 (ADR-0064); the index,
+  the documents and the QA give the new paths.
+- Changed: the build pack's 3D page works like the application's 3D view: a **Shape**
+  choice (Designed, Inflated (preview), Inflated (CalculiX), as the project has them;
+  opening on the one the view showed) and an **Objects** list that turns the envelope,
+  each special shape, each overlay and the rigging on and off. The special shapes are now
+  always drawn (inflated when the run solved them, else as designed, and their row says
+  so). Each Shape has its run's banner. Viewer format 2.
+- Added: **scale-model packs**. *Scale model* in **File ▸ Export build pack…** writes a
+  1:n model of the envelope, its special shapes and overlays: every length of the design
+  divided by n, every piece whole on one sheet (US Letter, Legal, Tabloid, A4, A3, a
+  custom width x height, or a maximum width of any length; turned to fit), and every
+  document of the full-size pack at model size except the lift charts. Weights, loads,
+  strengths, lift and factors of safety are printed *n/a (scale model)*. **Fit to paper**
+  finds the largest whole-number scale at which every piece fits; pieces that do not fit
+  are named in the dialog and marked in red on their pages. The seam allowance is set at
+  model size (default 5 mm) or scaled with the piece, and the dialog shows the model's
+  volume, height and width. `index.json` gains `scale_model` (`null` for full-size
+  packs; ADR-0062, ADR-0063). Full-size results are unchanged; documents print values
+  under 10 mm to 0.1 mm, under a foot to 0.1 in and volumes under 100 m³ to three
+  significant figures, and on pieces under 0.4 m the blue dimension lines' inset scales
+  with the piece.
 - Added: the crown temperature limit of the lift charts can be set per project in the
   Lift charts tab (*Crown temperature limit*, with its source tag). By default it is still
   the lowest service temperature of the design's fabrics (120 °C *assumed* when a fabric

@@ -174,7 +174,7 @@ def test_version_8_designs_load_as_whole_panels() -> None:
     raw["meta"]["content_hash"] = None
     raw["meta"]["content_hash"] = _raw_hash(raw)  # written by a version-8 EnvelopeLab
     loaded = load_design_document(json.dumps(raw))
-    assert loaded.schema_version == 9
+    assert loaded.schema_version == 10
     assert not any(r.half_gore for r in loaded.gores.panel_rows)  # type: ignore[union-attr]
 
 

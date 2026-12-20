@@ -1,4 +1,4 @@
-"""Nesting 1:1 template pieces on shared sheets of the print roll (ADR-0062).
+"""Nesting 1:1 template pieces on shared sheets of the print roll (ADR-0082).
 
 The template PDFs give every piece a page of its own (ADR-0038), so a pack prints as
 many sheets as it has pieces and the roll between narrow pieces is wasted. With nesting

@@ -1,11 +1,11 @@
-# ADR-0064: Label blocks may hang past the cut line
+# ADR-0084: Label blocks may hang past the cut line
 
 - Status: Accepted
 - Date: 2026-12-20
-- Supersedes: ADR-0063 in part (the label band under the piece)
+- Supersedes: ADR-0083 in part (the label band under the piece)
 
 ## Context
-ADR-0063 places every label inside the piece's cut outline and stacks what does not fit
+ADR-0083 places every label inside the piece's cut outline and stacks what does not fit
 in a band under the piece. The program has to lay out text on any shape a builder
 designs: thin gores, discs, special-shape panels. On those the essentials (header,
 notes, title, both calibration lines, warp arrow) often do not all fit, and then the
@@ -14,7 +14,7 @@ wide as the piece. Builders asked for one smallest box of text that may hang out
 panel when it does not fit inside.
 
 ## Decision
-* Placement inside the piece (ADR-0063) is tried first, unchanged. If any essential does
+* Placement inside the piece (ADR-0083) is tried first, unchanged. If any essential does
   not fit, that pass is undone. The calibration lines and the warp arrow are tried inside
   again first, then the feature labels (match-mark numbers, sewing notes, dimension
   values). Everything else essential goes in one **label block**:
@@ -38,7 +38,7 @@ panel when it does not fit inside.
   unbroken through it.
 * The page stream still marks the block `%LABELS x0 y0 x1 y1`. The output QA accepts text
   in the block that crosses a drawn line, but it must still be at least 8 pt and overlap
-  no other text. Text outside the block is checked as before (ADR-0063).
+  no other text. Text outside the block is checked as before (ADR-0083).
 * Nesting keeps the block clear of other pieces like the outline. The nesting skyline now
   measures a piece's outline columns from a frame that starts a whole number of columns
   left of the outline. Before, a block left of the outline slid the outline's profile

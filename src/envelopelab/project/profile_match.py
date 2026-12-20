@@ -380,8 +380,8 @@ def control_point_stations(design: DesignDocument) -> FloatArray:
 
 
 SEGMENTS_REFUSAL = (
-    "a segment profile (lines, arcs and curves) cannot follow a solved line: set "
-    "'Profile between points' to Spline or Straight segments first"
+    "a segment profile (lines, arcs and curves) or an anchor profile cannot follow a "
+    "solved line: set 'Profile between points' to Spline or Straight segments first"
 )
 
 

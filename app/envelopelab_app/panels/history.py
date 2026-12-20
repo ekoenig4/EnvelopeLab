@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
     QPushButton,
     QTabWidget,
     QVBoxLayout,
@@ -42,6 +43,10 @@ class HistoryPanel(QWidget):
         commit.clicked.connect(self._commit)
         checkout = QPushButton("Check out")
         checkout.clicked.connect(self._checkout)
+        remove = QPushButton("Delete version…")
+        remove.setObjectName("deleteVersion")
+        remove.setToolTip("Remove the selected committed version from the project (asks first)")
+        remove.clicked.connect(self._delete_version)
 
         snap_page = QWidget()
         snap_layout = QVBoxLayout(snap_page)
@@ -56,6 +61,7 @@ class HistoryPanel(QWidget):
         row2 = QHBoxLayout()
         row2.addWidget(commit)
         row2.addWidget(checkout)
+        row2.addWidget(remove)
         version_layout.addLayout(row2)
         tabs = QTabWidget()
         tabs.addTab(self.history, "Undo history")
@@ -107,9 +113,13 @@ class HistoryPanel(QWidget):
             )
             item.setData(Qt.ItemDataRole.UserRole, snap.name)
             self.snapshots.addItem(item)
+        kept = {v.version_id for v in session.project.versions}
         for version in session.project.versions:
+            parent = version.parent_id
+            if parent is not None and parent not in kept and parent.startswith("v"):
+                parent += " (removed)"
             item = QListWidgetItem(
-                f"{version.version_id} ← {version.parent_id}: {version.message} "
+                f"{version.version_id} ← {parent}: {version.message} "
                 f"({version.created:%Y-%m-%d %H:%M})"
             )
             item.setData(Qt.ItemDataRole.UserRole, version.version_id)
@@ -154,6 +164,25 @@ class HistoryPanel(QWidget):
         message, ok = QInputDialog.getText(self, "Commit version", "Version message:")
         if ok:
             session.commit_version(message.strip() or "(no message)")
+
+    def _delete_version(self, confirm: bool = True) -> bool:
+        """Remove the selected committed version after asking (``confirm`` False: no
+        question, for tests). Returns whether it was removed."""
+        version = self._selected(self.versions)
+        session = self.controller.session
+        if version is None or session is None:
+            return False
+        if confirm:
+            answer = QMessageBox.question(
+                self,
+                "Delete version",
+                f"Delete version {version} from the project? This cannot be undone "
+                "(the current design is not changed).",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return False
+        session.delete_version(version)
+        return True
 
     def _checkout(self) -> None:
         version = self._selected(self.versions)

@@ -121,6 +121,14 @@ bottom; a difference above 3 mm (AGENTS.md default) is an error. The build pack 
 override as the sewn outline (cut outline = mitred offset by the allowance), so the seam
 audit of the [pattern import](virtual-sewing.md) sees the same mismatch.
 
+An override shaped by its side (ADR-0081) stores the right side as an open anchor curve
+(see [anchor curves](curves.md)) from the bottom-right corner to the top-right corner.
+Its polygon is the curve drawn with 24 points per span, \( (x_i, y_i) \), followed by
+\( (-x_i, y_i) \) in reverse, so the left side's length equals the right side's and the
+vertical seam cannot mismatch; the top and bottom edges are \( 2x \) of the top and
+bottom anchors. A generated side becomes anchors by fitting `row.right_edge` within
+0.5 mm (the corners are kept exactly).
+
 ## Where a number acts
 
 `envelopelab.project.highlight.hint_highlight(design, key)` maps a hint key to lines on

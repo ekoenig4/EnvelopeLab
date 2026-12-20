@@ -12,7 +12,8 @@ flying-wire and turning-vent placement, row zones, crown and centre rings, scoop
 ``docs/adr/ADR-0010-rigging-schema-v2.md`` and ``ADR-0011``), 3 (gore loft, the lobe
 bulge of the fabric between load tapes; ``docs/adr/ADR-0014-gore-loft.md``), 4 (gore
 construction: flat-chord gores with seam bows or a crest loft, linear profiles, panel
-zones; ``docs/adr/ADR-0021-flat-chord-gores.md``).
+zones; ``docs/adr/ADR-0021-flat-chord-gores.md``) and 10 (anchor profiles: tangent
+handles at the profile's control points; ``docs/adr/ADR-0079-envelope-profile-anchors.md``).
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-CURRENT_SCHEMA_VERSION = 9
+CURRENT_SCHEMA_VERSION = 10
 
 SourceTagName = Literal["datasheet", "measured", "assumed"]
 
@@ -77,6 +78,34 @@ class ProfileSegment(BaseModel):
     kind: Literal["line", "arc", "curve"] = "curve"
     bulge: float = Field(default=0.0, ge=-5.0, le=5.0)
     smooth: bool = True
+
+
+class ProfileHandles(BaseModel):
+    """The tangent handles at one control point of an anchor profile
+    (``profile_interpolation: anchors``; :mod:`envelopelab.curves`, ADR-0079).
+
+    Attributes
+    ----------
+    handle_in, handle_out : (float, float)
+        The handles towards the previous and the next control point, relative to the
+        point, (radius, height) m; (0, 0) is no handle. The first point's ``handle_in``
+        and the last point's ``handle_out`` are not used.
+    kind : {"smooth", "symmetric", "corner"}
+        How the two handles are tied: in line (the profile has no kink there), in line
+        and of equal length, or free (a corner).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    handle_in: tuple[float, float] = (0.0, 0.0)
+    handle_out: tuple[float, float] = (0.0, 0.0)
+    kind: Literal["smooth", "symmetric", "corner"] = "smooth"
+
+    @model_validator(mode="after")
+    def validate_finite(self) -> ProfileHandles:
+        if not all(math.isfinite(v) for v in (*self.handle_in, *self.handle_out)):
+            raise ValueError("profile handles must be finite")
+        return self
 
 
 class PanelRow(BaseModel):
@@ -253,7 +282,9 @@ class GoreSpec(BaseModel):
     ``profile_interpolation`` is ``"segments"`` when ``profile_segments`` gives, for every
     span between consecutive control points, a line, an arc or a smooth curve and whether
     the joint at its start is smooth (:mod:`envelopelab.geometry.profile_segments`), or
-    ``profile_interpolation`` is ``"spline"`` (parametric cubic spline through the control
+    ``"anchors"`` when ``profile_handles`` gives every control point its tangent handles
+    (cubic Bézier spans, :mod:`envelopelab.curves`), or ``profile_interpolation`` is
+    ``"spline"`` (parametric cubic spline through the control
     points) or ``"linear"`` (straight tape segments). ``panel_zones`` gives single panels
     (row and gores) their own material zone, e.g. an applique or a doubled panel.
     """
@@ -269,8 +300,9 @@ class GoreSpec(BaseModel):
     seal_overlap: float = Field(ge=0)
     loft: list[LoftPoint] | None = None
     construction: Literal["lobe", "flat_chord"] = "lobe"
-    profile_interpolation: Literal["spline", "linear", "segments"] = "spline"
+    profile_interpolation: Literal["spline", "linear", "segments", "anchors"] = "spline"
     profile_segments: list[ProfileSegment] | None = None
+    profile_handles: list[ProfileHandles] | None = None
     crest_loft: CrestLoftSpec | None = None
     panel_zones: list[PanelZone] = Field(default_factory=list)
 
@@ -300,6 +332,15 @@ class GoreSpec(BaseModel):
                 )
         elif self.profile_segments is not None:
             raise ValueError("profile_segments need profile_interpolation 'segments'")
+        points = len(self.meridian_profile_control_points)
+        if self.profile_interpolation == "anchors":
+            if self.profile_handles is None or len(self.profile_handles) != points:
+                raise ValueError(
+                    f"profile_interpolation 'anchors' needs handles for every control point "
+                    f"({points})"
+                )
+        elif self.profile_handles is not None:
+            raise ValueError("profile_handles need profile_interpolation 'anchors'")
         return self
 
     @model_validator(mode="after")
@@ -909,6 +950,14 @@ def _upgrade_v8_to_v9(raw: dict[str, Any]) -> dict[str, Any]:
     return upgraded
 
 
+def _upgrade_v9_to_v10(raw: dict[str, Any]) -> dict[str, Any]:
+    """Version 10 adds anchor profiles (``gores.profile_interpolation: anchors`` with
+    ``gores.profile_handles``); version-9 profiles are drawn as before."""
+    upgraded = dict(raw)
+    upgraded["schema_version"] = 10
+    return upgraded
+
+
 def migrate_document(raw: dict[str, Any]) -> dict[str, Any]:
     """Upgrade raw design data to :data:`CURRENT_SCHEMA_VERSION`, one version at a time."""
     version = int(raw.get("schema_version", 0))
@@ -932,6 +981,8 @@ def migrate_document(raw: dict[str, Any]) -> dict[str, Any]:
             upgraded = _upgrade_v7_to_v8(upgraded)
         elif version == 8:
             upgraded = _upgrade_v8_to_v9(upgraded)
+        elif version == 9:
+            upgraded = _upgrade_v9_to_v10(upgraded)
         else:
             raise ValueError(f"unsupported schema version: {version}")
         version += 1

@@ -1,4 +1,4 @@
-# ADR-0062: Nested roll sheets alongside the per-piece templates
+# ADR-0082: Nested roll sheets alongside the per-piece templates
 
 - Status: Accepted
 - Date: 2026-12-19

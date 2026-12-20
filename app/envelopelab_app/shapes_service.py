@@ -34,7 +34,7 @@ from hashlib import sha256
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from PySide6.QtCore import QCoreApplication, QObject, QThread, QTimer, Signal
+from PySide6.QtCore import QCoreApplication, QObject, QTimer, Signal
 
 from envelopelab.design.model import DesignDocument
 from envelopelab.features.primitives import PrimitiveDesign, PrimitiveError
@@ -47,6 +47,7 @@ from envelopelab.project.shapes import (
     shape_design,
     shape_preview,
 )
+from envelopelab_app.threads import WorkerThread
 
 if TYPE_CHECKING:
     from envelopelab.project.session import ProjectSession
@@ -56,9 +57,13 @@ def shape_key(spec: ShapeSpec, host_hash: str) -> str:
     """Key of a shape result: its specification and the envelope it sits on.
 
     ``host_hash`` identifies everything of the envelope a shape reads (geometry, rows and
-    their fabrics); see ``WorkspaceController.shape_host_hash``.
+    their fabrics); see ``WorkspaceController.shape_host_hash``. Standardizing the panels
+    changes only the build pack (ADR-0067), so it is left out: ticking it neither places
+    the shape again nor makes its simulation stale.
     """
-    text = json.dumps(spec.model_dump(mode="json"), sort_keys=True) + host_hash
+    data = spec.model_dump(mode="json")
+    data.pop("standardize", None)
+    text = json.dumps(data, sort_keys=True) + host_hash
     return sha256(text.encode("utf-8")).hexdigest()
 
 
@@ -108,7 +113,7 @@ class ShapeSimulation:
 _Batch = tuple[DesignDocument, PatternSet, list[tuple[str, str, ShapeSpec]]]
 
 
-class _DesignWorker(QThread):
+class _DesignWorker(WorkerThread):
     """Places a batch of shapes on the envelope (pure functions of copies of the data).
 
     Each shape's result is announced as soon as it is placed, so the first shapes show
@@ -614,7 +619,7 @@ def solve_shape(
     return ShapeSimulation(req.name, req.key, record, display_from_arrays(arrays), arrays)
 
 
-class _SolveWorker(QThread):
+class _SolveWorker(WorkerThread):
     """Solves one shape sub-model with the preview solver (Simulate shape)."""
 
     progress = Signal(str, float)

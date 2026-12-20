@@ -1,5 +1,5 @@
 """Legible template labels: text measuring, label placement and the QA text checks
-(ADR-0063)."""
+(ADR-0083)."""
 
 from __future__ import annotations
 
@@ -145,7 +145,7 @@ def test_qa_accepts_text_in_the_label_band_and_footer() -> None:
     footer = "%FOOTER\n" + _text(10, 380, "ACROSS THE ROLL")
     page = _page(band, _text(60, 20, "OVERFLOW LABEL")) + footer
     assert _check_text("p", page, PAGE, OUTLINE) == []
-    # In its block a label may have the cut line run on through it (ADR-0064).
+    # In its block a label may have the cut line run on through it (ADR-0084).
     through = _page(band, _text(60, 20, "OVERFLOW LABEL"), "0 0 0 RG 1.0 w 80 0 m 80 45 l S\n")
     assert _check_text("p", through + footer, PAGE, OUTLINE) == []
     off = _page() + "%FOOTER\n" + _text(380, 380, "RUNS OFF THE PAGE")
@@ -203,7 +203,7 @@ def test_a_mark_off_the_piece_is_named_not_drawn(tmp_path: Path) -> None:
     assert "match mark 2 falls off this piece" in content
 
 
-# Label blocks that may hang past the cut line (ADR-0064) -------------------------------
+# Label blocks that may hang past the cut line (ADR-0084) -------------------------------
 
 
 def test_a_block_that_fits_goes_inside() -> None:

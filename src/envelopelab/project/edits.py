@@ -9,12 +9,23 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
+from envelopelab.curves import bezier
+from envelopelab.curves.bezier import NodeKind
+from envelopelab.curves.fit import fit_polyline
+from envelopelab.curves.meridian import (
+    ProfileHandle,
+    anchor_path,
+    linear_handles,
+    path_handles,
+    spline_handles,
+)
+from envelopelab.curves.spec import CurveSpec
 from envelopelab.design.model import DesignDocument, row_bottom_fraction
 from envelopelab.geometry import profile_editing
 from envelopelab.geometry.gore import LENGTH_TOLERANCE, GoreLoft, GoreWidthModel
@@ -40,9 +51,11 @@ from envelopelab.project.colours import (
 from envelopelab.project.dependencies import canonical_hash
 from envelopelab.project.gore_design import (
     DEFAULT_CREST_LOFT,
+    AnchorLayout,
+    Interpolation,
     LockError,
     SegmentLayout,
-    apply_locks,
+    apply_locks_layout,
     control_arrays,
     design_profile,
     design_seam_bows,
@@ -54,6 +67,8 @@ from envelopelab.project.gore_design import (
     panel_rows,
     profile_from_arrays,
     profile_layout,
+    side_curve,
+    side_outline,
 )
 from envelopelab.project.lift_chart_settings import LiftChartSettings
 from envelopelab.project.model import (
@@ -116,12 +131,46 @@ def _segment_dicts(segments: Sequence[Segment]) -> list[dict[str, Any]]:
     return [{"kind": s.kind, "bulge": float(s.bulge), "smooth": bool(s.smooth)} for s in segments]
 
 
+def _handles_of(design: DesignDocument) -> list[ProfileHandle] | None:
+    """The design's profile handles (a copy), or None when it is not an anchor profile."""
+    assert design.gores is not None
+    layout = profile_layout(design.gores)
+    return list(layout.handles) if isinstance(layout, AnchorLayout) else None
+
+
+def _handle_dicts(handles: Sequence[ProfileHandle]) -> list[dict[str, Any]]:
+    return [
+        {
+            "handle_in": [float(h.handle_in[0]), float(h.handle_in[1])],
+            "handle_out": [float(h.handle_out[0]), float(h.handle_out[1])],
+            "kind": h.kind,
+        }
+        for h in handles
+    ]
+
+
+def _write_layout(gores: dict[str, Any], layout: Interpolation) -> None:
+    """Store an anchor layout's handles (they change with the points under the locks)."""
+    if isinstance(layout, AnchorLayout):
+        gores["profile_handles"] = _handle_dicts(layout.handles)
+
+
+def _profile_path(design: DesignDocument) -> bezier.BezierPath:
+    """An anchor profile as a Bézier path (control points and handles, m)."""
+    handles = _handles_of(design)
+    if handles is None:
+        raise ValueError("choose 'Anchors and handles' for the profile first")
+    r, z = control_arrays(design)
+    return anchor_path(r, z, handles)
+
+
 def set_control_points(
     session: ProjectSession,
     points: Sequence[tuple[float, float]],
     description: str = "Edit profile",
     keep_rows_fitted: bool = True,
     segments: Sequence[Segment] | None = None,
+    handles: Sequence[ProfileHandle] | None = None,
 ) -> bool:
     """Replace the meridian control points (radius, height in m).
 
@@ -138,6 +187,9 @@ def set_control_points(
     segments : sequence of Segment, optional
         New profile segments, one per span, for a segment profile whose number of points
         changes (default: keep the design's).
+    handles : sequence of ProfileHandle, optional
+        New handles, one pair per point, for an anchor profile (default: keep the
+        design's; m, relative to the points). The locks scale them with the points.
 
     Returns
     -------
@@ -166,7 +218,15 @@ def set_control_points(
         layout = SegmentLayout(tuple(segments))
     if isinstance(layout, SegmentLayout) and len(layout.segments) != r.size - 1:
         raise ValueError(f"{r.size} control points need {r.size - 1} profile segments")
-    r, z = apply_locks(r, z, session.project.locks, design_width_model(design), layout)
+    if handles is not None:
+        if not isinstance(layout, AnchorLayout):
+            raise ValueError("handles are given only for an anchor profile")
+        layout = AnchorLayout(tuple(handles))
+    if isinstance(layout, AnchorLayout) and len(layout.handles) != r.size:
+        raise ValueError(f"{r.size} control points need {r.size} handle pairs")
+    r, z, layout = apply_locks_layout(
+        r, z, session.project.locks, design_width_model(design), layout
+    )
     profile = profile_from_arrays(r, z, layout)
 
     def mutate(design: dict[str, Any], _patterns: dict[str, Any]) -> None:
@@ -176,6 +236,7 @@ def set_control_points(
         ]
         if isinstance(layout, SegmentLayout):
             gores["profile_segments"] = _segment_dicts(layout.segments)
+        _write_layout(gores, layout)
         if keep_rows_fitted:
             heights = [row["finished_height"] for row in gores["panel_rows"]]
             for row, h in zip(
@@ -238,9 +299,40 @@ def scale_points(
     r, z = profile_editing.scale_points(
         *control_arrays(session.design), selected, factor_r, factor_z, pivot, radius, falloff
     )
+    handles = _turned_handles(session, selected, np.diag([factor_r, factor_z]), radius, falloff)
     return set_control_points(
-        session, _points(r, z), f"Scale {len(set(selected))} point(s)", keep_rows_fitted
+        session,
+        _points(r, z),
+        f"Scale {len(set(selected))} point(s)",
+        keep_rows_fitted,
+        handles=handles,
     )
+
+
+def _turned_handles(
+    session: ProjectSession,
+    selected: Sequence[int],
+    matrix: FloatArray,
+    radius: float,
+    falloff: Falloff,
+) -> list[ProfileHandle] | None:
+    """An anchor profile's handles after the selected points are scaled or rotated by
+    ``matrix`` (2 x 2, dimensionless) with soft selection: each handle moves by its
+    point's weight of the full change; None for other profiles."""
+    handles = _handles_of(session.design)
+    if handles is None:
+        return None
+    w = profile_editing.soft_weights(*control_arrays(session.design), selected, radius, falloff)
+
+    def turn(h: tuple[float, float], wk: float) -> tuple[float, float]:
+        v = np.asarray(h, dtype=np.float64)
+        out = v + wk * (matrix @ v - v)
+        return (float(out[0]), float(out[1]))
+
+    return [
+        ProfileHandle(turn(h.handle_in, float(wk)), turn(h.handle_out, float(wk)), h.kind)
+        for h, wk in zip(handles, w, strict=True)
+    ]
 
 
 def rotate_points(
@@ -257,8 +349,14 @@ def rotate_points(
     r, z = profile_editing.rotate_points(
         *control_arrays(session.design), selected, angle, pivot, radius, falloff
     )
+    c, s = math.cos(angle), math.sin(angle)
+    handles = _turned_handles(session, selected, np.array([[c, -s], [s, c]]), radius, falloff)
     return set_control_points(
-        session, _points(r, z), f"Rotate {len(set(selected))} point(s)", keep_rows_fitted
+        session,
+        _points(r, z),
+        f"Rotate {len(set(selected))} point(s)",
+        keep_rows_fitted,
+        handles=handles,
     )
 
 
@@ -266,19 +364,34 @@ def straighten_points(
     session: ProjectSession, first: int, last: int, keep_rows_fitted: bool = True
 ) -> bool:
     """Put the control points between ``first`` and ``last`` on the straight line
-    joining them (a straight section); one command, locks applied."""
-    r, z = profile_editing.straighten_points(*control_arrays(session.design), first, last)
+    joining them (a straight section); one command, locks applied. In an anchor profile
+    the spans between them lose their handles (two neighbouring points: that one span
+    becomes straight), and the points of the section become corners."""
     lo, hi = sorted((first, last))
+    handles = _handles_of(session.design)
+    if handles is not None and hi - lo == 1:
+        r, z = control_arrays(session.design)
+    else:
+        r, z = profile_editing.straighten_points(*control_arrays(session.design), first, last)
     segments = _segments_of(session.design)
     if segments is not None:  # a straight section of a segment profile is lines
         for k in range(lo, hi):
             segments[k] = Segment("line", 0.0, segments[k].smooth if k == lo else True)
+    if handles is not None:
+        for k in range(lo, hi + 1):
+            h = handles[k]
+            handles[k] = ProfileHandle(
+                (0.0, 0.0) if k > lo else h.handle_in,
+                (0.0, 0.0) if k < hi else h.handle_out,
+                "corner",
+            )
     return set_control_points(
         session,
         _points(r, z),
         f"Straighten points {lo + 1} to {hi + 1}",
         keep_rows_fitted,
         segments,
+        handles,
     )
 
 
@@ -326,9 +439,11 @@ def simplify_profile(
     interpolation = design.gores.profile_interpolation
     if interpolation == "segments":
         raise ValueError(
-            "Simplify works on spline and straight-segment profiles; a segment profile's "
-            "points are its joints"
+            "Simplify works on spline, straight-segment and anchor profiles; a segment "
+            "profile's points are its joints"
         )
+    if interpolation == "anchors":
+        return _simplify_anchors(session, tolerance, keep_rows_fitted)
     result = profile_editing.simplify_profile(r, z, tolerance, interpolation, max_points)
     if not result.within_tolerance or result.count >= r.size:
         raise ValueError(
@@ -345,28 +460,77 @@ def simplify_profile(
     return result
 
 
+def _simplify_anchors(
+    session: ProjectSession, tolerance: float, keep_rows_fitted: bool
+) -> profile_editing.Simplified:
+    """Refit an anchor profile with fewer anchors within ``tolerance`` m
+    (:func:`~envelopelab.curves.fit.fit_polyline`; its corners stay)."""
+    design = session.design
+    path = _profile_path(design)
+    profile = design_profile(design)
+    pts = np.column_stack([profile.r, profile.z])
+    keep = [
+        int(np.argmin(np.hypot(*(pts - np.asarray(a.point)).T)))
+        for k, a in enumerate(path.anchors)
+        if a.kind == "corner" and 0 < k < len(path.anchors) - 1
+    ]
+    fitted = fit_polyline(pts, tolerance, keep=keep)
+    fitted = _with_end_points(fitted, path)
+    r, z, handles = path_handles(fitted)
+    deviation = profile_editing.profile_deviation(
+        profile, profile_from_arrays(r, z, AnchorLayout(tuple(handles)))
+    )
+    n = len(path.anchors)
+    if len(handles) >= n:
+        raise ValueError(
+            f"no profile with fewer than {n} anchors stays within {tolerance * 1e3:g} mm"
+        )
+    set_control_points(
+        session,
+        _points(r, z),
+        f"Simplify profile to {len(handles)} anchors ({deviation * 1e3:.1f} mm)",
+        keep_rows_fitted,
+        handles=handles,
+    )
+    return profile_editing.Simplified(r, z, deviation, True)
+
+
+def _with_end_points(path: bezier.BezierPath, like: bezier.BezierPath) -> bezier.BezierPath:
+    """``path`` with its end anchors exactly at ``like``'s (a fit ends on the sampled
+    profile's end points, which are the same to rounding)."""
+    path = bezier.set_anchor(path, 0, like.anchors[0].point)
+    return bezier.set_anchor(path, len(path.anchors) - 1, like.anchors[-1].point)
+
+
 def _replace_profile(
     session: ProjectSession,
     r: FloatArray,
     z: FloatArray,
-    interpolation: Literal["spline", "linear", "segments"],
+    interpolation: Literal["spline", "linear", "segments", "anchors"],
     segments: Sequence[Segment] | None,
     description: str,
     keep_rows_fitted: bool,
+    handles: Sequence[ProfileHandle] | None = None,
 ) -> bool:
-    """Replace the profile (points, interpolation, segments) in one command: the locks
-    are applied, the rows refitted, and the stated mouth, parachute-hole and crown-ring
-    diameters set to the new profile's ends."""
+    """Replace the profile (points, interpolation, segments or handles) in one command:
+    the locks are applied, the rows refitted, and the stated mouth, parachute-hole and
+    crown-ring diameters set to the new profile's ends."""
     design = session.design
     assert design.gores is not None
-    layout: Literal["spline", "linear"] | SegmentLayout
+    layout: Interpolation
     if interpolation == "segments":
         if segments is None or len(segments) != r.size - 1:
             raise ValueError("a segment profile needs one segment per span")
         layout = SegmentLayout(tuple(segments))
+    elif interpolation == "anchors":
+        if handles is None or len(handles) != r.size:
+            raise ValueError("an anchor profile needs handles at every point")
+        layout = AnchorLayout(tuple(handles))
     else:
         layout = interpolation
-    r, z = apply_locks(r, z, session.project.locks, design_width_model(design), layout)
+    r, z, layout = apply_locks_layout(
+        r, z, session.project.locks, design_width_model(design), layout
+    )
     profile = profile_from_arrays(r, z, layout)
     heights = fit_row_heights(
         [row.finished_height for row in design.gores.panel_rows], profile.meridian_length
@@ -379,6 +543,8 @@ def _replace_profile(
         ]
         gores["profile_interpolation"] = interpolation
         gores["profile_segments"] = None if segments is None else _segment_dicts(segments)
+        gores["profile_handles"] = None
+        _write_layout(gores, layout)
         gores["mouth_diameter"] = 2.0 * float(r[0])
         gores["parachute_hole_diameter"] = 2.0 * float(r[-1])
         gores["crown_ring"] = 2.0 * float(r[-1])
@@ -422,6 +588,7 @@ def set_profile_from_design(
         segments,
         f"Profile from {label}",
         keep_rows_fitted,
+        _handles_of(source),
     )
 
 
@@ -494,6 +661,20 @@ def insert_control_point(
     gores = session.design.gores
     assert gores is not None
     layout = profile_layout(gores)
+    if isinstance(layout, AnchorLayout):
+        # Split the span where it is halfway along its length: the curve does not change.
+        path = anchor_path(r, z, layout.handles)
+        pts = path.evaluate(after, np.linspace(0.0, 1.0, 257))
+        along = np.concatenate(([0.0], np.cumsum(np.hypot(*np.diff(pts, axis=0).T))))
+        t = float(np.interp(0.5 * along[-1], along, np.linspace(0.0, 1.0, 257)))
+        r2, z2, handles = path_handles(bezier.split_span(path, after, min(max(t, 1e-3), 0.999)))
+        return set_control_points(
+            session,
+            _points(r2, z2),
+            f"Insert control point {after + 2}",
+            keep_rows_fitted,
+            handles=handles,
+        )
     if isinstance(layout, SegmentLayout):
         # Halfway along the span itself, so a split arc or line draws the same: an arc's
         # exact angular middle, else halfway along the sampled curve.
@@ -549,6 +730,17 @@ def delete_control_point(
             raise LockError(
                 f"the {name} point holds the locked {name} diameter; unlock it to delete the point"
             )
+    handles = _handles_of(session.design)
+    if handles is not None:
+        path = bezier.delete_anchor(anchor_path(r, z, handles), index % len(r))
+        r2, z2, kept = path_handles(path)
+        return set_control_points(
+            session,
+            _points(r2, z2),
+            f"Delete control point {index + 1}",
+            keep_rows_fitted,
+            handles=kept,
+        )
     points = list(zip(r.tolist(), z.tolist(), strict=True))
     del points[index]
     segments = _segments_of(session.design)
@@ -619,7 +811,7 @@ def snap_profile_to_hold(
     the zero-hoop value where the drawn profile would need hoop compression, and kept
     elsewhere; mouth, top opening and tape length stay. The shape is fitted with control
     points within ``tolerance`` (m; spline, or straight segments for a straight-segment
-    profile). One undoable command.
+    profile; an anchor profile gets anchors drawing that spline). One undoable command.
 
     Returns
     -------
@@ -666,14 +858,16 @@ def snap_profile_to_hold(
             f"no profile within {tolerance * 1e3:g} mm of the shape that holds "
             f"(best {fit.deviation * 1e3:.1f} mm)"
         )
+    anchors = design.gores.profile_interpolation == "anchors"
     _replace_profile(
         session,
         fit.r,
         fit.z,
-        interpolation,
+        "anchors" if anchors else interpolation,
         None,
         "Snap profile to a shape that holds",
         keep_rows_fitted,
+        spline_handles(fit.r, fit.z) if anchors else None,
     )
     return HoldSnap(len(fit.r), float(fit.deviation), held.changed)
 
@@ -785,8 +979,26 @@ def _adopt(
     session: ProjectSession, update: ProfileUpdate, description: str, keep_rows_fitted: bool
 ) -> None:
     """Write adopted control points in one command, dropping any compensation target (a
-    segment profile becomes a spline)."""
+    segment profile becomes a spline; an anchor profile gets anchors that draw the
+    adopted spline exactly, :func:`~envelopelab.curves.meridian.spline_handles`)."""
     design = session.design
+    if design.gores is not None and design.gores.profile_interpolation == "anchors":
+        pts = np.asarray(update.points, dtype=np.float64)
+        _with_target(
+            session,
+            None,
+            lambda: _replace_profile(
+                session,
+                pts[:, 0],
+                pts[:, 1],
+                "anchors",
+                None,
+                description,
+                keep_rows_fitted,
+                spline_handles(pts[:, 0], pts[:, 1]),
+            ),
+        )
+        return
     if design.gores is not None and design.gores.profile_interpolation == "segments":
         pts = np.asarray(update.points, dtype=np.float64)
         _with_target(
@@ -898,13 +1110,15 @@ def set_loft(
         else [{"station": f, "ratio": k} for f, k in zip(loft.stations, loft.ratios, strict=True)]
     )
     new_points: list[dict[str, float]] | None = None
+    new_layout: Interpolation = "spline"
     heights: list[float] | None = None
     if session.project.locks.volume is not None:
         r0, z0 = control_arrays(design)
         interpolation = profile_layout(design.gores)
-        r, z = apply_locks(r0, z0, session.project.locks, width_model, interpolation)
+        r, z, layout = apply_locks_layout(r0, z0, session.project.locks, width_model, interpolation)
         if not (np.array_equal(r, r0) and np.array_equal(z, z0)):
             new_points = [{"x": float(a), "y": float(b)} for a, b in zip(r, z, strict=True)]
+            new_layout = layout
             if keep_rows_fitted:
                 heights = fit_row_heights(
                     [row.finished_height for row in design.gores.panel_rows],
@@ -916,6 +1130,7 @@ def set_loft(
         gores["loft"] = value
         if new_points is not None:
             gores["meridian_profile_control_points"] = new_points
+            _write_layout(gores, new_layout)
         if heights is not None:
             for row, h in zip(gores["panel_rows"], heights, strict=True):
                 row["finished_height"] = h
@@ -970,7 +1185,9 @@ def set_construction(
     heights: list[float] | None = None
     if session.project.locks.volume is not None:
         r0, z0 = control_arrays(design)
-        r, z = apply_locks(r0, z0, session.project.locks, width_model, interpolation)
+        r, z, interpolation = apply_locks_layout(
+            r0, z0, session.project.locks, width_model, interpolation
+        )
         new_points = [{"x": float(a), "y": float(b)} for a, b in zip(r, z, strict=True)]
         if keep_rows_fitted:
             heights = fit_row_heights(
@@ -987,6 +1204,7 @@ def set_construction(
             row["bow_bottom"] = row["bow_top"] = None
         if new_points is not None:
             gores["meridian_profile_control_points"] = new_points
+            _write_layout(gores, interpolation)
         if heights is not None:
             for row, h in zip(gores["panel_rows"], heights, strict=True):
                 row["finished_height"] = h
@@ -1107,23 +1325,28 @@ def set_row_bows(session: ProjectSession, index: int, bottom: float, top: float)
 
 def set_profile_interpolation(
     session: ProjectSession,
-    interpolation: Literal["spline", "linear", "segments"],
+    interpolation: Literal["spline", "linear", "segments", "anchors"],
     keep_rows_fitted: bool = True,
 ) -> bool:
     """Choose how the profile runs between control points: a spline, straight segments,
-    or segments (a line, arc or curve per span).
+    segments (a line, arc or curve per span) or anchors (Bézier spans shaped by tangent
+    handles at every point, :mod:`envelopelab.curves.meridian`).
 
     Switching to segments draws the same profile: every span becomes a smooth curve
     (from a spline) or a line (from straight segments), to be changed span by span
-    (:func:`set_profile_segment`). Other switches change the tape length, volume, height
-    and widest diameter, so the control points are corrected for the locked quantities
-    and the panel rows refitted in the same command.
+    (:func:`set_profile_segment`). Switching to anchors also draws the same profile: a
+    spline's spans become exactly the Bézier spans it is made of, straight segments spans
+    without handles, and a segment profile is fitted within 0.2 mm (a few anchors may be
+    added on its arcs). An anchor profile switched to segments becomes lines where its
+    spans are straight and curves elsewhere. Other switches change the tape length,
+    volume, height and widest diameter, so the control points are corrected for the
+    locked quantities and the panel rows refitted in the same command.
 
     Parameters
     ----------
     session : ProjectSession
         Session to edit.
-    interpolation : {"spline", "linear", "segments"}
+    interpolation : {"spline", "linear", "segments", "anchors"}
         ``GoreSpec.profile_interpolation``.
     keep_rows_fitted : bool
         Rescale the panel rows to the new tape length.
@@ -1140,7 +1363,7 @@ def set_profile_interpolation(
     """
     design = session.design
     assert design.gores is not None
-    if interpolation not in ("spline", "linear", "segments"):
+    if interpolation not in ("spline", "linear", "segments", "anchors"):
         raise ValueError(f"unknown profile interpolation {interpolation!r}")
     current = design.gores.profile_interpolation
     if current == interpolation:
@@ -1148,14 +1371,24 @@ def set_profile_interpolation(
     r0, z0 = control_arrays(design)
     spans = r0.size - 1
     segments: list[Segment] | None = None
-    layout: Literal["spline", "linear"] | SegmentLayout
+    layout: Interpolation
     if interpolation == "segments":
-        kind: SegmentKind = "line" if current == "linear" else "curve"
-        segments = [Segment(kind, 0.0, kind == "curve") for _ in range(spans)]
+        old = profile_layout(design.gores)
+        if isinstance(old, AnchorLayout):
+            path = anchor_path(r0, z0, old.handles)
+            straight = [path.is_straight(k) for k in range(spans)]
+        else:
+            straight = [current == "linear"] * spans
+        segments = [Segment("line" if s else "curve", 0.0, not s) for s in straight]
         layout = SegmentLayout(tuple(segments))
+    elif interpolation == "anchors":
+        r0, z0, handles = _anchors_from(design)
+        layout = AnchorLayout(tuple(handles))
     else:
         layout = interpolation
-    r, z = apply_locks(r0, z0, session.project.locks, design_width_model(design), layout)
+    r, z, layout = apply_locks_layout(
+        r0, z0, session.project.locks, design_width_model(design), layout
+    )
     heights = fit_row_heights(
         [row.finished_height for row in design.gores.panel_rows],
         profile_from_arrays(r, z, layout).meridian_length,
@@ -1165,6 +1398,8 @@ def set_profile_interpolation(
         gores = _gores(data)
         gores["profile_interpolation"] = interpolation
         gores["profile_segments"] = None if segments is None else _segment_dicts(segments)
+        gores["profile_handles"] = None
+        _write_layout(gores, layout)
         gores["meridian_profile_control_points"] = [
             {"x": float(a), "y": float(b)} for a, b in zip(r, z, strict=True)
         ]
@@ -1172,8 +1407,136 @@ def set_profile_interpolation(
             for row, h in zip(gores["panel_rows"], heights, strict=True):
                 row["finished_height"] = h
 
-    label = {"linear": "straight segments", "spline": "spline", "segments": "segments"}
+    label = {
+        "linear": "straight segments",
+        "spline": "spline",
+        "segments": "segments",
+        "anchors": "anchors and handles",
+    }
     return session.edit(f"Profile between points: {label[interpolation]}", mutate)
+
+
+#: How close a segment profile's anchors follow it when it is switched to anchors, m
+#: (source: assumed; well inside the 1 mm geometry tolerance).
+SEGMENTS_TO_ANCHORS_TOLERANCE = 2e-4
+
+
+def _anchors_from(design: DesignDocument) -> tuple[FloatArray, FloatArray, list[ProfileHandle]]:
+    """Control points and handles that draw the design's current profile
+    (:func:`set_profile_interpolation`)."""
+    assert design.gores is not None
+    r, z = control_arrays(design)
+    current = design.gores.profile_interpolation
+    if current == "spline":
+        return r, z, spline_handles(r, z)
+    if current == "linear":
+        return r, z, linear_handles(r.size)
+    # A segment profile: fit its drawn curve, keeping every control point as an anchor
+    # (a corner where the joint is not smooth).
+    profile = design_profile(design)
+    pts = np.column_stack([profile.r, profile.z])
+    at = [int(np.argmin(np.hypot(*(pts - (a, b)).T))) for a, b in zip(r, z, strict=True)]
+    layout = profile_layout(design.gores)
+    assert isinstance(layout, SegmentLayout)
+    pieces: list[list[bezier.Anchor]] = []
+    for k in range(len(at) - 1):
+        if layout.segments[k].kind == "line":
+            ends = ((float(r[k]), float(z[k])), (float(r[k + 1]), float(z[k + 1])))
+            pieces.append([bezier.Anchor(e, kind="corner") for e in ends])
+            continue
+        fitted = fit_polyline(
+            pts[at[k] : at[k + 1] + 1], SEGMENTS_TO_ANCHORS_TOLERANCE, corner_angle=180.0
+        )
+        pieces.append(list(fitted.anchors))
+    anchors = list(pieces[0])
+    joints: list[int] = []
+    for k, piece in enumerate(pieces[1:], start=1):
+        kind: NodeKind = "smooth" if layout.segments[k].smooth else "corner"
+        anchors[-1] = bezier.Anchor(
+            (float(r[k]), float(z[k])), anchors[-1].handle_in, piece[0].handle_out, kind
+        )
+        joints.append(len(anchors) - 1)
+        anchors += piece[1:]
+    anchors[0] = replace(anchors[0], point=(float(r[0]), float(z[0])))
+    anchors[-1] = replace(anchors[-1], point=(float(r[-1]), float(z[-1])))
+    path = bezier.BezierPath(tuple(anchors))
+    for j in joints:  # line up the two fits' handles at a smooth joint
+        if path.anchors[j].kind == "smooth":
+            path = bezier.set_kind(path, j, "smooth")
+    return path_handles(path)
+
+
+def set_profile_handle(
+    session: ProjectSession,
+    index: int,
+    side: Literal["in", "out"],
+    handle: tuple[float, float],
+    keep_rows_fitted: bool = True,
+) -> bool:
+    """Set the ``side`` handle of control point ``index`` of an anchor profile to
+    ``handle`` ((radius, height) m relative to the point); a smooth point's other handle
+    turns with it (:func:`~envelopelab.curves.bezier.move_handle`). One command, locks
+    applied, rows refitted.
+
+    Raises
+    ------
+    ValueError
+        When the profile is not an anchor profile, or for the mouth's incoming or the
+        top's outgoing handle (the profile ends there).
+    """
+    path = _profile_path(session.design)
+    n = len(path.anchors)
+    if not 0 <= index < n:
+        raise IndexError(f"no control point {index}")
+    if (side == "in" and index == 0) or (side == "out" and index == n - 1):
+        raise ValueError("the profile ends at this point: it has no handle on that side")
+    if not all(math.isfinite(v) for v in handle):
+        raise ValueError("a handle must be finite")
+    r, z, handles = path_handles(bezier.move_handle(path, index, side, handle))
+    return set_control_points(
+        session,
+        _points(r, z),
+        f"Handle of point {index + 1}",
+        keep_rows_fitted,
+        handles=handles,
+    )
+
+
+def set_anchor_kind(
+    session: ProjectSession,
+    indices: Sequence[int],
+    kind: NodeKind,
+    keep_rows_fitted: bool = True,
+) -> bool:
+    """Make control points of an anchor profile smooth, symmetric or corners
+    (:func:`~envelopelab.curves.bezier.set_kind`; a point without handles keeps none).
+    One command."""
+    path = _profile_path(session.design)
+    for k in sorted(set(indices)):
+        if not 0 <= k < len(path.anchors):
+            raise IndexError(f"no control point {k}")
+        path = bezier.set_kind(path, k, kind)
+    r, z, handles = path_handles(path)
+    return set_control_points(
+        session,
+        _points(r, z),
+        f"Make {len(set(indices))} point(s) {kind}",
+        keep_rows_fitted,
+        handles=handles,
+    )
+
+
+def curve_profile_span(session: ProjectSession, index: int, keep_rows_fitted: bool = True) -> bool:
+    """Give span ``index`` of an anchor profile (from point ``index`` to the next)
+    handles a third of its chord long (:func:`~envelopelab.curves.bezier.curve_span`): a
+    straight span becomes a gentle curve to shape. One command."""
+    path = _profile_path(session.design)
+    if not 0 <= index < path.spans:
+        raise IndexError(f"no span {index}")
+    r, z, handles = path_handles(bezier.curve_span(path, index))
+    return set_control_points(
+        session, _points(r, z), f"Curve span {index + 1}", keep_rows_fitted, handles=handles
+    )
 
 
 def set_profile_segment(
@@ -1708,7 +2071,9 @@ def set_lock_target(session: ProjectSession, name: str, value: float) -> bool:
     locks = session.project.locks.model_copy(update={name: float(value)})
     interpolation = profile_layout(design.gores)
     r0, z0 = control_arrays(design)
-    r, z = apply_locks(r0, z0, locks, design_width_model(design), interpolation)
+    r, z, interpolation = apply_locks_layout(
+        r0, z0, locks, design_width_model(design), interpolation
+    )
     heights = fit_row_heights(
         [row.finished_height for row in design.gores.panel_rows],
         profile_from_arrays(r, z, interpolation).meridian_length,
@@ -1719,6 +2084,7 @@ def set_lock_target(session: ProjectSession, name: str, value: float) -> bool:
         gores["meridian_profile_control_points"] = [
             {"x": float(a), "y": float(b)} for a, b in zip(r, z, strict=True)
         ]
+        _write_layout(gores, interpolation)
         for row, h in zip(gores["panel_rows"], heights, strict=True):
             row["finished_height"] = h
         for field in OPENING_FIELDS.get(name, ()):
@@ -1787,6 +2153,7 @@ def set_manual_outline(
     letter: str,
     points: Sequence[tuple[float, float]],
     reason: str = "manual edit in the 2D pattern editor",
+    side: CurveSpec | None = None,
 ) -> bool:
     """Replace a row's finished outline by hand: a flagged manual override.
 
@@ -1805,6 +2172,9 @@ def set_manual_outline(
         outline_edges`), m.
     reason : str
         Why the outline was edited.
+    side : CurveSpec, optional
+        The right side as anchors that ``points`` were drawn from (ADR-0081;
+        :func:`set_manual_side`). Points dragged by hand drop it.
     """
     edges = outline_edges(points)
     assert session.design.gores is not None
@@ -1816,6 +2186,7 @@ def set_manual_outline(
         created=utc_now(),
         reason=reason,
         base_hash=geometry_hash(session),
+        side=side,
     )
     detail = (
         f"finished outline overridden by hand ({reason}); largest vertex movement "
@@ -1829,6 +2200,44 @@ def set_manual_outline(
         f"Row {letter}: manual outline override",
         provenance=("manual outline override", f"row {letter}", detail),
     )
+
+
+def set_manual_side(
+    session: ProjectSession,
+    letter: str,
+    side: CurveSpec | dict[str, Any] | None = None,
+    reason: str = "side shaped with anchors in the 2D pattern editor",
+) -> bool:
+    """Override a row's finished outline by its right side as anchors and handles
+    (ADR-0081): the left side is its mirror image, so both gore seams keep one length.
+
+    Parameters
+    ----------
+    session : ProjectSession
+        Session to edit.
+    letter : str
+        Panel row.
+    side : CurveSpec or dict, optional
+        Open curve from the bottom-right corner up to the top-right corner, panel
+        coordinates (m). None: start from the present outline (the manual points as
+        corner anchors, or the generated side fitted within 0.5 mm).
+    reason : str
+        Why the outline was edited.
+
+    Raises
+    ------
+    ValueError
+        For a side that does not rise or crosses the centreline
+        (:func:`~envelopelab.project.gore_design.side_outline`).
+    """
+    if side is None:
+        row = next(r for r in panel_rows(session.design, session.patterns) if r.label == letter)
+        manual = session.patterns.row(letter).manual_outline
+        if manual is not None and manual.side is not None:
+            return False
+        side = side_curve(row, None if manual is None else manual.points)
+    curve = side if isinstance(side, CurveSpec) else CurveSpec.model_validate(side)
+    return set_manual_outline(session, letter, side_outline(curve), reason, side=curve)
 
 
 def clear_manual_outline(session: ProjectSession, letter: str) -> bool:

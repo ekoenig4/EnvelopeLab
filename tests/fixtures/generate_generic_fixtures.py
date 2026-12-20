@@ -35,6 +35,7 @@ from __future__ import annotations
 import math
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 from ezdxf.document import Drawing
@@ -198,7 +199,7 @@ def special_shape() -> None:
     apex = np.array([0.0, rho_b])
 
     def arc(rho: float, angles: FloatArray) -> FloatArray:
-        return apex + rho * np.column_stack([np.sin(angles), -np.cos(angles)])
+        return cast(FloatArray, apex + rho * np.column_stack([np.sin(angles), -np.cos(angles)]))
 
     tube = np.vstack([arc(rho_b, a), arc(rho_t, a[::-1])])
     tube_offset = (x + 2000.0, 0.0)

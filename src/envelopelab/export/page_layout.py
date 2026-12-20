@@ -1,4 +1,4 @@
-"""Placing text on a 1:1 template piece so that every label is legible (ADR-0063).
+"""Placing text on a 1:1 template piece so that every label is legible (ADR-0083).
 
 A label is a horizontal line (or block of lines) of Helvetica text. Its *box* runs from
 its baseline's start less :data:`~envelopelab.report.pdf.TEXT_DESCENT` of its size to its

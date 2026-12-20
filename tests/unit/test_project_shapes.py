@@ -56,7 +56,7 @@ def test_version_1_file_reads_without_shapes() -> None:
     raw = json.loads(FIXTURE.read_text(encoding="utf-8"))
     assert raw["format_version"] == 1
     project = load_project(FIXTURE)
-    assert project.format_version == PROJECT_FORMAT_VERSION == 11
+    assert project.format_version == PROJECT_FORMAT_VERSION == 17
     assert project.shape_runs == []
     assert project.state.shapes == []
 
@@ -73,8 +73,9 @@ def test_version_1_snapshots_are_migrated_too(session: ProjectSession) -> None:
 
 def test_unknown_version_is_refused(session: ProjectSession) -> None:
     data = json.loads(dump_project(session.project))
-    data["format_version"] = 12
-    with pytest.raises(ValueError, match="unsupported project format version 12"):
+    future = PROJECT_FORMAT_VERSION + 1
+    data["format_version"] = future
+    with pytest.raises(ValueError, match=f"unsupported project format version {future}"):
         load_project_text(json.dumps(data))
 
 
@@ -303,9 +304,7 @@ def test_feed_holes_are_moved_clear_of_the_seams_in_one_undo_step(
         update={
             "placement": _dome(session).placement.model_copy(update={"tape_position": band.s_top}),
             "base_radius": 0.9,
-            "feed_holes": [
-                FeedHole(gore=1, tape_position=band.s_top - 0.02, across=0.0, radius=0.08)
-            ],
+            "feed_holes": [FeedHole(across=0.0, up=-0.02, radius=0.08)],
         }
     )
     edits.add_shape(session, dome)

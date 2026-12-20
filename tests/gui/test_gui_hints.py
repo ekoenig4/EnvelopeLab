@@ -19,6 +19,13 @@ VIEW_ONLY = {
     "faceNumber",  # which seam the 3D view turns to
     "shapeMeshSize",  # the preview solver's mesh size
     "shapeProfileSoft",  # how far a profile drag pulls its neighbours (an editing aid)
+    # The curve editor's tools (ADR-0076): settings of an edit, not design values.
+    "curveSoftRadius",  # how far an anchor drag pulls its neighbours
+    "curveTolerance",  # how closely Simplify must follow the curve
+    "curveScaleAcross",  # factors and turn applied once by Apply
+    "curveScaleUp",
+    "curveRotate",
+    "shapeCurveTolerance",  # how closely Convert to anchors must follow the profile
 }
 
 

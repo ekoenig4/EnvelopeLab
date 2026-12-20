@@ -21,6 +21,7 @@ import math
 import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 
@@ -124,7 +125,7 @@ def _flatten_curve(points: list[FloatArray]) -> FloatArray:
     out = (
         (1 - t) ** 3 * p[0] + 3 * (1 - t) ** 2 * t * p[1] + 3 * (1 - t) * t**2 * p[2] + t**3 * p[3]
     )
-    return out
+    return cast(FloatArray, out)
 
 
 _TOKENS = re.compile(r"[MmLlHhVvCcSsQqTtZzAa]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")

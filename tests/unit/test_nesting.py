@@ -1,4 +1,4 @@
-"""Nesting template pieces on shared roll-wide sheets (ADR-0062)."""
+"""Nesting template pieces on shared roll-wide sheets (ADR-0082)."""
 
 from __future__ import annotations
 
@@ -150,7 +150,7 @@ def test_extra_lines_stay_clear_of_other_pieces() -> None:
 
 
 def test_a_block_left_of_the_outline_keeps_the_outline_in_place() -> None:
-    # A label block hanging off a piece's left side (ADR-0064): the outline's own profile
+    # A label block hanging off a piece's left side (ADR-0084): the outline's own profile
     # must stay where the outline is, not slide to the block's left edge.
     tall = _rect(0.3, 0.8)
     pieces = [("tall", tall), *[(f"r{k}", _rect(0.25, 0.25)) for k in range(12)]]

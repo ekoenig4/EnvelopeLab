@@ -4,18 +4,27 @@ A build pack is a directory written by `envelopelab.export.build_pack.export_bui
 (or `write_pack`). It holds everything needed to cut and mark the cloth at 1:1. From
 format 3 (`envelopelab-build-pack/3`, ADR-0037) its top level is laid out as a shop
 works, with every file named after the design (`<slug>` = the design name in lower
-case, words joined by hyphens), and the machine-readable files are in `cad/`.
+case, words joined by hyphens), and the machine-readable files are in `cad/`. From
+format 5 (`envelopelab-build-pack/5`, ADR-0064) the printable templates are in their own
+folder, `print/`, and nothing else is: the files to send for printing are that folder.
+From format 6 (`envelopelab-build-pack/6`, ADR-0066) identical special-shape skin pieces
+share one template, so fewer files are printed. From format 7 (`envelopelab-build-pack/7`,
+ADR-0073) a scale-model piece larger than the paper may be split across several sheets.
+From format 8 (`envelopelab-build-pack/8`, ADR-0074) each envelope row is printed once: the
+special shapes' and overlays' markings of every gore are drawn on the row's template,
+labelled with their shape and gore, and every template reads in black and white (each
+marking in its own dash pattern and match-mark symbol, the legend by pattern).
 
-**1:1 templates** (`envelopelab.export.templates`), at the top level: **one PDF per piece,
-one page each** (ADR-0038):
+**1:1 templates** (`envelopelab.export.templates`), in `print/` (format 3 and 4: at the
+top level): **one PDF per piece, one page each** (ADR-0038), except that identical
+special-shape skin pieces share one (format 6, below):
 
 | File | Content |
 |---|---|
-| `<slug>-panel-<R>.pdf` | Envelope row `R`, clean, cut once per gore |
-| `<slug>-panel-<R>-gore-<g>.pdf` | The panel `R` of gore `g` when a shape is sewn on it or a feed hole is cut in it: the same panel with that panel's footprint lines, side ticks, numbered match marks and feed holes (every shape's marks on that panel), *mark only* (ADR-0039) |
-| `<slug>-parachute-panel.pdf`, `<slug>-parachute-centre.pdf` | The parachute radial panel and centre panel |
-| `<slug>-<shape>-<piece>.pdf` | Every skin piece of every special shape (e.g. `<slug>-eye-G1.pdf`, `<slug>-horn-TIP.pdf`) |
-| `<slug>-<overlay>-overlay.pdf` | Every overlay (appliqué, ADR-0056), cut once; its outline is marked on the panel pages of every panel it crosses (`<slug>-panel-<R>-gore-<g>.pdf`) |
+| `print/<slug>-panel-<R>.pdf` | Envelope row `R`, clean, cut once per gore |
+| `print/<slug>-parachute-panel.pdf`, `print/<slug>-parachute-centre.pdf` | The parachute radial panel and centre panel |
+| `print/<slug>-<shape>-<piece>.pdf` | Every skin piece of every special shape (e.g. `print/<slug>-eye-G1.pdf`, `print/<slug>-horn-TIP.pdf`); a template shared by identical pieces is named after the first of them |
+| `print/<slug>-<overlay>-overlay.pdf` | Every overlay (appliqué, ADR-0056), cut once; its outline is marked, labelled with its gore, on the template of every row it crosses (`<slug>-panel-<R>.pdf`) |
 
 The page is the piece's cut outline plus 20 mm, so the **whole piece is on one page,
 never split**. From format 4 (ADR-0042) the page is in the print roll's frame: **the page
@@ -37,15 +46,15 @@ stream starts with `%PAGE <sheet> 1 1 <turn> <marking sheets>`; each calibration
 preceded by `%CAL L T` (across) or `%CALV L T` (along), and its label (`must measure L mm
 at 1:1, ticks every T mm`, `along: …`) is generated from the same values.
 Every label is placed inside the cut outline, clear of the lines drawn and of every other
-label, and no smaller than 8 pt (ADR-0063). When the essentials do not all fit, they go
+label, and no smaller than 8 pt (ADR-0083). When the essentials do not all fit, they go
 in one label block, the smallest box that holds them, placed to hang past the cut line as
-little as it can (ADR-0064). The block is marked `%LABELS x0 y0 x1 y1` (pt) in the stream;
+little as it can (ADR-0084). The block is marked `%LABELS x0 y0 x1 y1` (pt) in the stream;
 its text has a white backing and the cut and sewn lines are drawn again over it. The
 bottom margin starts with `%FOOTER`. A page record's `origin_mm` is where the DXF cut
 outline, turned
 `turn_deg`, lies on the page.
 
-**Nested roll sheets** (optional, ADR-0062): with nesting on, the pack also has
+**Nested roll sheets** (optional, ADR-0082): with nesting on, the pack also has
 `<slug>-nested-roll.pdf`, every template page's piece once more, several to a page. Each
 page is **exactly as wide as the roll** and at most `max_length_mm` long (default
 5000 mm), the pieces at least `gap_mm` apart (default 10 mm). Pieces are laid by a
@@ -56,6 +65,35 @@ its own template. A piece wider than the roll at any turn, or longer than a shee
 not nested and is printed from its own template only. The page stream carries `%NEST
 <k> <n> <pieces>` and, before each piece, `%PLACE <template> <sheet> <turn> <marking
 sheets>`; the bottom margin reads `NESTED SHEET k OF n - … print at 100 %`.
+
+**Shared templates (format 6, ADR-0066).** Special-shape skin pieces whose finished and
+cut outlines agree within 1 mm (`share_tolerance_mm`) when moved, turned or turned over
+are cut from one template: a mirrored appendage's pieces and its twin's (each the mirror
+image of one of the other's, cut with the template turned over), a shape repeated round
+the envelope, and the pieces either side of a shape's own plane of symmetry. Only pieces
+in the same fabric and panel colours share. The template is the first piece's file (in
+the order of the shapes and their pieces); its page title adds `(<n> PIECES)`, its cut
+count is the total, its notes list every piece it cuts (`ONE TEMPLATE FOR 4 IDENTICAL
+PIECES (within 1 mm): cut ear-G2, ear-G6 (TURN THE TEMPLATE OVER, printed side down),
+…`) and the order in which its labels read, and every piece's match marks, ticks and
+sewing directions are moved onto its outline: those at the same place are one, labelled
+with every piece's in that order (`3 / 6`) unless they all say the same. The page record
+lists the other pieces under `markings` (`%PAGE <first> 1 1 <turn> <others>`). Each piece
+keeps its own DXF and index entry, so the seam pairs and the documents still name every
+piece.
+
+**Standardized panels (format 6, ADR-0067).** For a special shape with `standardize` set
+(project format 12) the rim pieces whose top and sides lie along a deeper piece's within
+1 mm (unturned, or turned over with the sides swapped) are cut from that piece's
+template, whose cut line is the union of all their cut outlines laid on it. Each such
+piece's index entry has `trim_to_own_rim: true` with `shares_template_of` and
+`turned_over`. Every piece of the group (the deepest included) has a `rim_page`: a *mark
+only* template `print/<slug>-<first>-rim-<k>.pdf` (template kind `rim`) showing the
+bottom of the template (cut at 0.1 m above the highest rim), that piece's finished rim
+(dashed red), its trim line (solid red, its cut outline along the rim) and its numbered
+match marks; pieces whose rim lines agree within 1 mm and whose marks are the same
+numbers at the same places share one. Its page record lists those pieces under
+`markings`.
 
 **`cad/`**:
 
@@ -96,7 +134,7 @@ A pack can also hold **documents** (since format 2), chosen when it is exported
 | `<slug>-panel-loft.html`, `.csv` | `panel, width@0%_mm … width@100%_mm`: finished width at 0, 25, 50, 75 and 100 % of the height |
 | `<slug>-sewing-schedule.html` | Seam specifications (seam, type, allowance, stitch), the webbing / tape schedule (length with 10 % waste, per gore, shape rims and feed holes), the assembly sequence (the build order) and every sewn seam pair in order with both edge lengths, ease and a check box |
 | `<slug>-<shape>.pdf` | Per special shape (`envelopelab.export.appendages`): kind, placement, envelope panels, rim length, the skin cut list (piece, cut, finished size, surface area, sheet), every match mark (number, skin piece, envelope gore and row, position on the panel), the feed holes and the shape's design checks (`FAILS` / `WARNING`) |
-| `<slug>-<shape>-build.pdf` | Per special shape: the build procedure generated from its data (print and check, cut the skin, mark the envelope, feed holes, sew the skin, tape the footprint, sew the rim with its ease, inspect), each step naming its sheet, with blank notes lines |
+| `<slug>-<shape>-build.pdf` | Per special shape: the sewing guide (ADR-0068): the verification result, preparation (print and check, mark the envelope, feed holes), the cut table (each piece's template, as printed or turned over, rim page), the seam map (every piece flat with every edge numbered by its seam), every seam in order naming both edges and the end to start from with both lengths, then the footprint tape, the rim and the inspection, with blank notes lines |
 | `<slug>-turning-vents.pdf`, `<slug>-vent-panels.pdf` | When the design has turning vents: each vent's seam, gores, rows, direction, opening, slot, open area, thrust and torque, air and heat loss, control line, the net torque and side force; and every panel that carries a vent |
 | `<slug>-parachute.pdf` | Parachute hole, seal overlap, diameter, panels, fabric, crown pressure, line lengths (metric and English), red-line pull, red line, and the lines-and-rings table with factors of safety |
 | `<slug>-scoop.pdf` | The scoop, the flying wires (each wire's length and limit tension), the wires and crow's-foot legs with factors of safety |
@@ -111,17 +149,27 @@ PDF documents are A4 portrait, Helvetica (Latin-1 text: `>=` for ≥, `!` for �
 
 One HTML page with its own small WebGL renderer: no library, no network, nothing fetched
 (the QA checks it). The scene is embedded as JSON in
-`<script id="scene" type="application/json">` (format `envelopelab-viewer/1`):
+`<script id="scene" type="application/json">` (format `envelopelab-viewer/2`, ADR-0064;
+`/1` had no objects or states):
 
 | Key | Content |
 |---|---|
-| `meshes[]` | `key`, `name`, `group` (Design, Result, Rigging), `role` (`design`, `result`, `other`), `smooth` (smooth shading; false for the basket), `note` (e.g. `preview`, `stale: …`, `NOT CONVERGED: …`), `visible`, `color` (RGB), `triangles` (count), `positions` (base64 little-endian float32, m, 3 vertices per triangle), optional `base` (uint8 RGB per vertex: the fabric colours), `colorings` |
-| `meshes[].colorings` | Per field key (`fos_warp`, `deviation`, …): `rgb` (uint8 RGB per vertex) and `legend` (`title`, `entries`: colour and label, lowest first) |
-| `lines[]` | `key`, `name`, `group`, `role`, `visible`, `color`, `vertices`, `positions` (segment end points, float32, m) |
+| `meshes[]` | `key`, `name`, `group` (Design, Result, Rigging), `role` (`design`, `result`, `other`), `object` (`envelope`, `shape:<name>`, `overlay:<name>`, `rigging`), `state` (`design`, `envelopelab-preview`, `calculix`; `null`: every state), `smooth` (smooth shading; false for the basket), `note` (e.g. `preview`, `stale: …`, `NOT CONVERGED: …`), `visible`, `color` (RGB), `triangles` (count), `positions` (base64 little-endian float32, m, 3 vertices per triangle), optional `base` (uint8 RGB per vertex: the fabric colours), `colorings` |
+| `meshes[].colorings` | Per field key (`fos_warp`, `deviation`, …; on a designed part, `<field>@<state>`: that state's field drawn on the design): `rgb` (uint8 RGB per vertex) and `legend` (`title`, `entries`: colour and label, lowest first) |
+| `lines[]` | `key`, `name`, `group`, `role`, `object`, `state`, `visible`, `color`, `vertices`, `positions` (segment end points, float32, m) |
+| `objects[]` | The *Objects* list: `key` (as `object`), `label`, `group` (`Special shapes`, `Overlays`, or "" for a row of its own); envelope first |
+| `states` | The *Shape* choices there are, `[key, label]` in the order Designed, Inflated (preview), Inflated (CalculiX) |
+| `state` | The Shape the page opens on: the one the application's 3D view showed, else the first of CalculiX, preview, design that the scene has |
+| `statuses` | The banner of each state (as `status`) |
 | `labels[]` | `text` (gore numbers `G1`…) and `at` (m) |
 | `colorings` | Field key to its title (the *Colour by* list) |
 | `initial` | Colouring shown first ("" for layer colours) |
-| `status` | `kind` (`ok`, `info`, `stale`, `fail`, `error`), `symbol`, `title`, `message`: the banner |
+| `status` | `kind` (`ok`, `info`, `stale`, `fail`, `error`), `symbol`, `title`, `message`: the banner when `statuses` has none for the chosen state |
+
+Each ticked object is drawn as the chosen Shape: its parts of that state (and the parts of
+every state), else, when that run did not solve it, its designed parts (its row says
+so); with the deviation chosen, its designed parts too. This is the application's 3D
+view's rule.
 
 The page opens in the **realistic look**: every part in its fabric colours (the
 inflated envelope coloured by its zones' fabrics), smooth shading under a sun, sky and
@@ -160,14 +208,14 @@ every page, preceded by a `%CAL L T` comment in the page's content stream.
 
 ```json
 {
-  "format": "envelopelab-build-pack/4",
+  "format": "envelopelab-build-pack/6",
   "title": "design name",
   "units": "mm",
   "roll_width_mm": 1524.0,
   "provenance": {"app_version": "0.1.0", "git_commit": "2753321…", "design_hash": "…",
                  "created": "2026-11-03T20:56:43+00:00", "project": "balloon.elproj"},
   "templates": [
-    {"file": "sample-panel-A.pdf", "description": "panel A, cut 20",
+    {"file": "print/sample-panel-A.pdf", "description": "panel A, cut 20",
      "pages": [{"sheet": "envelope-row-A", "band": 1, "bands": 1, "turn_deg": 90.0,
                 "across_roll_mm": 1440.2, "along_roll_mm": 2693.7,
                 "origin_mm": [20.0, 20.0], "markings": []}, "…"]}
@@ -187,14 +235,22 @@ every page, preceded by a `%CAL L T` comment in the page's content stream.
   "sheets": [
     {"file": "cad/ear-G1.dxf", "piece": "ear-G1", "kind": "skin piece", "cut_count": 1,
      "fabric": "ripstop red", "finished_width_mm": 392.1, "finished_height_mm": 1855.0,
+     "template": "print/sample-ear-G1.pdf",
+     "colours": [{"colour": "#7030a0", "count": 1, "numbers": [1]}]},
+    {"file": "cad/ear mirror-G1.dxf", "piece": "ear mirror-G1", "kind": "skin piece",
+     "cut_count": 1, "fabric": "ripstop red", "finished_width_mm": 392.1,
+     "finished_height_mm": 1855.0, "template": "print/sample-ear-G1.pdf",
+     "shares_template_of": "cad/ear-G1.dxf", "turned_over": true,
      "colours": [{"colour": "#7030a0", "count": 1, "numbers": [1]}]},
     {"file": "cad/envelope-row-A.dxf", "piece": "row A", "kind": "envelope panel",
      "cut_count": 12, "fabric": "ripstop", "finished_width_mm": 1440.2,
-     "finished_height_mm": 2693.7,
+     "finished_height_mm": 2693.7, "template": "print/sample-panel-A.pdf",
      "colours": [{"colour": "#c00000", "count": 3, "numbers": [1, 5, 9]},
                  {"colour": null, "count": 9, "numbers": [2, 3, 4, 6, 7, 8, 10, 11, 12]}]}
   ],
   "shape_groups": {"Head": ["face", "ear", "ear mirror"]},
+  "share_tolerance_mm": 1.0,
+  "scale_model": null,
   "seam_pairs": [
     {"a": [{"file": "cad/ear-G1.dxf", "edge": "right"}],
      "b": [{"file": "cad/ear-G2.dxf", "edge": "left"}],
@@ -211,20 +267,64 @@ cuts in each colour: `colour` (`#rrggbb`, or `null` for no colour chosen), `coun
 `numbers`, the gores (envelope rows; both halves of a half-gore row alike) or the piece
 number round the shape (skin pieces; a tip or cap is piece 1). Each half of a half-gore
 row lists its own half's colours (the half's own colour, else the panel's). Marking and parachute
-sheets have none. A template page drawn for one panel (a marking page) records its
-`gore` in `templates[].pages[]`. The planning documents then add
+sheets have none. The planning documents then add
 `<slug>-colour-plan.pdf` (the gores and the shapes' pieces in their colours, and the
 cloth per colour) and `<slug>-colour-cloth.csv` (`colour`, `pieces`, `finished_area_m2`,
 `cut_area_m2`; `no colour chosen` last, the parachute included, so the totals equal the
 fabric totals).
 
-`nested` is present only when the pack was exported with nesting (ADR-0062). A
+`nested` is present only when the pack was exported with nesting (ADR-0082). A
 placement puts the piece's DXF outline (its own frame, mm) on the sheet: turned
 `turn_deg` counter-clockwise about its origin, then moved by `origin_mm` (sheet origin
 at its lower-left corner, x across the roll, y along it). A marking page's placement also
 records its `gore`. `not_nested` lists the templates printed from their own page only,
 with why; `file` is `null` when nothing could be nested. `nested_along_mm` is the roll the
 nested sheets use and `templates_along_mm` the roll the same pieces use one page each.
+
+`scale_model` is `null` for a full-size pack. A **scale-model pack** (ADR-0062,
+ADR-0063, `envelopelab.export.scale_model`) is made from the design, row annotations,
+special shapes and overlays with every length divided by n, and records:
+
+```json
+"scale_model": {"scale": "1:20", "denominator": 20.0, "factor": 0.05,
+                "paper": "US Letter (8.5 x 11 in)", "paper_width_mm": 215.9,
+                "paper_height_mm": 279.4, "margin_mm": 12.7, "seam_allowance_mm": 5.0,
+                "tile": false, "tile_overlap_mm": 10.0}
+```
+
+(`seam_allowance_mm` `null`: the design's allowance scaled with the piece;
+`paper_height_mm` `null`: a print size limited only in width, `paper` e.g. `max width
+300 mm, any length`). Its title is `<design> model 1-<n>`. It may hold every document
+but the lift charts, all at model size; values that do not scale geometrically
+(weights, loads, strengths, factors of safety, lift) are printed `n/a (scale model)`,
+the documents' bolt and table are the paper's printable area, and the 3D views carry a
+*Scale model 1:n* banner and no solver result. Each template page is one sheet of the
+paper, portrait or landscape, with the piece centred (a width-only size: exactly that
+wide, as long as the piece and at least 180 mm); its page record has `page_width_mm`,
+`page_height_mm` and `fits_paper` instead of `across_roll_mm` and `along_roll_mm`.
+Every sheet's first note is `SCALE MODEL 1:n - not a full-size pattern` and the page
+footer `SCALE MODEL 1:n - <paper> - <turn> - print at 100 %`. A piece larger than the
+printable area is drawn whole on a page grown to hold it, with `LARGER THAN THE <PAPER>
+PRINTABLE AREA AT 1:n` in red (`fits_paper` false), unless `tile` (format 7) is true:
+then it is printed on several sheets of the paper, each a page of its own in the same file
+with the record's `tile` (1 to `tiles`, row by row from the bottom left), `tiles`,
+`tile_row` and `tile_column`, a `%TILE k n row column` comment, its own calibration lines,
+and the footer `SCALE MODEL 1:n - <paper> - SHEET k OF n ...`; neighbouring sheets overlap
+by `tile_overlap_mm`, with a dashed join line and crosses down the middle of each overlap.
+
+`template` (format 6) is the template file a sheet is cut or marked from (the first page
+that draws it); `rim_page` and `trim_to_own_rim` are those of a standardized piece
+(above). A skin piece cut from another identical piece's template also has
+`shares_template_of` (that piece's DXF) and `turned_over` (true: a mirror image, cut with
+the template turned over); `share_tolerance_mm` is the largest difference allowed
+between the pieces' outlines.
+
+`sewing` (format 6, ADR-0068) holds every special shape's sewing steps by shape name:
+`footprint_mm` and `rim_ease_mm`, and `steps`, each with `step`, `stage` (`ring A`, `A to
+B`, `tip`, `rim`), `a` and `b` (each a list of `{piece, edge, start}`: the piece's sheet,
+its edge name - `rim`, `bottom`, `right`, `top`, `left`, or `t1`... of a tip disc split at
+its ticks, written as `EDGE_T1`... in its DXF - and the end it starts from: `bottom`,
+`top`, `left`, `right` or `tick k`; `b` is empty for the rim) and `text`.
 
 `shape_groups` lists the special shapes of every group (one object made of several
 shapes, ADR-0041) by name; it is empty when no shape is grouped, and each grouped shape's
@@ -244,10 +344,20 @@ marks (checked per mark interval when the shape is designed).
 `envelopelab.export.qa.check_pack` checks a pack from its files alone (AGENTS.md §6.6):
 the index and the directory list the same files; every DXF is in mm; every calibration
 line, in every DXF and on every template page (across and along), measures what its
-label says; every piece is on one page of its own file, never split, listed with its
+label says; formats 5 and 6: every template is in `print/` and `print/` holds nothing
+else; format 6: every special shape's sewing steps, followed on the pieces' edges read
+from their DXFs, sew one connected, manifold, consistently oriented skin whose only
+opening is the rim (Euler characteristic 1), every edge sewn once and every seam's sides
+within 3 mm (`envelopelab.export.sewing.verify_sewing`); a skin piece cut from another piece's template is that piece moved and
+turned (turned over when `turned_over`) within `share_tolerance_mm`, measured from both
+DXFs' sewn and cut outlines, and is on the same template file;
+every piece is on one page of its own file (format 6: or of the identical piece whose
+template it shares), never split, listed with its
 sheet, no wider than the roll across it (format 4: the page width; format 3: one side)
 or with the red larger-than-the-roll note
-(formats 1 and 2: every `pattern.pdf` page is as wide as the roll); every sheet is drawn
+(formats 1 and 2: every `pattern.pdf` page is as wide as the roll; a scale-model pack:
+every page is one sheet of its paper, either way up (a width-only size: that wide), or
+carries the red larger-than-the-paper note, and states the scale); every sheet is drawn
 exactly once (a marking sheet over its row's panel); every header matches the index and the drawn `SEW` outline; a sheet's colours account
 for every piece it cuts (counts add up to the cut count, each gore or piece once) and its
 DXF label and every template page of it (`%COLOURS <line>` in the page stream) print the

@@ -82,6 +82,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from typing import cast
 
 import numpy as np
 
@@ -188,12 +189,12 @@ class MembraneCheck:
         """Samples whose hoop resultant is compressive beyond
         :data:`COMPRESSION_FRACTION` of :attr:`scale`."""
         limit = -COMPRESSION_FRACTION * self.scale
-        return self.evaluated & (np.nan_to_num(self.hoop, nan=0.0) < limit)
+        return cast(np.ndarray, self.evaluated & (np.nan_to_num(self.hoop, nan=0.0) < limit))
 
     @property
     def meridional_compression(self) -> np.ndarray:
         """Samples whose meridional resultant is compressive (tapes slack)."""
-        return self.evaluated & (np.nan_to_num(self.meridional, nan=0.0) < 0.0)
+        return cast(np.ndarray, self.evaluated & (np.nan_to_num(self.meridional, nan=0.0) < 0.0))
 
     @property
     def holds(self) -> np.ndarray:

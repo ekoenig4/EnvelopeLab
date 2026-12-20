@@ -75,6 +75,7 @@ def test_owned_fields_have_their_editors(gore_window: MainWindow) -> None:
         ("gores", "construction"): editor.construction,
         ("gores", "profile_interpolation"): editor.interpolation,
         ("gores", "profile_segments"): editor.points_table,
+        ("gores", "profile_handles"): editor.points_table,
         ("zones",): gore_window.materials.zones,
     }
     for pattern, name in OWNED.items():
@@ -169,7 +170,7 @@ def test_extra_feed_holes_in_the_shapes_panel(window: MainWindow) -> None:
     assert shapes.holes_table.rowCount() == 2
     assert shapes.add_feed_hole()
     assert shapes.holes_table.rowCount() == 3
-    radius = shapes.holes_table.item(2, 3)
+    radius = shapes.holes_table.item(2, 2)
     assert radius is not None
     radius.setText("0.12")
     blister = shapes.spec("blister")

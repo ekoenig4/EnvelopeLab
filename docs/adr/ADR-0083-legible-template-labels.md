@@ -1,8 +1,8 @@
-# ADR-0063: Legible template labels
+# ADR-0083: Legible template labels
 
 - Status: Accepted
 - Date: 2026-12-19
-- Amends: ADR-0042 (page size), ADR-0062 (what a nested piece keeps clear)
+- Amends: ADR-0042 (page size), ADR-0082 (what a nested piece keeps clear)
 
 ## Context
 Template text was drawn at fixed positions relative to the piece's bounding box. On a

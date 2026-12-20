@@ -123,10 +123,10 @@ def test_editing_either_side_keeps_them_mirror_images(session: ProjectSession) -
     _is_mirror(session, "Ear", "Ear mirror")
     assert _shape(session, "Ear").placement.tape_position == pytest.approx(7.0)
     # Feed holes are mirrored too.
-    hole = {"gore": 4, "tape_position": 6.6, "across": 0.0, "radius": 0.05}
+    hole = {"across": 0.1, "up": -0.4, "radius": 0.05}
     edits.update_shape(session, "Ear", {"feed_holes": [hole]})
     (mirrored_hole,) = _shape(session, "Ear mirror").feed_holes
-    _same_gore(mirrored_hole.gore - 0.5 + mirrored_hole.across + 3.5, 2 * LINE, _n(session))
+    assert (mirrored_hole.across, mirrored_hole.up) == pytest.approx((-0.1, -0.4))
 
 
 def test_moving_the_axis_moves_the_twins(session: ProjectSession) -> None:
@@ -220,6 +220,10 @@ def test_older_files_have_no_axes(session: ProjectSession) -> None:
 
 def test_changing_the_gore_count_mirrors_the_twins_again(session: ProjectSession) -> None:
     edits.mirror_shape(session, "Ear", "Face centre")
+    n = _n(session)
     assert edits.set_gore_count(session, 10)
     assert _n(session) == 10
-    _is_mirror(session, "Ear", "Ear mirror")
+    # The axis keeps its angle round the balloon (ADR-0072), the twins their mirror.
+    (axis,) = session.state.symmetry_axes
+    assert axis.line == pytest.approx(LINE * 10 / n)
+    _is_mirror(session, "Ear", "Ear mirror", axis.line)

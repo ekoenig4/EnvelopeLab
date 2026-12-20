@@ -19,7 +19,10 @@ KEYS: tuple[tuple[str, str], ...] = (
         "Pattern annotations of one panel row: printed label, grain angle (degrees from the "
         "panel x axis), fabric zone, seam-allowance override (m), notches, tape paths and "
         "feature locations (panel coordinates, m), and an optional **manual outline "
-        "override** (m) with the time, reason and the geometry hash it was drawn over.",
+        "override** (m) with the time, reason and the geometry hash it was drawn over; "
+        "from version 17 optionally its `side`, the right side as an open anchor curve "
+        "(`anchors`, panel coordinates m; the points are drawn from it, the left side "
+        "mirrored; written only when set; ADR-0081).",
     ),
     (
         "`locks`",
@@ -43,7 +46,8 @@ KEYS: tuple[tuple[str, str], ...] = (
         "and skin fabric id (optional), and from version 4 the panel layout: "
         "`seam_offset_deg` (turn of the seams round the axis, degrees), `panel_widths` "
         "(relative width of every gore or panel; empty: equal) and `splits` (horizontal "
-        "splits as fractions of the profile from the base circle; not for mesh shapes) "
+        "splits as fractions of the profile from the base circle; a mesh shape's as "
+        "fractions of the height of its top above the base point, ADR-0069) "
         "`group` (optional name of the object the shape belongs to, ADR-0041) and "
         "`mirror` (a mirror twin's source shape `of` and symmetry `axis`, ADR-0043), and "
         "from version 5 where the panels meet at the crown (ADR-0049): "
@@ -55,7 +59,9 @@ KEYS: tuple[tuple[str, str], ...] = (
         "across the gores and up the tape; 0, 0: the tip; ADR-0052), and from version 7 "
         "`crown_shape` (the cap's outline seen from above: `kind` footprint, ellipse, "
         "polygon or outline, with `width`, `length`, `turn_deg`, `points`, `smooth` and "
-        "`source`; null: a circle; ADR-0054). "
+        "`source`; null: a circle; ADR-0054), from version 16 also `curve` (a closed "
+        "anchor curve, `anchors` of `point`, `handle_in`, `handle_out` and `kind`, m "
+        "from where the panels meet; written only for that kind; ADR-0080). "
         "Version 1 files read as having no shapes; versions 1 to 3 as having equal, "
         "unturned and unsplit pieces; versions 1 to 4 with the seams meeting the crown as "
         "they leave the rim and the cap centred; versions 1 to 5 without relative meeting "
@@ -81,12 +87,16 @@ KEYS: tuple[tuple[str, str], ...] = (
         "`state.overlays`",
         "Overlays: appliqués sewn on top of the envelope (version 8, ADR-0056): unique "
         "`name`, `placement` (gore from 1, tape position m, fraction across the gore), "
-        "`outline` (`circle`, `ellipse`, `rectangle`, `polygon` or `outline`), `width` and "
+        "`outline` (`circle`, `ellipse`, `rectangle`, `polygon`, `outline` or `curve`), "
+        "`width` and "
         "`height` (m), `turn_deg`, `points` (polygon corners in m about the centre, or an "
         "imported outline in its own units), `smooth`, `source` (imported file name), "
         "`hem` (m turned under), `fabric` (null: as the panel under its centre) and "
         "`symmetry` (a polygon's mirror axes through its centre, 0: none; with k axes "
-        "`points` are the corners of one slice between the first two axes). Written "
+        "`points` are the corners of one slice between the first two axes), and from "
+        "version 16 `curve` for the outline `curve` (anchors and handles in m about the "
+        "centre, unturned: closed, or with mirror axes the open run of one slice from the "
+        "first axis to the second; written only for that kind; ADR-0080). Written "
         "only when there are any; older files read as having none.",
     ),
     (

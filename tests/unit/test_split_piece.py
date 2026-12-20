@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -26,7 +26,7 @@ SESSION = ProjectSession.open(FIXTURE)
 
 
 def _angles(values: np.ndarray) -> np.ndarray:
-    return np.sort(np.mod(np.asarray(values[:-1], float), 2.0 * math.pi))
+    return cast(np.ndarray, np.sort(np.mod(np.asarray(values[:-1], float), 2.0 * math.pi)))
 
 
 def _split(spec: Any, index: int) -> Any:

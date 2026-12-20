@@ -75,6 +75,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import cast
 
 import numpy as np
 from scipy.optimize import brentq, minimize_scalar
@@ -500,11 +501,12 @@ def opening(
 
     def travel(psi: float | FloatArray) -> FloatArray:
         r, z = edge(psi)
-        return g.confluence_height - (z - np.sqrt(np.clip(lc**2 - r**2, 0.0, None)))
+        drop = z - np.sqrt(np.clip(lc**2 - r**2, 0.0, None))
+        return cast(FloatArray, g.confluence_height - drop)
 
     def seal_margin(psi: float | FloatArray) -> FloatArray:
         r, z = edge(psi)
-        return np.hypot(r - rh, z - zt) - seal_overlap
+        return cast(FloatArray, np.hypot(r - rh, z - zt) - seal_overlap)
 
     # Only the wall the edge can reach matters for the gap distance.
     near = np.hypot(envelope.r - ra, envelope.z - za) <= 2.0 * ls + seal_overlap

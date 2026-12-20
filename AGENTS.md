@@ -27,7 +27,8 @@ never hidden. The builder is responsible for airworthiness.
 
 ## 3. Repository layout
     src/envelopelab/   core library, installed as `envelopelab`
-                       (now: atmosphere, geometry, mass_estimate, lift_chart,
+                       (now: atmosphere, geometry, curves (anchor and handle
+                       Bezier curves), mass_estimate, lift_chart,
                        stratification, design, materials,
                        commands, validation, io, assembly, solvers (preview
                        dynamic-relaxation solver), features (special-shape
@@ -35,7 +36,8 @@ never hidden. The builder is responsible for airworthiness.
                        Check), project (sessions, dependency graph, project
                        files), rigging (parachute, red
                        line, flying wires, turning vents), export (build packs:
-                       DXF, PDF, index and output QA))
+                       DXF, PDF, index and output QA;
+                       scale-model packs on paper))
     tests/             unit/, property/, benchmarks/, regression/, fixtures/, gui/
     docs/              MkDocs site: user/, theory/, validation/, dev/, formats/, adr/
     scripts/           dev utilities: verify.py, generate_validation_docs.py,
@@ -72,7 +74,7 @@ Create a planned directory only when the first code for it lands.
     ruff check . && ruff format --check .      # lint + format
     mypy src solvers app tests                 # types (strict; config in pyproject.toml)
     pytest -m "not slow" -q                    # fast suite, run after every change
-    pytest -q                                  # full suite, run before every commit
+    pytest -q -n auto                          # full suite on every core, before every commit
     python scripts/generate_validation_docs.py # regenerate docs/validation/ benchmark pages
     mkdocs build --strict                      # docs must build without warnings
     python scripts/verify.py                   # ruff, format, mypy, full pytest, mkdocs
@@ -127,7 +129,8 @@ can be reproduced.
 - Each 1:1 sheet's calibration line is measured from the exported geometry. Its label
   (e.g., "must measure 500 mm at 1:1, ticks every 100 mm") must be generated from the same
   value, never typed as text.
-- DXF units are set and correct. Every piece has its own 1:1 PDF, one page showing the
+- DXF units are set and correct. Every piece has its own 1:1 PDF (identical special-shape
+  skin pieces, within 1 mm, may share one, ADR-0066), one page showing the
   whole piece; that page has one side no longer than the target roll width (e.g., 60 in),
   or says on the page that the piece is larger than the roll both ways (ADR-0038).
 - Sewn edge pairs match in length within tolerance (default 3 mm).

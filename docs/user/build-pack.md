@@ -9,7 +9,9 @@ panel); the pack format is described in [Build pack](../formats/build-pack.md).
 
 * **Folder**: where the pack is written (created if needed; files of the same names are
   replaced). The last folder is remembered.
-* **Roll width**: the width of the roll you print on (default 60 in). Every piece has its
+* **Roll width**: the width of the roll you print on (default 60 in). The 1:1 templates
+  are written in the pack's `print/` folder, so the files to send for printing are that
+  folder and nothing else. Every piece has its
   own 1:1 PDF whose one page shows the whole piece. **The page width runs across the
   roll and is never wider than it; the page height runs along the roll, as long as the
   piece needs.** Print every page at 100 % with the page width across the roll, without
@@ -33,6 +35,60 @@ panel); the pack format is described in [Build pack](../formats/build-pack.md).
 The pack is not written while a special shape is being placed or cannot be placed, so
 it never leaves a shape out without saying so.
 
+## Scale models on paper
+
+Tick **Scale model** in the export dialog to print a 1:n model of the envelope (and its
+special shapes and overlays) at home instead of the full-size pack. Every length is
+divided by n, in the patterns **and in every document**, and every piece is printed
+whole on **one sheet** of the paper you choose, turned and set portrait or landscape to
+fit.
+
+* **Scale**: 1 : n. **Fit to paper** sets n to the largest whole number at which every
+  piece fits one sheet (for example 1:20 on Letter). The line under the settings says
+  whether every piece fits; when some do not, it names them in red. Such pieces are
+  still written, on a page enlarged to hold them and marked in red: choose a larger n,
+  or split them across sheets (below).
+* **Large pieces**: tick *Split pieces larger than the paper across several sheets* to
+  print a larger model on the same paper (ADR-0073). Type the scale you want; the line
+  under the settings lists the pieces that are split and into how many sheets. Each
+  such piece is printed on sheets of your paper that overlap by 10 mm, turned to use the
+  fewest. Every sheet has the piece's header, both calibration lines (check each one
+  after printing) and, in its footer, which sheet it is (*sheet 2 of 6, row 1 from the
+  bottom, column 2 from the left*); a small map in the top corner shows where it goes.
+  Trim one sheet along the dashed join line, lay it on its neighbour with the crosses on
+  top of each other and tape it, then cut the piece out.
+* **Paper**: US Letter (8.5 x 11 in), US Legal, Tabloid (11 x 17 in), A4, A3,
+  **Custom width x height** (type both under *Print size*), or **Maximum width only**
+  (type the width: for a roll or a strip, each page is that wide and as long as its
+  piece).
+* **Margin**: the blank border your printer needs on every side (default 12.7 mm,
+  0.5 in).
+* **Seam allowance**: ticked (*Set at model size*, the default), every piece gets the
+  allowance you type (default 5 mm), enough for glue or a seam; unticked, the design's
+  allowance is scaled with the piece (an exact 1:n copy, often only a millimetre or two).
+* **Model**: the model's volume, height and widest diameter at the scale set (the volume
+  is the full-size volume / n³), updated as you change the scale.
+
+The pack holds the same files as the full-size pack, named `<design> model 1-n` (for
+example `generic-model-1-20-panel-A.pdf`), with every document you tick: the build-pack
+index and build order, spec summary, layout and planning, sewing schedule, build log,
+picture assembly instructions, appendage procedures, parachute and scoop sheets,
+combined DXFs and 3D views, all at model size. Only the **lift charts** are left out.
+The model's 3D views have every object and Shape of the application's 3D view, scaled:
+the inflated preview and CalculiX shapes of the envelope and its special shapes, the
+overlays and the rigging. Their analysis colours are left out, since loads and stresses
+do not scale, and each inflated Shape's banner says it is the full-size run's shape.
+Weights, loads, strengths, lift and factors of safety are printed **n/a (scale model)**:
+they depend on the model's material and do not scale with the patterns. Every sheet says
+`SCALE MODEL 1:n - not a full-size pattern`, and every page's footer gives the scale and
+paper. **Print at 100 % (actual size)** and check the calibration lines with a ruler
+before cutting. The settings are remembered for the next export.
+
+A model shows the shape of the patterns as they will be sewn. It is not a structural
+test: lift scales with n⁻³ and skin weight with n⁻², and stresses do not scale, so a
+model says nothing about the full-size envelope's strength
+([Scale models](../theory/scale-models.md)).
+
 ## What is in the pack
 
 | File | Use it for |
@@ -41,14 +97,14 @@ it never leaves a shape out without saying so.
 | `<name>-spec-summary.pdf` | The design at a glance, metric and English: size, volume, mouth, parachute hole and overlap, line lengths, lift and lift margin, configuration, rigging factors of safety, and **every value tagged *assumed*** (check these against datasheets before building) |
 | `<name>-lift-chart.pdf` / `.csv` | [Lift charts](lift-charts.md): the load the balloon floats at the top-temperature limit, the top temperature a load needs, and the ceiling, over ambient temperature and altitude; points above the limit are shaded and marked |
 | `<name>-build-log.pdf` | Sign-off sheets for the floor: panel cutting, each special shape, the turning vents, and the parachute, rigging and final inspection |
-| `<name>-panel-A.pdf`, `<name>-panel-B.pdf`, … | Cutting the envelope: one PDF per panel, the whole panel at 1:1 on one page |
-| `<name>-panel-C-left-half.pdf`, `<name>-panel-C-right-half.pdf`, … | Rows cut as **half gores** (Shape mode, *Panels and print roll*): one PDF per half instead of the panel's; cut each once per gore and sew each pair together along the centre seam first (the sewing schedule lists these seams first) |
-| `<name>-panel-H-gore-3.pdf`, … | Marking: one PDF per envelope panel that carries a special shape or a feed hole, with the lines where the shape is sewn on, the numbered marks and the feed holes drawn on it |
+| `print/` | **Everything to print, and nothing else**: every 1:1 template below. Send this folder to the printer (or the print shop) |
+| `print/<name>-panel-A.pdf`, `print/<name>-panel-B.pdf`, … | Cutting and marking the envelope: one PDF per panel, the whole panel at 1:1 on one page, printed once. Where special shapes, feed holes or overlays sit on a row, their sewing lines, numbered marks and feed holes are drawn on that row's PDF, each labelled with its shape and gore (`EAR - GORE 3`): mark each only on the cut panel of the gore named |
+| `print/<name>-panel-C-left-half.pdf`, `print/<name>-panel-C-right-half.pdf`, … | Rows cut as **half gores** (Shape mode, *Panels and print roll*): one PDF per half instead of the panel's; cut each once per gore and sew each pair together along the centre seam first (the sewing schedule lists these seams first) |
 | `<name>-assembly-envelope.pdf`, `<name>-assembly-<shape>.pdf` | Building: picture instructions, step by step, for the base envelope and for each special shape |
 | `<name>-<shape>-3d.html` | Each special shape in 3D, designed and inflated, with its simulation's metrics |
-| `<name>-<shape>-G1.pdf`, … | Cutting each special shape: one PDF per skin piece, the whole piece at 1:1 |
-| `<name>-parachute-panel.pdf`, `<name>-parachute-centre.pdf` | Cutting the parachute |
-| `<name>-nested-roll.pdf` | Only with *Nest pieces on shared roll sheets*: the same 1:1 templates nested several to a roll-wide page, to print fewer sheets |
+| `print/<name>-<shape>-G1.pdf`, … | Cutting each special shape: one PDF per distinct skin piece, the whole piece at 1:1. Identical pieces share one (below) |
+| `print/<name>-parachute-panel.pdf`, `print/<name>-parachute-centre.pdf` | Cutting the parachute |
+| `<name>-nested-roll.pdf` | Only with *Nest pieces on shared roll sheets*: the same 1:1 templates nested several to a roll-wide page, to print fewer sheets. Print it **instead of** the `print/` folder (it is kept out of that folder so the pieces are not printed twice) |
 | `<name>-panels.dxf`, `<name>-panel-templates.dxf`, `<name>-appendage-patterns.dxf` (+ PNG previews) | CAD: the whole envelope developed with its features, the panels on a grid, and the appendage and parachute pieces, in mm |
 | `cad/` | One DXF per piece (mm) and `index.json`, for CAD programs and the automatic checks |
 | `<name>-layout-diagram.html` | The whole envelope as a gore x row grid in its fabric colours, with every feature located |
@@ -58,21 +114,28 @@ it never leaves a shape out without saying so.
 | `<name>-panel-dimensions.html` / `.csv` | Finished and cut size of every panel, how it lies on the bolt and the table, the spare, and the fabric totals |
 | `<name>-panel-loft.html` / `.csv` | Every panel's width at 0, 25, 50, 75 and 100 % of its height, for checking cut panels |
 | `<name>-sewing-schedule.html` | Sewing: seam specifications, the tape schedule (with 10 % waste), the assembly sequence and every seam in order with both edge lengths and a box to tick |
-| `<name>-<shape>.pdf`, `<name>-<shape>-build.pdf` | Each special shape: its specification, skin cut list, match marks and feed holes; and its build procedure, step by step, with lines for your own notes |
+| `<name>-<shape>.pdf`, `<name>-<shape>-build.pdf` | Each special shape: its specification, skin cut list, match marks and feed holes; and its **sewing guide** (below) |
 | `<name>-turning-vents.pdf`, `<name>-vent-panels.pdf` | The turning vents (when there are any): placement, opening, thrust and torque, control lines; and the panels that carry them |
 | `<name>-parachute.pdf`, `<name>-scoop.pdf` | Making the lines: parachute data and every rigging length; the scoop and the flying wires, each wire's length; factors of safety (**FAILS** when below the requirement) |
 | `<name>-3d.html` | Looking at it: open it in any browser, offline |
 
 
+**Black-and-white printing.** Every template reads without colour (ADR-0074): the cut
+line is solid, the sew line dotted, each special shape or overlay marked on a panel has
+its own dash pattern and match-mark symbol (cross, x, circle, square, triangle, diamond)
+shown next to its label and in the legend, a feed hole's cut circle is solid and its
+finished edge patterned, a trim line is heavy dash-dot, and dimension lines have end
+ticks. Colours are kept as a second cue on a colour printer.
+
 **Panel colours.** When the design has [panel colours](panel-colours.md), every envelope
 panel PDF says under its header how many to cut in each colour and for which gores
 (`colours: cut 3 in #c00000 (gores 1, 5, 9), 9 with no colour (gores 2, 3, …)`, with a
-swatch per colour), a marking page names the colour of its one panel, and every special
+swatch per colour), and every special
 shape's skin piece names its colour. The DXFs carry the same line under their header and
 `cad/index.json` lists the colours of every sheet. The 3D view shows the colours.
 
 **Nested roll sheets.** With *Nest pieces on shared roll sheets* ticked, print
-`<name>-nested-roll.pdf` **instead of** the separate panel and piece PDFs. Every page is
+`<name>-nested-roll.pdf` **instead of** the PDFs in `print/`. Every page is
 exactly the width of your roll and up to 5 m long; it holds several templates at 1:1,
 each with its own header, marks, colours, UP / warp arrow and calibration lines, at
 least 10 mm apart. Tapered pieces are often laid head to tail (a half turn against their
@@ -82,6 +145,56 @@ piece wider than the roll at any turn cannot share a sheet: print it from its ow
 The cover index says how many pieces were nested, on how many sheets, the roll they use
 against one page each, and how many must be printed from their own PDF;
 `cad/index.json` lists them by name under `nested.not_nested`.
+
+**Identical pieces share a template.** Special-shape skin pieces that are the same shape
+within 1 mm are printed once: a **mirrored appendage** is cut from its twin's templates
+turned over, a shape repeated round the envelope from the first one's, and a symmetric
+shape's left and right pieces from one template. The shared page's title says how many
+pieces it cuts (`EAR-G2 (4 PIECES)`), its cut count is the total, and its notes list every
+piece, marking each one to cut with the template **turned over (printed side down)**: a
+mirror image. Every piece's match marks and sewing directions are on the page, at the
+same places; where they differ the label gives each piece's in the order the notes state
+(`3 / 6`). Mark a turned-over piece through the paper (pin holes or a tracing wheel).
+Pieces in different fabrics or panel colours keep their own templates.
+
+**Standardized panels.** With *Standardize panels in the build pack* ticked for a
+special shape (Special shapes, *Placement & size*), its rim gores, which differ only
+where the rim crosses them, are all cut from **one template**: the deepest gore's, cut
+along all their outlines laid together, with the total cut count and, in its notes, which
+pieces to cut with the template turned over. Each rim then has a small **rim page**,
+`print/<name>-<shape>-G1A-rim-1.pdf`, `-rim-2.pdf`, …, *mark only*: the bottom of the
+template with that piece's own rim to sew (dashed red), its trim line (solid red) and
+its numbered match marks. Lay the rim page on the cut piece with its sides on the piece's
+sides (turned over too for a piece cut turned over, as its notes say), mark the rim and
+the marks, and trim along the solid red line. A mirror twin's gore shares the rim page
+of its partner when the rim and the numbers are the same. For a pair of 10-gore
+antennas (a shape and its mirror twin) this prints one 3 m template and ten rim pages (each about 0.2 x 0.46 m)
+instead of ten 3 m templates.
+
+**The sewing guide** (`<name>-<shape>-build.pdf`) of each special shape says which pattern
+each piece is cut from and how every piece is sewn to its neighbours:
+
+1. **Verified** line at the top: the steps below were followed virtually on the pieces'
+   own edges and sew one skin whose only opening is the rim, every edge sewn once and every
+   seam's two sides the same length. If it says **NOT VERIFIED**, it says what is wrong; do
+   not sew from it.
+2. **Prepare**: print and check, mark the envelope, feed holes.
+3. **Cut table**: for every piece, the template it is cut from (a shared one, ADR-0066),
+   whether the template is laid **as printed** or **turned over (printed side down)**, and
+   its rim page if the shape is standardized. Lay the cloth outside face up: a template
+   printed side up shows its piece as seen from outside.
+4. **Seam map**: every piece drawn flat as printed, tier A at the bottom and the tip disc
+   on the right, with a number on every edge. Two edges with the same number are sewn
+   together; RIM edges are sewn to the envelope.
+5. **Sew, step by step**: every seam in order, with a box to tick: *Sew the RIGHT edge of
+   ear-G1A to the LEFT edge of ear-G2A, outsides together, from the rim ends up to the
+   top*, both edge lengths beside it. The rings first (the last seam of each closes it),
+   then tier on tier, then the tip disc (each piece's top between the disc's ticks for its
+   seams), then the rim onto the footprint line.
+6. **On the envelope**: tape the footprint, sew the rim, inspect.
+
+The picture instructions (`<name>-assembly-<shape>.pdf`) give the same seam numbers in
+each frame, and the pack's check repeats the verification from the pattern files.
 
 **Before cutting**, print every 1:1 file at 100 % (never *fit to page*) and measure both
 calibration lines on every page (across and along): each must measure what its label
@@ -100,31 +213,36 @@ before cutting.
 ## The 3D view page
 
 `<name>-3d.html` opens in a **realistic look**: the balloon in its fabric colours with
-smooth shading, sky and ground, and a basket under the flying wires. It shows what the
-application's 3D view shows for the run chosen there:
+smooth shading, sky and ground, and a basket under the flying wires. It works like the
+application's 3D view:
 
-* the **design surface** (the shape as cut and sewn, in the row fabrics, with its seams
-  and gore numbers G1…), the **rigging**, and the special shapes as designed;
-* the **result** of the chosen run (the envelope and the shapes solved with it), with the
-  *Colour by* list of the application: factor of safety (banded against the
-  requirement, everything below it orange and labelled FAIL), resultants, wrinkling,
-  displacement and **deviation from design** (drawn on the design surface, red outside
-  and blue inside). A result field hides the design surface and the deviation shows it,
-  as in the application;
-* the same **status banner** as the application: a preview run says it is not verified
-  with CalculiX, a stale run is grey and never coloured, an unconverged run says its
-  values are not final.
+* **Shape** chooses what the balloon is drawn as: **Designed** (the shape as cut and
+  sewn), **Inflated (preview)** or **Inflated (CalculiX)**, as far as the project has
+  those runs. The page opens on the Shape the application's 3D view showed when you
+  exported. An object a run did not solve (a special shape simulated only with the
+  preview, say) is drawn as designed, and its row says so.
+* **Objects** turns each part of the balloon on and off: the **envelope** (with its seams,
+  panel details and gore numbers G1…), each **special shape** (or all of them with the
+  *Special shapes* box), each **overlay**, the **rigging** and the **symmetry** axes. The
+  inflated envelope and shapes carry their seams, as in the application.
+* **Colour by** (for an inflated Shape) gives the application's fields: factor of safety
+  (banded against the requirement, everything below it orange and labelled FAIL),
+  resultants, wrinkling, displacement and **deviation from design** (drawn on the design
+  surface, red outside and blue inside; the design is shown with the result for it).
+* The **status banner** is the application's for the chosen Shape: a preview run says it
+  is not verified with CalculiX, a stale run is grey and never coloured, an unconverged
+  run says its values are not final.
 
 Drag to rotate, shift-drag or right-drag to pan, use the wheel to zoom; **Front**,
-**Side**, **Top** and **Isometric** set the view; the parts list turns parts on and off.
-The page needs WebGL (every current browser has it) and nothing else: it can be sent by
-e-mail or opened from a USB stick.
+**Side**, **Top** and **Isometric** set the view. The page needs WebGL (every current
+browser has it) and nothing else: it can be sent by e-mail or opened from a USB stick.
 
-Without a run (or with only the sheets exported from a script) the page shows the design
-and its rigging, with the banner *Design only*. Each special shape has its own page
-(`<name>-<shape>-3d.html`) with the same colour modes for its simulation. **Re-run the
-preview and the shape simulations before exporting** when you have changed the design:
-stale results are drawn grey and never coloured.
+Without a run (or with only the sheets exported from a script) the page offers
+*Designed* only: the design, its special shapes and its rigging, with the banner *Design
+only*. Each special shape also has its own page (`<name>-<shape>-3d.html`) with the
+colour modes of its simulation. **Re-run the preview and the shape simulations before
+exporting** when you have changed the design: stale results are drawn grey and never
+coloured.
 
 ## Checking a pack
 

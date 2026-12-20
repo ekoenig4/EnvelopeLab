@@ -24,7 +24,7 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 
@@ -183,7 +183,7 @@ def _piece_of(
         out = np.minimum((rel_phi // (2.0 * math.pi / m)).astype(np.int64), m - 1)
     if tip is not None:
         out[tip] = m
-    return out
+    return cast(IntArray, out)
 
 
 def _cap_centre(design: PrimitiveDesign) -> FloatArray:
@@ -214,7 +214,7 @@ def designed_display(design: PrimitiveDesign, rows: int = 60, per_piece: int = 1
     ShapeDisplay
         Envelope frame, m.
     """
-    from envelopelab.features.primitives import _seams, split_heights
+    from envelopelab.features.primitives import FreeformShape, _seams, split_curve
 
     prim = design.primitive
     skin = design._skin
@@ -226,12 +226,19 @@ def designed_display(design: PrimitiveDesign, rows: int = 60, per_piece: int = 1
         obj = designed_object(design)
         cen = obj.vertices[obj.triangles].mean(axis=1)
         seams = [np.asarray(p.x[p.left], dtype=np.float64) for p in panels]
+        # Horizontal splits (ADR-0069): each upper-tier panel's bottom.
+        seams += [np.asarray(p.x[p.rim], dtype=np.float64) for p in panels if p.tier > 0]
         cap = getattr(skin, "cap", None)
         tip = None
         if cap is not None:
             tip = np.asarray(skin.cap_mask, dtype=bool)
             seams.append(np.asarray(cap.x[[*cap.top, cap.top[0]]], dtype=np.float64))
-        return ShapeDisplay(obj.vertices, obj.triangles, _piece_of(design, cen, tip), m, seams, rim)
+        tier = None
+        if getattr(skin, "heights", ()):  # the display's points are the skin's own
+            tier = np.asarray(skin.tier_of(cen), dtype=np.int64)
+        return ShapeDisplay(
+            obj.vertices, obj.triangles, _piece_of(design, cen, tip), m, seams, rim, tier
+        )
     # Parametric skin: a grid whose columns start on the first seam, so every piece is a
     # whole number of columns (designed_object's grid starts at phi = 0).
     cols = m * per_piece
@@ -252,16 +259,25 @@ def designed_display(design: PrimitiveDesign, rows: int = 60, per_piece: int = 1
     # _grid writes two triangles per quad, row by row, column by column.
     column = np.repeat(np.tile(np.arange(cols), rows - 1), 2)
     piece = (column // per_piece).astype(np.int64)
-    heights = split_heights(prim, skin.total)
-    if len(heights):
+    # Horizontal splits: circles round the skin at their meridian arc lengths, or lines
+    # that follow the footprint or are set per seam (ADR-0070).
+    assert not isinstance(prim, FreeformShape)
+    curves = [split_curve(prim, skin, i) for i in range(len(prim.splits))]
+
+    def split_u(i: int, at: FloatArray) -> FloatArray:
+        c = curves[i]
+        return c(at) if callable(c) else np.full(len(at), float(c))
+
+    tier = np.zeros(len(tri), dtype=np.int64)
+    if curves:
         u = np.asarray(skin.u_of(tt.ravel(), pp.ravel()), dtype=np.float64)
-        tier = np.searchsorted(heights, u[tri].mean(axis=1), side="right").astype(np.int64)
-    else:
-        tier = np.zeros(len(tri), dtype=np.int64)
+        u_mid, ph_mid = u[tri].mean(axis=1), pp.ravel()[tri[:, 0]]
+        for i in range(len(curves)):
+            tier += (u_mid > split_u(i, ph_mid)).astype(np.int64)
+    heights = curves
     seams = [skin.at(t, np.full(rows, float(p))) for p in seams_phi[:-1]]
-    # Horizontal splits: circles round the skin at their meridian arc lengths.
     around = seams_phi[0] + np.linspace(0.0, 2.0 * math.pi, cols + 1)
-    seams += [skin.at_u(np.full(len(around), u), around) for u in split_heights(prim, skin.total)]
+    seams += [skin.at_u(split_u(i, around), around) for i in range(len(curves))]
     if prim.closed_tip and getattr(skin, "_crown", None) is not None:
         # A shaped cap (ADR-0054): the skin it is cut from, as is.
         cx, ctri, _loop, _ang = skin.crown_mesh()

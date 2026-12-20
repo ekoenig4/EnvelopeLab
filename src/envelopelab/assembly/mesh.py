@@ -381,21 +381,85 @@ def _gmsh_triangulate(geom: _PanelGeometry, opts: MeshOptions) -> tuple[FloatArr
 GMSH_LOCK = threading.RLock()
 
 
+def start_gmsh() -> None:
+    """Start Gmsh once for this process and leave it running.
+
+    Gmsh is started on first use and never stopped by a meshing session: starting it
+    again after a stop, on a worker thread, crashed the app on macOS (a segmentation
+    fault inside ``gmsh.initialize``). The GUI calls this on its main thread at start-up,
+    so worker threads only use Gmsh and never start it.
+
+    Returns
+    -------
+    None
+    """
+    import gmsh
+
+    with GMSH_LOCK:
+        if gmsh.isInitialized():
+            return
+        try:
+            gmsh.initialize(readConfigFiles=False, interruptible=False)
+        except TypeError:  # older Gmsh without the keyword
+            gmsh.initialize(readConfigFiles=False)
+
+
+_gmsh_depth = 0
+
+
+def enter_gmsh() -> None:
+    """Take ``GMSH_LOCK`` and give the caller a clean Gmsh.
+
+    The outermost use starts from Gmsh's default options and no models, as a fresh start
+    of Gmsh would; nested uses share the outer one's state. Pair with :func:`exit_gmsh`.
+
+    Returns
+    -------
+    None
+    """
+    import gmsh
+
+    global _gmsh_depth
+    GMSH_LOCK.acquire()
+    try:
+        start_gmsh()
+        if _gmsh_depth == 0:
+            gmsh.option.restoreDefaults()
+            gmsh.clear()
+    except BaseException:
+        GMSH_LOCK.release()
+        raise
+    _gmsh_depth += 1
+
+
+def exit_gmsh() -> None:
+    """End a use begun with :func:`enter_gmsh`; the outermost use clears its models.
+
+    Returns
+    -------
+    None
+    """
+    import gmsh
+
+    global _gmsh_depth
+    try:
+        _gmsh_depth -= 1
+        if _gmsh_depth == 0:
+            gmsh.clear()
+    finally:
+        GMSH_LOCK.release()
+
+
 class _GmshSession:
+    """One meshing use of Gmsh (see :func:`enter_gmsh`)."""
+
     def __init__(self, opts: MeshOptions) -> None:
         self.opts = opts
-        self.started = False
 
     def __enter__(self) -> _GmshSession:
         import gmsh
 
-        GMSH_LOCK.acquire()
-        if not gmsh.isInitialized():
-            try:
-                gmsh.initialize(readConfigFiles=False, interruptible=False)
-            except TypeError:  # older Gmsh without the keyword
-                gmsh.initialize(readConfigFiles=False)
-            self.started = True
+        enter_gmsh()
         gmsh.option.setNumber("General.Terminal", 0)
         gmsh.option.setNumber("General.Verbosity", 1)
         gmsh.option.setNumber("General.NumThreads", 1)
@@ -407,13 +471,7 @@ class _GmshSession:
         return self
 
     def __exit__(self, *exc: object) -> None:
-        import gmsh
-
-        try:
-            if self.started:
-                gmsh.finalize()
-        finally:
-            GMSH_LOCK.release()
+        exit_gmsh()
 
 
 # --------------------------------------------------------------------------------------

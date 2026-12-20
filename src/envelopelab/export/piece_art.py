@@ -1,4 +1,4 @@
-"""The drawing of one 1:1 template piece, with every label placed legibly (ADR-0063).
+"""The drawing of one 1:1 template piece, with every label placed legibly (ADR-0083).
 
 A piece is drawn in its *turned frame*: its sheet coordinates turned by the page's turn
 and scaled to points (no shift), so the same drawing is replayed on its own template page
@@ -18,7 +18,7 @@ off the piece.
 
 When any of the header, colour line, notes, title, calibration lines or warp arrow does
 not fit inside the piece (an arbitrary shape may have no room for it), that pass is
-undone (ADR-0064): the calibration lines and the warp arrow are tried inside again, then
+undone (ADR-0084): the calibration lines and the warp arrow are tried inside again, then
 the feature labels, and everything else essential goes in one *label block*: the
 smallest box that holds it, packed at the minimum text sizes, placed where the least of
 it hangs past the cut line and the page grows least, clear of every label (it may cross
@@ -184,9 +184,34 @@ class _Pending:
     extra: Any = None
 
 
+@dataclass
+class _Anchored:
+    """A label tied to a feature at ``at`` (pt): a mark's number, a marking's name (with
+    its mark symbol), a sewing direction or a dimension value."""
+
+    text: str
+    size: float
+    bold: bool
+    color: tuple[float, float, float]
+    at: tuple[float, float]
+    symbol: str | None = None
+
+
 def _piece_art(tpage: TemplatePage, angle: float, roll_width: float) -> PieceArt:
     from envelopelab.export.build_pack import MM, calibration_label
-    from envelopelab.export.templates import MARGIN, Overlay, dimension_lines, dimensions
+    from envelopelab.export.templates import (
+        FEATURE_STYLES,
+        MARGIN,
+        MAX_NOTES,
+        SEW_DASH,
+        TRIM_DASH,
+        Overlay,
+        _has_marks,
+        _label_point,
+        _symbol,
+        dimension_lines,
+        dimensions,
+    )
 
     sheet = tpage.sheet
     rec = Recorder()
@@ -225,27 +250,33 @@ def _piece_art(tpage: TemplatePage, angle: float, roll_width: float) -> PieceArt
 
     cut_pts, sew_pts = pts(sheet.cut), pts(sheet.finished)
     rec.polygon(cut_pts, stroke=BLACK, width=1.0)
-    draw_poly(sew_pts, stroke=GREY, width=0.6, dash=(3.0, 3.0))
+    draw_poly(sew_pts, stroke=GREY, width=0.7, dash=SEW_DASH)
     # Lines past this mark are features: a label block should not hide them.
     n_frame = placer.snapshot()[1]
     ang = np.linspace(0.0, 2 * math.pi, 73)
     overlays = [Overlay("", sheet.lines, sheet.holes, sheet.hole_cuts, sheet.marks, sheet.ticks)]
     overlays += tpage.overlays
-    anchored: list[tuple[str, float, bool, tuple[float, float, float], tuple[float, float]]] = []
+    # Each marking with something to draw gets its own line pattern and mark symbol, so
+    # the shapes on one panel are told apart in black and white (ADR-0074).
+    styled = [ov for ov in overlays if _has_marks(ov)]
+    anchored: list[_Anchored] = []
     off_piece: list[str] = []
-    for ov in overlays:
+    for k, ov in enumerate(styled):
+        dash, symbol = FEATURE_STYLES[k % len(FEATURE_STYLES)]
         for ln in ov.lines:
-            draw_poly(pts(ln), closed=False, stroke=RED, width=0.9, dash=(6.0, 3.0))
-        for x, y, r in ov.holes:
+            draw_poly(pts(ln), closed=False, stroke=RED, width=1.1, dash=dash)
+        for x, y, r in ov.holes:  # the finished edge of a feed hole, in the pattern
             ring = np.column_stack((x + r * np.cos(ang), y + r * np.sin(ang)))
-            draw_poly(pts(ring), stroke=RED, width=0.9)
-        for x, y, r in ov.hole_cuts:
+            draw_poly(pts(ring), stroke=RED, width=0.9, dash=dash)
+        for x, y, r in ov.hole_cuts:  # where the hole is cut: solid
             if r > 0.0:
                 ring = np.column_stack((x + r * np.cos(ang), y + r * np.sin(ang)))
                 draw_poly(pts(ring), stroke=BLACK, width=0.8)
         for seg in ov.ticks:
             a, b = pts(seg)
-            draw_line(a, b, color=RED, width=0.8)
+            draw_line(a, b, color=RED, width=0.9)
+        for ln in ov.trims:
+            draw_poly(pts(ln), closed=False, stroke=BLACK, width=1.6, dash=TRIM_DASH)
         arm = 4 * u
         for x, y, text in ov.marks:
             mx, my = p(x, y)
@@ -254,22 +285,38 @@ def _piece_art(tpage: TemplatePage, angle: float, roll_width: float) -> PieceArt
                 # nowhere, so the design can be checked.
                 off_piece.append(text)
                 continue
-            draw_line((mx - arm, my), (mx + arm, my), color=RED, width=0.8)
-            draw_line((mx, my - arm), (mx, my + arm), color=RED, width=0.8)
-            anchored.append((text, size(3), False, RED, (mx, my)))
-        if ov.label and ov.lines:
-            centre = np.vstack(ov.lines).mean(axis=0)
-            anchored.append(
-                (ov.label.upper(), size(4), False, RED, p(float(centre[0]), float(centre[1])))
+            _symbol(rec, symbol, mx, my, arm)
+            placer.add_box((mx - arm, my - arm, mx + arm, my + arm))
+            anchored.append(_Anchored(text, size(3), False, RED, (mx, my)))
+        if ov.label and (ov.lines or ov.marks or ov.holes):
+            # On its line, else among its marks, else beside its feed hole (a panel that
+            # only has a shape's hole still says whose it is).
+            if ov.lines:
+                source = ov.lines
+            elif ov.marks:
+                source = [np.asarray([(a, b) for a, b, _t in ov.marks])]
+            else:
+                source = [np.asarray([(x, y - 1.15 * r) for x, y, r in ov.holes])]
+            centre = (
+                np.asarray(ov.label_at)
+                if ov.label_at is not None
+                else _label_point(np.vstack(source), sheet.finished)
             )
+            at = p(float(centre[0]), float(centre[1]))
+            anchored.append(_Anchored(ov.label.upper(), size(4), True, RED, at, symbol))
     for x, y, text in sheet.texts:
-        anchored.append((text, size(3), False, BLACK, p(x, y)))
+        anchored.append(_Anchored(text, size(3), False, BLACK, p(x, y)))
     for _name, value, seg in dimension_lines(sheet):
         a, b = pts(seg)
         draw_line(a, b, color=BLUE, width=0.8)
-        anchored.append(
-            (f"{value * MM:.0f} mm", size(4), False, BLUE, ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2))
-        )
+        tick = 3 * u
+        dx_, dy_ = b[0] - a[0], b[1] - a[1]
+        n_ = math.hypot(dx_, dy_) or 1.0
+        nx_, ny_ = -dy_ / n_ * tick, dx_ / n_ * tick
+        for ex, ey in (a, b):  # end ticks: a dimension reads without colour
+            draw_line((ex - nx_, ey - ny_), (ex + nx_, ey + ny_), color=BLUE, width=0.8)
+        mid = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+        anchored.append(_Anchored(f"{value * MM:.0f} mm", size(4), False, BLUE, mid))
 
     pending: list[_Pending] = []
 
@@ -305,12 +352,15 @@ def _piece_art(tpage: TemplatePage, angle: float, roll_width: float) -> PieceArt
 
     # 1. Labels tied to a feature: near it, with a leader line when moved off it.
     def put_anchored() -> None:
-        for text, s, bold, color, (ax, ay) in anchored:
+        for item in anchored:
+            text, s, bold, color, (ax, ay) = item.text, item.size, item.bold, item.color, item.at
             w, h = text_width(text, s, bold), line_height(s)
             near = (ax + 0.5 * w + 1.5 * s, ay + 0.5 * h + 1.5 * s)
             box = None
             for reach in (6 * s, 20 * s, None):
-                box = _put_anchored(placer, rec, text, s, bold, color, near, (ax, ay), reach)
+                box = _put_anchored(
+                    placer, rec, text, s, bold, color, near, (ax, ay), reach, item.symbol
+                )
                 if box is not None:
                     break
             if box is None:
@@ -340,7 +390,9 @@ def _piece_art(tpage: TemplatePage, angle: float, roll_width: float) -> PieceArt
         if off_piece
         else []
     )
-    for note, tone in [(n, RED) for n in warn] + [(n, GREY) for n in tpage.notes + sheet.notes]:
+    # The sheet's first notes (all are in its DXF), after the colour line (ADR-0074).
+    notes = [*tpage.notes, *sheet.notes][: MAX_NOTES - (1 if line else 0)]
+    for note, tone in [(n, RED) for n in warn] + [(n, GREY) for n in notes]:
         nb = put(note, size(3), False, tone, below)
         if nb is None:
             pending.append(_Pending("text", [note], size(3), False, tone))
@@ -393,7 +445,7 @@ def _piece_art(tpage: TemplatePage, angle: float, roll_width: float) -> PieceArt
             pending.append(_Pending("colour", [line], 1.1 * bs, True, BLACK, swatches))
         for note in warn:
             pending.append(_Pending("text", [note], bs, False, RED))
-        for note in tpage.notes + sheet.notes:
+        for note in notes:
             pending.append(_Pending("text", [note], bs, False, GREY))
         pending.append(_Pending("text", [title], 2.0 * bs, True, GREY))
         pending += later
@@ -417,7 +469,7 @@ def _piece_art(tpage: TemplatePage, angle: float, roll_width: float) -> PieceArt
         ib = put(text, size(4), False, BLACK, inear, reach=0.25 * span_y)
         if ib is not None:
             inear = (cx, ib[1] - 1.5 * size(4))
-    _put_legend(placer, rec, size(3), u, (cx - 0.25 * span_x, y1p - 0.3 * span_y))
+    _put_legend(placer, rec, size(3), u, (cx - 0.25 * span_x, y1p - 0.3 * span_y), styled)
 
     fx0, fy0, fx1, fy1 = x0p, y0p, x1p, y1p
     if band is not None:
@@ -436,10 +488,15 @@ def _put_anchored(
     near: tuple[float, float],
     anchor: tuple[float, float],
     reach: float | None,
+    symbol: str | None = None,
 ) -> Box | None:
     """Place a feature's label within ``reach`` of ``near``; a leader from ``anchor`` when
-    the label is not beside it, never through another label."""
-    w, h = text_width(text, s, bold), line_height(s)
+    the label is not beside it, never through another label. With a ``symbol`` (a
+    marking's mark symbol, ADR-0074) it is drawn just before the text, in the box."""
+    from envelopelab.export.templates import _symbol
+
+    lead = 1.6 * s if symbol else 0.0
+    w, h = lead + text_width(text, s, bold), line_height(s)
     c = placer.clearance
     refused: list[Box] = []
     try:
@@ -465,7 +522,9 @@ def _put_anchored(
                 placer.boxes.pop()
             refused = []
             placer.add_box(box)
-            rec.text(box[0], box[1] + TEXT_DESCENT * s, text, s, bold=bold, color=color)
+            if symbol:
+                _symbol(rec, symbol, box[0] + 0.6 * s, box[1] + 0.5 * h, 0.5 * s)
+            rec.text(box[0] + lead, box[1] + TEXT_DESCENT * s, text, s, bold=bold, color=color)
             if far:
                 rec.line(anchor[0], anchor[1], nx, ny, color=color, width=0.4)
                 placer.add_lines(leader)
@@ -670,37 +729,65 @@ def _put_warp(
     return False
 
 
-LEGEND = (
-    ("CUT LINE - cut here", BLACK, None),
-    ("SEW LINE - finished (dotted)", GREY, (3.0, 3.0)),
-    ("RED - feature marks", RED, (6.0, 3.0)),
-    ("BLUE - finished dimensions", BLUE, None),
-)
+def _legend(
+    styled: Sequence[Any],
+) -> list[tuple[str, tuple[float, float, float], Sequence[float] | None, float, str | None]]:
+    """The legend of a page: every line on it by its pattern, so it reads in black and
+    white (ADR-0074): text, colour, dash, width and key (a mark symbol, ``"ticks"`` or
+    None)."""
+    from envelopelab.export.templates import FEATURE_STYLES, SEW_DASH, TRIM_DASH
+
+    out: list[tuple[str, tuple[float, float, float], Sequence[float] | None, float, str | None]]
+    out = [
+        ("CUT LINE (solid) - cut here", BLACK, None, 1.0, None),
+        ("SEW LINE (dotted) - finished outline", GREY, SEW_DASH, 0.7, None),
+    ]
+    for k, ov in enumerate(styled):
+        dash, symbol = FEATURE_STYLES[k % len(FEATURE_STYLES)]
+        what = ov.label.upper() if ov.label else "MARKS"
+        out.append((f"{what} - its line and numbered marks", RED, dash, 1.1, symbol))
+    if any(ov.hole_cuts or ov.holes for ov in styled):
+        out.append(
+            ("FEED HOLE - solid circle: cut; patterned: finished edge", BLACK, None, 0.8, None)
+        )
+    if any(ov.trims for ov in styled):
+        out.append(("TRIM LINE (heavy dash-dot) - trim to here", BLACK, TRIM_DASH, 1.6, None))
+    out.append(("DIMENSION (end ticks) - finished size, mm", BLUE, None, 0.8, "ticks"))
+    return out
 
 
 def _put_legend(
-    placer: Placer, rec: Recorder, s: float, u: float, near: tuple[float, float]
+    placer: Placer,
+    rec: Recorder,
+    s: float,
+    u: float,
+    near: tuple[float, float],
+    styled: Sequence[Any],
 ) -> bool:
     """The line legend (left out when it does not fit)."""
+    from envelopelab.export.templates import _symbol
+
+    legend = _legend(styled)
     sample = 14 * u
     pitch = 1.35 * s
-    w = sample + 2 * u + max(text_width(t, s) for t, _c, _d in LEGEND)
-    h = line_height(s) + pitch * (len(LEGEND) - 1)
+    w = sample + 2 * u + max(text_width(t, s) for t, *_rest in legend)
+    h = line_height(s) + pitch * (len(legend) - 1)
     at = placer.find(w, h, near)
     if at is None:
         return False
     x0, y0 = at
     placer.add_box((x0, y0, x0 + w, y0 + h))
     top = y0 + h - TEXT_ASCENT * s
-    for j, (text, colour, dash) in enumerate(LEGEND):
+    for j, (text, colour, dash, width, key) in enumerate(legend):
         y = top - j * pitch
-        rec.polygon(
-            [(x0, y + 0.3 * s), (x0 + sample, y + 0.3 * s)],
-            stroke=colour,
-            dash=dash,
-            closed=False,
-        )
-        rec.text(x0 + sample + 2 * u, y, text, s, color=colour)
+        a, b = (x0, y + 0.3 * s), (x0 + sample, y + 0.3 * s)
+        rec.polygon([a, b], stroke=colour, width=width, dash=dash, closed=False)
+        if key == "ticks":
+            for x in (a[0], b[0]):
+                rec.line(x, a[1] - 0.3 * s, x, a[1] + 0.3 * s, color=colour, width=0.8)
+        elif key is not None:
+            _symbol(rec, key, x0 + sample / 2, a[1], 0.35 * s)
+        rec.text(x0 + sample + 2 * u, y, text, s, color=BLACK if colour == RED else colour)
     return True
 
 
@@ -723,7 +810,7 @@ def _put_block(
     label_of: Callable[[float, float], str],
 ) -> Box:
     """Pack ``pending`` into the smallest label block that suits the piece and place it
-    hanging as little as it can past the cut outline (ADR-0064); returns its box
+    hanging as little as it can past the cut outline (ADR-0084); returns its box
     (recorded as ``%LABELS x0 y0 x1 y1`` once moved onto a page). Every line of text in
     it has a white backing; the caller draws the cut and sewn lines over it again."""
     from envelopelab.export.page_layout import straddle_spot
