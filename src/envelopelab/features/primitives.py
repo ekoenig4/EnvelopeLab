@@ -113,7 +113,7 @@ import dataclasses
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
 from scipy.spatial import cKDTree
@@ -999,7 +999,7 @@ def seam_angles(primitive: Primitive | _CrownLayout) -> FloatArray:
     turn = 2.0 * math.pi * np.concatenate([[0.0], np.cumsum(w)]) / w.sum()
     turn[-1] = 2.0 * math.pi
     out = offset - 0.5 * turn[1] + turn
-    return out
+    return cast(FloatArray, out)
 
 
 def crown_seam_angles(primitive: Primitive) -> FloatArray:
@@ -2262,7 +2262,7 @@ class _GorePiece(_Piece):
 
         def lengths(c: FloatArray) -> FloatArray:
             w = warp(c)
-            return np.array([_length(w[:, 0]), _length(w[:, -1])]) - (left, right)
+            return cast(FloatArray, np.array([_length(w[:, 0]), _length(w[:, -1])]) - (left, right))
 
         c = np.zeros(2)
         for _ in range(20):
@@ -2290,7 +2290,7 @@ class _GorePiece(_Piece):
 
         def lengths3(c: FloatArray) -> FloatArray:
             w = keystone(c)
-            return np.array([_length(w[:, 0]), _length(w[:, -1])]) - (left, right)
+            return cast(FloatArray, np.array([_length(w[:, 0]), _length(w[:, -1])]) - (left, right))
 
         c3 = np.zeros(3)
         for _ in range(40):

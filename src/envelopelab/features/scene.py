@@ -24,7 +24,7 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 
@@ -183,7 +183,7 @@ def _piece_of(
         out = np.minimum((rel_phi // (2.0 * math.pi / m)).astype(np.int64), m - 1)
     if tip is not None:
         out[tip] = m
-    return out
+    return cast(IntArray, out)
 
 
 def _cap_centre(design: PrimitiveDesign) -> FloatArray:

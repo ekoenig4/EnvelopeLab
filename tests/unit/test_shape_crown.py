@@ -6,6 +6,7 @@ from __future__ import annotations
 import dataclasses
 import math
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 import pytest
@@ -60,7 +61,7 @@ def _errors(design: object) -> list[str]:
 
 
 def _wrap(a: np.ndarray) -> np.ndarray:
-    return (np.asarray(a) + math.pi) % (2.0 * math.pi) - math.pi
+    return cast(np.ndarray, (np.asarray(a) + math.pi) % (2.0 * math.pi) - math.pi)
 
 
 def test_crown_angles_default_to_the_rim_and_follow_turn_and_widths() -> None:

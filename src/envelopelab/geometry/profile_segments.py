@@ -57,7 +57,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -143,7 +143,7 @@ def arc_points(p0: FloatArray, p1: FloatArray, bulge: float, samples: int) -> Fl
     a = a0 + np.linspace(0.0, theta, samples)
     out = centre + radius * np.column_stack((np.cos(a), np.sin(a)))
     out[0], out[-1] = p0, p1
-    return out
+    return cast(FloatArray, out)
 
 
 def arc_radius(chord: float, bulge: float) -> float:

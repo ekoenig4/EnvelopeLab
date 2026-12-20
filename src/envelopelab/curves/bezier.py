@@ -45,7 +45,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from typing import Literal
+from typing import Literal, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -164,7 +164,7 @@ class BezierPath:
             return out
         if order == 2:
             out = 6 * ((1 - u) * (p[2] - 2 * p[1] + p[0]) + u * (p[3] - 2 * p[2] + p[1]))
-            return out
+            return cast(FloatArray, out)
         raise ValueError("order must be 1 or 2")
 
     def sample(self, per_span: int = SAMPLES_PER_SPAN) -> FloatArray:
