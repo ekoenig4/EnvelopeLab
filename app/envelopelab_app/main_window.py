@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from envelopelab.assembly.mesh import start_gmsh
 from envelopelab.design.model import DesignDocument
 from envelopelab.export.scale_model import ScaleModel
 from envelopelab.project.dependencies import artifact_inputs
@@ -92,6 +93,8 @@ class MainWindow(QMainWindow):
         interactive: bool = True,
     ) -> None:
         super().__init__()
+        # Gmsh starts here, on the main thread, so simulation threads never start it.
+        start_gmsh()
         self.settings = settings
         #: Splitter states to restore when a wide mode is left (None: not in one).
         self._before_wide: dict[str, QByteArray] | None = None

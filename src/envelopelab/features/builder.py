@@ -478,12 +478,9 @@ class _Gmsh:
     def __enter__(self) -> _Gmsh:
         import gmsh
 
-        from envelopelab.assembly.mesh import GMSH_LOCK
+        from envelopelab.assembly.mesh import enter_gmsh
 
-        GMSH_LOCK.acquire()
-        self.owner = not gmsh.isInitialized()
-        if self.owner:
-            gmsh.initialize(interruptible=False)
+        enter_gmsh()
         gmsh.option.setNumber("General.Terminal", 0)
         gmsh.option.setNumber("General.NumThreads", 1)
         gmsh.option.setNumber("Mesh.RandomSeed", 1)
@@ -493,14 +490,12 @@ class _Gmsh:
     def __exit__(self, *exc: object) -> None:
         import gmsh
 
-        from envelopelab.assembly.mesh import GMSH_LOCK
+        from envelopelab.assembly.mesh import exit_gmsh
 
         try:
             gmsh.clear()
-            if self.owner:
-                gmsh.finalize()
         finally:
-            GMSH_LOCK.release()
+            exit_gmsh()
 
 
 def _read_mesh() -> tuple[FloatArray, IntArray]:

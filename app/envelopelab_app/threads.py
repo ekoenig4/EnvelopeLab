@@ -1,10 +1,10 @@
 """Background worker threads of the app.
 
 A thread that Qt starts gets the platform's default stack: 512 KB on macOS, where
-Python's own threads get 16 MB. Gmsh's mesher and the solvers need more than 512 KB, and
-overflowing it crashes the whole app (a segmentation fault or bus error inside
-``gmsh.initialize`` or mesh generation). Every worker therefore asks for
-:data:`WORKER_STACK_BYTES`.
+Python's own threads get 16 MB. As a precaution for Gmsh's mesher and the solvers, every
+worker asks for :data:`WORKER_STACK_BYTES`. (This alone did not stop a macOS crash
+inside ``gmsh.initialize``; that came from restarting Gmsh on a worker thread, see
+:func:`envelopelab.assembly.mesh.start_gmsh`.)
 """
 
 from __future__ import annotations

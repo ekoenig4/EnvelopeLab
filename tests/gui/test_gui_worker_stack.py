@@ -1,8 +1,7 @@
-"""Worker threads get a stack large enough for Gmsh and the solvers.
+"""Worker threads get a large stack for Gmsh and the solvers.
 
 On macOS a thread Qt starts gets 512 KB of stack unless told otherwise (Python's own
-threads get 16 MB). Gmsh's mesher overflowed it there: the simulation crashed with a
-segmentation fault or a bus error inside ``gmsh.initialize`` or ``generate``.
+threads get 16 MB); workers ask for more as a precaution.
 """
 
 from __future__ import annotations
