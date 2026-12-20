@@ -34,7 +34,7 @@ from hashlib import sha256
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from PySide6.QtCore import QCoreApplication, QObject, QThread, QTimer, Signal
+from PySide6.QtCore import QCoreApplication, QObject, QTimer, Signal
 
 from envelopelab.design.model import DesignDocument
 from envelopelab.features.primitives import PrimitiveDesign, PrimitiveError
@@ -47,6 +47,7 @@ from envelopelab.project.shapes import (
     shape_design,
     shape_preview,
 )
+from envelopelab_app.threads import WorkerThread
 
 if TYPE_CHECKING:
     from envelopelab.project.session import ProjectSession
@@ -112,7 +113,7 @@ class ShapeSimulation:
 _Batch = tuple[DesignDocument, PatternSet, list[tuple[str, str, ShapeSpec]]]
 
 
-class _DesignWorker(QThread):
+class _DesignWorker(WorkerThread):
     """Places a batch of shapes on the envelope (pure functions of copies of the data).
 
     Each shape's result is announced as soon as it is placed, so the first shapes show
@@ -618,7 +619,7 @@ def solve_shape(
     return ShapeSimulation(req.name, req.key, record, display_from_arrays(arrays), arrays)
 
 
-class _SolveWorker(QThread):
+class _SolveWorker(WorkerThread):
     """Solves one shape sub-model with the preview solver (Simulate shape)."""
 
     progress = Signal(str, float)

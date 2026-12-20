@@ -3,6 +3,8 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Fixed: on macOS a simulation could crash the app inside the mesher (Gmsh): background
+  threads now get a 32 MB stack instead of macOS's 512 KB default.
 - Added: **manual panel outlines shaped by their side with anchors** (project format 17,
   ADR-0081): *Shape the side with anchors* under the selected row in the pattern editor.
   You shape the right side with anchors and tangent handles; the left side mirrors it, so
