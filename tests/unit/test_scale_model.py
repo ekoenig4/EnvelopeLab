@@ -466,3 +466,20 @@ def test_model_summary_is_geometrically_similar() -> None:
 
     s = model_summary(2000.0, 17.0, 16.0, ScaleModel(20.0))
     assert (s.volume, s.height, s.max_diameter) == pytest.approx((0.25, 0.85, 0.8))
+
+
+def test_sewing_directions_of_small_pieces_stay_on_the_piece() -> None:
+    """A skin piece's sewing directions sit a little inside the edge they name: never
+    across a small (scale-model) piece and off its far side."""
+    from envelopelab.export.nesting import _inside
+
+    model = ScaleModel(20.0)
+    surface = EnvelopeSurface.from_design(DESIGN)
+    tube = design_primitive(Tube("tube", Placement(7, 10.0, lean_deg=20), 0.8, 0.3, 2.0), surface)
+    scaled = scale_inputs(DESIGN, [tube], None, [], model)
+    sheets = pack_sheets(scaled.design, scaled.primitives)[0]
+    skins = [s for s in sheets if s.kind == "skin piece" and s.texts]
+    assert skins
+    for sheet in skins:
+        for x, y, text in sheet.texts:
+            assert _inside(np.array([x, y]), sheet.finished), (sheet.name, text)

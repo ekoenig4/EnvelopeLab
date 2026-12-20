@@ -3,6 +3,11 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Fixed: a skin piece's sewing directions ("sew to P2 (its left side)") could be placed
+  across a small piece and off its far side (on most scale-model pieces), with a leader
+  line running off the page: they were moved a fixed 80 mm in from their edge. They now
+  move at most 40 % of the way to the piece's centre. Full-size pieces at least 0.4 m
+  across are unchanged; no geometry, seam length or calibration value changes.
 - Changed: template and nested-sheet **labels are placed so they never overlap and stay
   legible** (ADR-0083, ADR-0084): every label inside its piece where it can, clear of
   every drawn line and other label, at least 8 pt. When a piece has no room for its

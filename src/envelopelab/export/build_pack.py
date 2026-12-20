@@ -664,8 +664,12 @@ def default_hole_hem(design: DesignDocument) -> tuple[float, str]:
 #: Spacing and length of the ticks on the shape's side of a footprint line, m.
 TICK_SPACING = 0.15
 TICK_LENGTH = 0.04
-#: How far a direction is placed inside a piece from the edge it names, m.
+#: How far a direction is placed inside a piece from the edge it names, m (at most
+#: :data:`TEXT_INSET_SHARE` of the way to the piece's centre, so it stays on a small or
+#: scale-model piece; source: assumed).
 TEXT_INSET = 0.08
+#: Largest share of the way from an edge to the piece's centre a direction is moved in.
+TEXT_INSET_SHARE = 0.4
 
 
 def _short(label: str, name: str) -> str:
@@ -744,7 +748,8 @@ def _piece_directions(
         mid = pts[len(pts) // 2]
         toward = centre - mid
         norm = float(np.linalg.norm(toward))
-        p = mid + (TEXT_INSET * toward / norm if norm > 0.0 else 0.0)
+        inset = min(TEXT_INSET, TEXT_INSET_SHARE * norm)
+        p = mid + (inset * toward / norm if norm > 0.0 else 0.0)
         return float(p[0]), float(p[1])
 
     texts: list[tuple[float, float, str]] = []
@@ -757,7 +762,8 @@ def _piece_directions(
             for k, mid in enumerate(_between(piece.finished, piece.seam_points)):
                 inward = centre - mid
                 norm = float(np.linalg.norm(inward))
-                p = mid + (0.6 * TEXT_INSET * inward / norm if norm > 0.0 else 0.0)
+                inset = min(0.6 * TEXT_INSET, TEXT_INSET_SHARE * norm)
+                p = mid + (inset * inward / norm if norm > 0.0 else 0.0)
                 label = _short(skin[(tiers - 1, k % m)].label, name)
                 texts.append((float(p[0]), float(p[1]), label))
             notes.append(
@@ -784,7 +790,8 @@ def _piece_directions(
     elif tip and len(top) > 1:
         texts.append((*at(top), "TOP: sew to the tip disc"))
     elif len(top):
-        texts.append((float(top[0][0]), float(top[0][1]) - TEXT_INSET, f"APEX of {name}"))
+        drop = min(TEXT_INSET, TEXT_INSET_SHARE * max(float(top[0][1] - centre[1]), 0.0))
+        texts.append((float(top[0][0]), float(top[0][1]) - drop, f"APEX of {name}"))
     panels = sorted({(mk.gore, mk.row) for mk in own_marks})
     if panels:
         where = ", ".join(f"gore {g} row {r}" for g, r in panels)
