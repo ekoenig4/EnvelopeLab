@@ -21,7 +21,8 @@ which of its gores carry a marking sheet or a feed hole.
 Each sheet is written as a DXF file in millimetres (``$INSUNITS`` = 4) in the pack's
 ``cad/`` folder, and at 1:1 on the template PDFs at the top of the pack
 (:mod:`envelopelab.export.templates`: one PDF per piece, each page as large
-as its piece with one side no longer than the fabric roll). ``cad/index.json`` lists
+as its piece with one side no longer than the fabric roll; identical special-shape skin
+pieces share one, :func:`share_templates`, pack format 6, ADR-0066). ``cad/index.json`` lists
 every file with its piece, cut count, fabric and finished size, the template pages, and
 the pairs of edges that are sewn together. :func:`envelopelab.export.qa.check_pack` checks
 a pack against AGENTS.md §6.6.
@@ -49,12 +50,14 @@ generated from the same values that draw the geometry, never typed.
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+import numpy.typing as npt
 from ezdxf.enums import TextEntityAlignment
 
 from envelopelab.geometry.polygon import offset_polygon
@@ -62,6 +65,7 @@ from envelopelab.solvers.membrane import FloatArray
 
 if TYPE_CHECKING:
     from envelopelab.design.model import DesignDocument
+    from envelopelab.export.scale_model import ScaleModel
     from envelopelab.features.primitives import PrimitiveDesign
     from envelopelab.project.colours import PanelColours
     from envelopelab.project.model import PatternSet
@@ -69,7 +73,7 @@ if TYPE_CHECKING:
 
 MM = 1000.0  # mm per m
 PT_PER_M = 72.0 / 0.0254  # PDF points per m
-PACK_FORMAT = "envelopelab-build-pack/4"
+PACK_FORMAT = "envelopelab-build-pack/8"
 CAD_DIR = "cad"
 INDEX = "index.json"
 DEFAULT_ROLL_WIDTH = 60 * 0.0254  # m (60 in roll, AGENTS.md example)
@@ -77,6 +81,19 @@ SEWN_EDGE_TOLERANCE = 0.003  # m (AGENTS.md §6.6 default; source: assumed)
 PDF_MARGIN = 0.02  # m round each page's content
 CALIBRATION_LENGTHS = (0.5, 0.2, 0.1)  # m, longest that fits is used
 CALIBRATION_TICK = 0.1  # m between ticks (0.05 m for lines under 0.2 m)
+#: Skin pieces whose finished and cut outlines agree within this (moved, turned or turned
+#: over) are cut from one template (ADR-0066), m: the project's geometry tolerance
+#: (AGENTS.md §6.4; source: assumed).
+SHARE_TOLERANCE = 0.001
+#: Marks (and ticks) of pieces sharing a template closer than this are one mark, m.
+SHARED_MARK_MERGE = 0.005
+#: Sewing directions of pieces sharing a template closer than this are one text, m.
+SHARED_TEXT_MERGE = 0.05
+#: More different directions than this at one place are listed in the notes instead.
+SHARED_TEXT_PIECES = 3
+#: A standardized group's rim pages show the template this far above its highest rim
+#: line, m (ADR-0067).
+RIM_PAGE_MARGIN = 0.1
 
 
 class BuildPackError(ValueError):
@@ -128,6 +145,19 @@ class Sheet:
         Panel colours (ADR-0055) of the pieces cut from this sheet: each colour
         (``#rrggbb``; None: no colour chosen) with the gores (envelope panels) or piece
         numbers (skin pieces) cut in it, from 1. Empty: the design has no panel colours.
+    template : str
+        Of a skin piece identical to another (:func:`share_templates`, ADR-0066): the
+        sheet name of the piece whose template it is cut from ("": its own).
+    motion : OutlineMatch, optional
+        With ``template``: the rigid motion carrying this piece onto that piece
+        (:class:`envelopelab.geometry.congruence.OutlineMatch`; ``mirrored``: cut with
+        the template turned over).
+    trimmed : bool
+        With ``template``: a standardized rim piece (:func:`standardize_pieces`,
+        ADR-0067), cut from the deeper piece's template and trimmed to its own rim line.
+    template_cut : ndarray, optional
+        Of the deepest piece of a standardized group: the template's cut outline, the
+        union of every piece's cut outline laid on it (m; None: its own cut outline).
     """
 
     name: str
@@ -148,6 +178,15 @@ class Sheet:
     notes: list[str] = field(default_factory=list)
     whole: Sheet | None = field(default=None, repr=False)
     colours: list[tuple[str | None, list[int]]] = field(default_factory=list)
+    template: str = ""
+    motion: Any = field(default=None, repr=False)
+    trimmed: bool = False
+    template_cut: FloatArray | None = field(default=None, repr=False)
+
+    @property
+    def turned_over(self) -> bool:
+        """Cut with its template turned over (printed side down): a mirror image."""
+        return self.motion is not None and bool(self.motion.mirrored)
 
     @property
     def letter(self) -> str:
@@ -522,6 +561,11 @@ def primitive_sheets(
         edges = {k: v for k, v in piece.edges.items()}
         if piece.rim is not None:
             edges["rim"] = piece.rim
+        if piece.role == "tip" and piece.seam_points:
+            from envelopelab.export.sewing import tip_edges
+
+            # Each top-tier piece's top is sewn between two ticks (ADR-0068).
+            edges.update(tip_edges(piece.finished, piece.seam_points))
         texts, notes = _piece_directions(piece, own, skin, design.primitive.pieces, tip, name)
         ticks = [
             np.vstack([pt, pt + TICK_LENGTH * (piece.finished.mean(axis=0) - pt) / d])
@@ -830,6 +874,458 @@ def primitive_seam_pairs(design: PrimitiveDesign) -> list[SeamPair]:
     return pairs
 
 
+def _feature_points(sheet: Sheet) -> FloatArray:
+    """Where a piece's marks and ticks are (m): what a shared template must line up."""
+    points = [(x, y) for x, y, _t in sheet.marks]
+    points += [tuple(np.asarray(t, dtype=np.float64).mean(axis=0)) for t in sheet.ticks]
+    return np.asarray(points, dtype=np.float64).reshape(-1, 2)
+
+
+def _feature_miss(own: FloatArray, other: FloatArray, motion: Any) -> float:
+    """How far apart two pieces' marks and ticks lie once ``other`` is moved by
+    ``motion`` (mean nearest distance both ways, m; 0 without any)."""
+    if len(own) == 0 or len(other) == 0:
+        return 0.0 if len(own) == len(other) else 1.0
+    moved = motion.apply(other)
+    d = np.linalg.norm(own[:, None, :] - moved[None, :, :], axis=2)
+    return float(0.5 * (d.min(axis=1).mean() + d.min(axis=0).mean()))
+
+
+def share_templates(sheets: Sequence[Sheet], tolerance: float = SHARE_TOLERANCE) -> None:
+    """Mark every skin piece identical to an earlier one as cut from its template.
+
+    Two skin pieces share a template when one's finished and cut outlines are the
+    other's moved, turned or turned over (a mirror image, cut with the template turned
+    over) within ``tolerance`` (:func:`envelopelab.geometry.congruence.match_outline`),
+    in the same fabric and panel colours. This happens for a mirrored appendage (every
+    piece is the mirror image of its twin's), for a shape repeated round the envelope, and
+    for the pieces either side of a shape's own plane of symmetry. Among the motions
+    that fit (a round tip disc fits at any turn) the one that lines up the pieces' marks
+    and ticks is taken. Sets :attr:`Sheet.template` and :attr:`Sheet.motion`; the
+    piece each group is cut from is its first in ``sheets``.
+
+    Parameters
+    ----------
+    sheets : sequence of Sheet
+        Every sheet of the pack (only the skin pieces are changed), m.
+    tolerance : float
+        Largest Hausdorff distance between the outlines, m (default 1 mm).
+    """
+    from envelopelab.geometry.congruence import hausdorff, match_outline
+
+    reps: list[Sheet] = []
+    # Standardized pieces keep their deeper piece's template, and that piece keeps its
+    # own (it may still be the template of identical pieces).
+    deep = {s.template for s in sheets if s.trimmed}
+    for sheet in sheets:
+        if sheet.kind != "skin piece" or sheet.trimmed:
+            continue
+        sheet.template, sheet.motion = "", None
+        if sheet.name in deep:
+            reps.append(sheet)
+            continue
+        key = (sheet.fabric, tuple(c for c, _w in sheet.colours))
+        mine = _feature_points(sheet)
+        for first in reps:
+            if (first.fabric, tuple(c for c, _w in first.colours)) != key:
+                continue
+            theirs = _feature_points(first)
+            motion = match_outline(
+                first.finished,
+                sheet.finished,
+                tolerance,
+                score=partial(_feature_miss, theirs, mine),
+            )
+            if motion is None or hausdorff(first.cut, motion.apply(sheet.cut), tolerance / 4.0) > (
+                tolerance
+            ):
+                continue
+            sheet.template, sheet.motion = first.name, motion
+            break
+        else:
+            reps.append(sheet)
+
+
+#: Edges of a rim piece that a standardized piece must lie along (ADR-0067).
+TRIM_EDGES = ("top", "right", "left")
+
+
+def _from_top(edge: npt.ArrayLike, top: npt.ArrayLike, length: float, count: int) -> FloatArray:
+    """``count`` points of a side edge at equal distances along it from its end at the top
+    down to ``length`` (m)."""
+    e = np.asarray(edge, dtype=np.float64)
+    mid = np.asarray(top, dtype=np.float64).mean(axis=0)
+    if np.linalg.norm(e[-1] - mid) < np.linalg.norm(e[0] - mid):
+        e = e[::-1]
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(e, axis=0), axis=1))])
+    t = np.linspace(0.0, min(length, float(s[-1])), count)
+    return np.column_stack([np.interp(t, s, e[:, 0]), np.interp(t, s, e[:, 1])])
+
+
+def fit_trimmed(
+    deep: dict[str, Any],
+    piece: dict[str, Any],
+    tolerance: float = SHARE_TOLERANCE,
+    mirrored: bool | None = None,
+) -> Any:
+    """The motion that lays a rim piece on a deeper one's template, if it can be cut from
+    it and trimmed to its own rim (ADR-0067), else None.
+
+    ``deep`` and ``piece`` hold the edges ``top``, ``right`` and ``left`` (m). The
+    piece's top and sides must lie along the deeper piece's within ``tolerance``
+    (unturned, or turned over with its sides swapped; ``mirrored`` tries only that way):
+    only its rim differs.
+
+    Returns
+    -------
+    OutlineMatch or None
+        The motion (:func:`envelopelab.geometry.congruence.fit_edges`), preferring one
+        without turning over.
+    """
+    from envelopelab.geometry.congruence import fit_edges
+
+    top_t = np.asarray(deep["top"], dtype=np.float64)
+    top_s = np.asarray(piece["top"], dtype=np.float64)
+    for turn in (False, True) if mirrored is None else (mirrored,):
+        sides_t = ("right", "left")
+        sides_s = ("left", "right") if turn else ("right", "left")
+        length = min(
+            min(float(np.linalg.norm(np.diff(np.asarray(e[k]), axis=0), axis=1).sum()) for k in ks)
+            for e, ks in ((deep, sides_t), (piece, sides_s))
+        )
+        # The sides from the top end, as far as both pieces have them: the same lines,
+        # point for point.
+        start_t = np.vstack([_from_top(deep[k], top_t, length, 100) for k in sides_t])
+        start_s = np.vstack([_from_top(piece[k], top_s, length, 100) for k in sides_s])
+        target = [np.asarray(deep[k]) for k in ("top", *sides_t)]
+        source = [np.asarray(piece[k]) for k in ("top", *sides_s)]
+        motion = fit_edges(target, source, turn, tolerance, (start_t, start_s))
+        if motion.deviation <= tolerance:
+            return motion
+    return None
+
+
+def _trim_data(sheet: Sheet) -> dict[str, Any]:
+    return {
+        **{k: sheet.edges[k] for k in TRIM_EDGES},
+        "finished": sheet.finished,
+        "cut": sheet.cut,
+    }
+
+
+def standardize_pieces(
+    sheets: Sequence[Sheet], shapes: Collection[str], tolerance: float = SHARE_TOLERANCE
+) -> None:
+    """Cut the rim pieces of the standardized ``shapes`` from as few templates as can be
+    (ADR-0067).
+
+    A shape on a curved envelope has gores or panels that are the same but where the
+    rim crosses them: the envelope curves away under some of them, so the rim lies
+    higher up on those. Every rim piece (one with a ``rim`` edge) of the named shapes is
+    laid on the deepest piece it fits (:func:`fit_trimmed`: same top and sides within
+    ``tolerance``, unturned or turned over), in the same fabric and panel colours. The
+    group's template is cut along the union of all its pieces' cut outlines laid on the
+    deepest (:func:`envelopelab.geometry.congruence.polygon_union`; a piece whose union
+    cannot be clipped and checked keeps its own template); every piece is cut from it
+    and trimmed to its own rim line drawn on it. Sets
+    :attr:`Sheet.template`, :attr:`Sheet.motion`, :attr:`Sheet.trimmed` and the deepest
+    piece's :attr:`Sheet.template_cut`. Pieces of other shapes are left as they are.
+
+    Parameters
+    ----------
+    sheets : sequence of Sheet
+        Every sheet of the pack, m.
+    shapes : collection of str
+        Names of the standardized shapes (a mirror twin is named with its shape).
+    tolerance : float
+        How closely the tops and sides must agree, m (default 1 mm).
+    """
+    rims = [
+        s
+        for s in sheets
+        if s.kind == "skin piece"
+        and s.name.rsplit("-", 1)[0] in shapes
+        and "rim" in s.edges
+        and all(k in s.edges and len(s.edges[k]) > 1 for k in TRIM_EDGES)
+    ]
+    order = {s.name: k for k, s in enumerate(rims)}
+    # The deepest first, so each piece meets the pieces it can be cut from first.
+    rims.sort(key=lambda s: (-round(s.finished_size[1], 4), order[s.name]))
+    from envelopelab.geometry.congruence import polygon_union
+
+    deepest: list[Sheet] = []
+    rim_lines: dict[str, list[FloatArray]] = {}  # every group's rims on its template
+    for sheet in rims:
+        sheet.template, sheet.motion, sheet.trimmed = "", None, False
+        sheet.template_cut = None
+        key = (sheet.fabric, tuple(c for c, _w in sheet.colours))
+        for deep in deepest:
+            if (deep.fabric, tuple(c for c, _w in deep.colours)) != key:
+                continue
+            fits = [
+                m
+                for turn in (False, True)
+                if (m := fit_trimmed(_trim_data(deep), _trim_data(sheet), tolerance, turn))
+                is not None
+            ]
+            if not fits:
+                continue
+            # A symmetric piece fits either way: the way that puts its rim on a rim of the
+            # group already shares that rim's page.
+            lines = rim_lines[deep.name]
+            motion = next(
+                (
+                    m
+                    for m in fits
+                    if any(same_line(m.apply(sheet.edges["rim"]), r, tolerance) for r in lines)
+                ),
+                fits[0],
+            )
+            cut = deep.template_cut if deep.template_cut is not None else deep.cut
+            union = polygon_union(cut, motion.apply(sheet.cut))
+            if union is None:
+                continue
+            deep.template_cut = union
+            sheet.template, sheet.motion, sheet.trimmed = deep.name, motion, True
+            lines.append(np.asarray(motion.apply(sheet.edges["rim"])))
+            break
+        else:
+            deepest.append(sheet)
+            rim_lines[sheet.name] = [np.asarray(sheet.edges["rim"], dtype=np.float64)]
+
+
+def same_line(a: FloatArray, b: FloatArray, within: float) -> bool:
+    """Two polylines (m) fall on each other: resampled by length, either way round,
+    every point within ``within``."""
+
+    def even(line: FloatArray) -> FloatArray:
+        pts = np.asarray(line, dtype=np.float64)
+        s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])
+        t = np.linspace(0.0, s[-1], 50)  # exactly 50 points at equal lengths
+        return np.column_stack([np.interp(t, s, pts[:, 0]), np.interp(t, s, pts[:, 1])])
+
+    ea, eb = even(a), even(b)
+    return (
+        min(
+            float(np.max(np.linalg.norm(ea - eb, axis=1))),
+            float(np.max(np.linalg.norm(ea - eb[::-1], axis=1))),
+        )
+        < within
+    )
+
+
+def clip_below(outline: npt.ArrayLike, y: float) -> FloatArray:
+    """The part of a closed outline (m) below the line ``y`` (m), as a closed outline:
+    Sutherland-Hodgman clipping against one half-plane."""
+    pts = np.asarray(outline, dtype=np.float64)
+    out: list[FloatArray] = []
+    for a, b in zip(pts, np.roll(pts, -1, axis=0), strict=True):
+        a_in, b_in = a[1] <= y, b[1] <= y
+        if a_in:
+            out.append(a)
+        if a_in != b_in:
+            t = (y - a[1]) / (b[1] - a[1])
+            out.append(a + t * (b - a))
+    return np.asarray(out, dtype=np.float64).reshape(-1, 2)
+
+
+def trim_lines(sheet: Sheet) -> tuple[FloatArray, FloatArray]:
+    """A standardized piece's own rim lines on its template (m, the template's frame):
+    where it is sewn (its finished rim) and where it is trimmed (its cut outline along
+    the rim)."""
+    from envelopelab.geometry.congruence import closest_on_outline
+
+    def move(points: FloatArray) -> FloatArray:
+        if sheet.motion is None:  # the deepest piece itself: its own frame
+            return np.asarray(points, dtype=np.float64)
+        return np.asarray(sheet.motion.apply(points))
+
+    rim = np.asarray(sheet.edges["rim"], dtype=np.float64)
+    cut = np.asarray(sheet.cut, dtype=np.float64)
+
+    def gap(edge: FloatArray) -> FloatArray:
+        e = np.asarray(edge, dtype=np.float64)
+        closed = np.vstack([e, e[::-1]])  # an open edge as a thin closed outline
+        return closest_on_outline(cut, closed)[1]
+
+    others = np.min([gap(sheet.edges[k]) for k in TRIM_EDGES], axis=0)
+    near = gap(rim) < others
+    if not near.any():
+        return move(rim), move(rim)
+    # The longest run of cut points nearer the rim than any other edge (round the end).
+    k = int(np.argmin(near)) if not near.all() else 0
+    order = np.roll(np.arange(len(cut)), -k)
+    runs: list[list[int]] = [[]]
+    for i in order:
+        if near[i]:
+            runs[-1].append(int(i))
+        elif runs[-1]:
+            runs.append([])
+    best = max(runs, key=len)
+    return move(rim), move(cut[best])
+
+
+#: Longest note line on a shared page before a list wraps onto the next, characters.
+NOTE_WIDTH = 100
+
+
+def wrap_list(lead: str, items: Sequence[str], width: int = NOTE_WIDTH) -> list[str]:
+    """``lead`` and ``items`` (comma separated) as note lines no longer than ``width``
+    characters where the items allow: a long list of pieces is printed readable instead
+    of shrunk to fit one line."""
+    lines = [lead]
+    for k, item in enumerate(items):
+        text = item + ("," if k < len(items) - 1 else "")
+        if len(lines[-1]) + 1 + len(text) > width and lines[-1].strip():
+            lines.append("    " + text)
+        else:
+            lines[-1] = f"{lines[-1]} {text}" if lines[-1] else text
+    return lines
+
+
+def _join(texts: Sequence[str | None]) -> str:
+    """One label for the same place on pieces sharing a template: the text once when they
+    all say it, else every piece's in order (``-`` for a piece with nothing there)."""
+    said = [t for t in texts if t is not None]
+    if len(said) == len(texts) and len(set(said)) == 1:
+        return said[0]
+    return " / ".join(t if t is not None else "-" for t in texts)
+
+
+def _merged(
+    items: Sequence[Sequence[tuple[float, float, str]]], within: float
+) -> list[tuple[float, float, str]]:
+    """Placed texts of several pieces (already in one frame) at the same places taken as
+    one, each place labelled with :func:`_join`.
+
+    Each text goes to the nearest place no text of its piece is at yet, if nearer than
+    ``within`` and than half the spacing of the first piece's own texts (the labels round
+    a small tip disc are a few cm apart), else to a place of its own.
+    """
+    first = np.array([(x, y) for x, y, _t in items[0]], dtype=np.float64).reshape(-1, 2)
+    if len(first) > 1:
+        gaps = np.linalg.norm(first[:, None, :] - first[None, :, :], axis=2)
+        within = min(within, 0.45 * float(gaps[gaps > 0.0].min(initial=2.0 * within)))
+    places: list[tuple[FloatArray, dict[int, str]]] = []
+    for k, placed in enumerate(items):
+        for x, y, text in placed:
+            p = np.array([x, y], dtype=np.float64)
+            free = [(float(np.linalg.norm(at - p)), n) for n, (at, said) in enumerate(places)]
+            free = [(d, n) for d, n in free if k not in places[n][1] and d < within]
+            if free:
+                places[min(free)[1]][1][k] = text
+            else:
+                places.append((p, {k: text}))
+    return [
+        (float(at[0]), float(at[1]), _join([said.get(k) for k in range(len(items))]))
+        for at, said in places
+    ]
+
+
+def shared_sheet(first: Sheet, others: Sequence[Sheet]) -> Sheet:
+    """The sheet a template shared by identical skin pieces draws (ADR-0066).
+
+    ``first``'s outlines, cut count the sum of all the pieces', and every piece's match
+    marks, ticks and sewing directions moved onto ``first``'s outline by its motion
+    (:attr:`Sheet.motion`). Marks and directions at the same place are one, labelled
+    with every piece's in order (``3 / 6``) unless they all say the same; the notes give
+    the order and say which pieces are cut with the template turned over.
+
+    Parameters
+    ----------
+    first : Sheet
+        The piece the template is drawn from.
+    others : sequence of Sheet
+        The pieces cut from it (``template`` = ``first.name``).
+
+    Returns
+    -------
+    Sheet
+        Named and labelled as ``first`` (its DXF and index entry are ``first``'s own).
+    """
+    every = [first, *others]
+
+    def moved(sheet: Sheet, points: npt.ArrayLike) -> FloatArray:
+        pts = np.asarray(points, dtype=np.float64).reshape(-1, 2)
+        return pts if sheet.motion is None else np.asarray(sheet.motion.apply(pts))
+
+    def placed(sheet: Sheet, items: Sequence[tuple[float, float, str]]) -> list[Any]:
+        if not items:
+            return []
+        xy = moved(sheet, [(x, y) for x, y, _t in items])
+        return [(float(p[0]), float(p[1]), t) for p, (_x, _y, t) in zip(xy, items, strict=True)]
+
+    # A standardized group's rim marks lie on each piece's own rim line: they are drawn on
+    # its rim page (ADR-0067), not on the template.
+    marks = _merged(
+        [placed(s, [] if s.trimmed or s.template_cut is not None else s.marks) for s in every],
+        SHARED_MARK_MERGE,
+    )
+    texts = _merged([placed(s, s.texts) for s in every], SHARED_TEXT_MERGE)
+    many = [(x, y, t) for x, y, t in texts if len(set(t.split(" / "))) > SHARED_TEXT_PIECES]
+    if many:  # too many pieces to name at one place: each piece's directions in the notes
+        texts = [
+            (x, y, "SEW: see the notes") if (x, y, t) in many else (x, y, t) for x, y, t in texts
+        ]
+    ticks: list[FloatArray] = []
+    for s in every:
+        for tick in s.ticks:
+            t = moved(s, tick)
+            if not any(float(np.linalg.norm(t - u)) < SHARED_MARK_MERGE for u in ticks):
+                ticks.append(t)
+    shapes = list(dict.fromkeys(s.name.rsplit("-", 1)[0] for s in every))
+    trimmed = [s for s in every if s.trimmed]
+    what = "STANDARDIZED" if trimmed else "IDENTICAL"
+    turned = [s.piece for s in every if s.turned_over]
+    plain = [s.piece for s in every if not s.turned_over]
+    # The page shows the first notes: what to do first, then the lists.
+    notes = [
+        f"ONE TEMPLATE FOR {len(every)} {what} PIECES (within {SHARE_TOLERANCE * MM:g} mm): "
+        f"cut {len(every)}" + (f", {len(turned)} with the template turned over" if turned else "")
+    ]
+    if trimmed:
+        notes.append(
+            "STANDARDIZED: cut along this cut line, then mark each piece's own rim from its rim "
+            f"page (-rim-1, -rim-2, ...) and trim; the dotted rim is {first.piece}'s only"
+        )
+    if turned:
+        notes += wrap_list("TURN THE TEMPLATE OVER (printed side down) for", turned)
+        notes += wrap_list("as printed for", plain)
+    else:
+        notes += wrap_list("cut", plain)
+    notes += wrap_list("marks and directions read", [" / ".join(s.piece for s in every)])
+    if turned:
+        notes.append(
+            "a piece cut with the template turned over is the mirror image: mark it through "
+            "the paper"
+        )
+    for s in every:
+        notes += [f"{s.piece}: {n}" for n in s.notes]
+    if many:
+        for s in every:
+            notes.append(f"{s.piece}: " + "; ".join(t for _x, _y, t in s.texts))
+    return Sheet(
+        name=first.name,
+        piece=first.piece,
+        kind=first.kind,
+        cut_count=sum(s.cut_count for s in every),
+        fabric=first.fabric,
+        finished=first.finished,
+        cut=first.template_cut if first.template_cut is not None else first.cut,
+        edges=first.edges,
+        marks=marks,
+        lines=list(first.lines),
+        holes=list(first.holes),
+        note=f"part of {', '.join(shapes)}: sew the seams between the pieces first, then the "
+        "rim to the envelope",
+        hole_cuts=list(first.hole_cuts),
+        ticks=ticks,
+        texts=texts,
+        notes=notes,
+        colours=first.colours,
+    )
+
+
 def _marking_name(design: PrimitiveDesign, gore: int, row: str) -> str:
     return f"{design.primitive.name}-mark-G{gore}-{row}"
 
@@ -964,6 +1460,8 @@ def write_pack(
     documents: Sequence[dict[str, str]] = (),
     provenance: dict[str, str] | None = None,
     shape_groups: dict[str, list[str]] | None = None,
+    scale_model: ScaleModel | None = None,
+    sewing: dict[str, dict[str, Any]] | None = None,
 ) -> Path:
     """Write a build pack: the 1:1 template PDFs at the top of ``out_dir``
     (:mod:`envelopelab.export.templates`) and, in ``cad/``, one DXF per sheet and
@@ -988,6 +1486,14 @@ def write_pack(
         Where the pack comes from (:class:`envelopelab.export.documents.Provenance`).
     shape_groups : dict of str to list of str, optional
         Members of every shape group (object), listed in the index.
+    scale_model : ScaleModel, optional
+        The sheets are a scale model's, already at model size
+        (:mod:`envelopelab.export.scale_model`): every template page is one sheet of its
+        paper, and the index records the scale and the paper (``scale_model``).
+    sewing : dict, optional
+        Every special shape's sewing steps by shape name
+        (:meth:`envelopelab.export.sewing.SewingPlan.as_dict`, ADR-0068), listed in the
+        index and followed again by the QA.
 
     Returns
     -------
@@ -1006,6 +1512,19 @@ def write_pack(
     out = Path(out_dir)
     cad = out / CAD_DIR
     cad.mkdir(parents=True, exist_ok=True)
+    files = template_files(title, sheets)
+    # The template each sheet is cut (or marked) from: the first page that draws it; and
+    # a standardized piece's rim page (ADR-0067).
+    drawn_on: dict[str, str] = {}
+    rim_page: dict[str, str] = {}
+    for tfile in files:
+        for tpage in tfile.pages:
+            sources = [o.source for o in tpage.overlays if o.source]
+            if tfile.kind == "rim":
+                rim_page.update({name: tfile.name for name in sources})
+                continue
+            for name in [tpage.sheet.name, *sources]:
+                drawn_on.setdefault(name, tfile.name)
     entries: list[dict[str, Any]] = []
     for sheet in sheets:
         write_dxf(sheet, cad / f"{sheet.name}.dxf")
@@ -1019,17 +1538,26 @@ def write_pack(
                 "fabric": sheet.fabric,
                 "finished_width_mm": round(w * MM, 3),
                 "finished_height_mm": round(h * MM, 3),
+                "template": drawn_on.get(sheet.name, ""),
             }
         )
+        if sheet.template:
+            # Cut from another identical piece's template (ADR-0066).
+            entries[-1]["shares_template_of"] = f"{CAD_DIR}/{sheet.template}.dxf"
+            entries[-1]["turned_over"] = sheet.turned_over
+            if sheet.trimmed:  # standardized: trimmed to its own rim line (ADR-0067)
+                entries[-1]["trim_to_own_rim"] = True
+        if sheet.name in rim_page:
+            entries[-1]["rim_page"] = rim_page[sheet.name]
         if sheet.colours:
             entries[-1]["colours"] = [
                 {"colour": colour, "count": len(where), "numbers": list(where)}
                 for colour, where in sheet.colours
             ]
-    files = template_files(title, sheets)
     templates = []
     for tfile in files:
-        pages = write_template_pdf(tfile, out / tfile.name, roll_width)
+        (out / tfile.name).parent.mkdir(parents=True, exist_ok=True)
+        pages = write_template_pdf(tfile, out / tfile.name, roll_width, scale_model)
         templates.append(
             {
                 "file": tfile.name,
@@ -1047,6 +1575,9 @@ def write_pack(
         "documents": list(documents),
         "sheets": entries,
         "shape_groups": shape_groups or {},
+        "share_tolerance_mm": SHARE_TOLERANCE * MM,
+        "sewing": sewing or {},
+        "scale_model": None if scale_model is None else _scale_entry(scale_model),
         "seam_pairs": [
             {
                 "a": [{"file": f"{CAD_DIR}/{n}.dxf", "edge": e} for n, e in pair.a],
@@ -1062,6 +1593,28 @@ def write_pack(
     return path
 
 
+def _scale_entry(model: ScaleModel) -> dict[str, Any]:
+    """The ``scale_model`` record of the index: the scale, the paper (mm) and whether
+    pieces larger than the paper are split across sheets (format 7)."""
+    from envelopelab.export.scale_model import TILE_OVERLAP
+
+    allowance = model.seam_allowance
+    return {
+        "scale": model.label(),
+        "denominator": model.denominator,
+        "factor": model.factor,
+        "paper": model.paper.name,
+        "paper_width_mm": round(model.paper.width * MM, 3),
+        "paper_height_mm": None
+        if model.paper.height is None
+        else round(model.paper.height * MM, 3),
+        "margin_mm": round(model.margin * MM, 3),
+        "seam_allowance_mm": None if allowance is None else round(allowance * MM, 3),
+        "tile": model.tile,
+        "tile_overlap_mm": round(TILE_OVERLAP * MM, 3),
+    }
+
+
 def export_build_pack(
     design: DesignDocument,
     primitives: Sequence[PrimitiveDesign],
@@ -1075,6 +1628,8 @@ def export_build_pack(
     groups: dict[str, str] | None = None,
     colours: PanelColours | None = None,
     overlays: Sequence[OverlaySpec] = (),
+    scale_model: ScaleModel | None = None,
+    standardize: Collection[str] = (),
 ) -> Path:
     """Export the envelope rows, the parachute, and every primitive's pieces and marking
     sheets, and the documents chosen in ``extras``.
@@ -1112,11 +1667,190 @@ def export_build_pack(
         sheet per panel its outline crosses and a seam pair
         (:mod:`envelopelab.export.overlays`). The fabric of each is its own, else that of
         the row under its centre.
+    scale_model : ScaleModel, optional
+        Write a 1:n scale model instead (:mod:`envelopelab.export.scale_model`,
+        ADR-0063): the design, shapes, row annotations and overlays scaled first, so every
+        sheet and document is made at model size, each piece on one sheet of the model's
+        paper. Every document but the lift charts may be chosen; values that do not scale
+        geometrically (weights, loads, strengths, factors of safety, lift) are printed
+        ``n/a (scale model)``.
+    standardize : collection of str
+        Names of the special shapes whose rim pieces are standardized (ADR-0067,
+        :func:`standardize_pieces`): cut from the deepest piece's template and trimmed to
+        their own rim lines.
 
     Returns
     -------
     Path
         ``index.json``.
+    """
+    if scale_model is not None:
+        design, primitives, patterns, overlays, marking_allowance, hole_hem, extras = _model_inputs(
+            scale_model,
+            design,
+            primitives,
+            patterns,
+            overlays,
+            marking_allowance,
+            hole_hem,
+            extras,
+        )
+    sheets, pairs, layouts = pack_sheets(
+        design,
+        primitives,
+        patterns,
+        skin_fabric,
+        marking_allowance,
+        hole_hem,
+        groups,
+        colours,
+        overlays,
+        standardize,
+    )
+    if scale_model is not None:
+        roll_width = scale_model.printable[0]
+        note = f"SCALE MODEL {scale_model.label()} - not a full-size pattern"
+        for sheet in sheets:
+            sheet.notes = [note, *sheet.notes]
+    documents: list[dict[str, str]] = []
+    prov = None
+    if extras is not None and extras.include:
+        documents, prov = write_documents(
+            design,
+            sheets,
+            pairs,
+            Path(out_dir),
+            extras,
+            patterns,
+            primitives,
+            roll_width,
+            colours,
+            layouts,
+            scale_model,
+        )
+    return write_pack(
+        sheets,
+        out_dir,
+        pairs,
+        roll_width,
+        title=design.meta.name,
+        documents=documents,
+        provenance=None if prov is None else prov.as_dict(),
+        shape_groups=_group_lists(primitives, groups or {}),
+        scale_model=scale_model,
+        sewing=_sewing(primitives),
+    )
+
+
+def _sewing(primitives: Sequence[PrimitiveDesign]) -> dict[str, dict[str, Any]]:
+    """Every shape's sewing steps for the index (ADR-0068)."""
+    from envelopelab.export.sewing import sewing_plan
+
+    return {p.primitive.name: sewing_plan(p).as_dict() for p in primitives}
+
+
+def _model_inputs(
+    model: ScaleModel,
+    design: DesignDocument,
+    primitives: Sequence[PrimitiveDesign],
+    patterns: PatternSet | None,
+    overlays: Sequence[OverlaySpec],
+    marking_allowance: float | None,
+    hole_hem: float | None,
+    extras: PackExtras | None,
+) -> tuple[
+    DesignDocument,
+    list[PrimitiveDesign],
+    PatternSet,
+    list[OverlaySpec],
+    float | None,
+    float | None,
+    PackExtras | None,
+]:
+    """The inputs of :func:`export_build_pack` at the model's size
+    (:func:`envelopelab.export.scale_model.scale_inputs`), and its documents: every one
+    but the lift charts (refused: lift does not scale with the patterns), made from the
+    scaled design (its outputs computed again), with the full-size design's provenance.
+    The 3D views are ``extras``' full-size views scaled
+    (:func:`envelopelab.export.viewer.scale_scene`: inflated shapes too, without the
+    analysis colourings, which do not scale), else drawn from the scaled design."""
+    from dataclasses import replace
+
+    from envelopelab.export import documents as docs
+    from envelopelab.export.scale_model import scale_inputs
+    from envelopelab.export.viewer import model_shape_scene, scale_scene
+
+    if extras is not None and "lift_chart" in extras.include:
+        raise BuildPackError(
+            "a scale model has no lift charts: lift does not scale with the patterns"
+        )
+    k = model.factor
+    scaled = scale_inputs(design, primitives, patterns, overlays, model)
+    if marking_allowance is not None:
+        marking_allowance = (
+            model.seam_allowance if model.seam_allowance is not None else marking_allowance * k
+        )
+    if hole_hem is not None:
+        hole_hem *= k
+    if extras is not None:
+        full = dict(extras.shape_scenes or {})
+        extras = replace(
+            extras,
+            outputs=None,
+            # The full-size 3D views (the application's 3D view: every object in every
+            # Shape state) scaled to the model; without them, the scaled design.
+            scene=None if extras.scene is None else scale_scene(extras.scene, k, model.label()),
+            shape_scenes={
+                p.primitive.name: (
+                    scale_scene(full[p.primitive.name], k, model.label())
+                    if p.primitive.name in full
+                    else model_shape_scene(scaled.design, p, model.label())
+                )
+                for p in scaled.primitives
+            },
+            provenance=extras.provenance or docs.provenance(design.compute_content_hash()),
+            status=f"Scale model {model.label()}: patterns and dimensions only, no structural "
+            "result",
+            # The documents' "bolt" and "table" are the paper's printable area: their
+            # fit checks then compare each piece with one sheet.
+            table_length=model.printable[1],
+        )
+    return (
+        scaled.design,
+        scaled.primitives,
+        scaled.patterns,
+        scaled.overlays,
+        marking_allowance,
+        hole_hem,
+        extras,
+    )
+
+
+def pack_sheets(
+    design: DesignDocument,
+    primitives: Sequence[PrimitiveDesign] = (),
+    patterns: PatternSet | None = None,
+    skin_fabric: str | dict[str, str] = "skin",
+    marking_allowance: float | None = None,
+    hole_hem: float | None = None,
+    groups: dict[str, str] | None = None,
+    colours: PanelColours | None = None,
+    overlays: Sequence[OverlaySpec] = (),
+    standardize: Collection[str] = (),
+) -> tuple[list[Sheet], list[SeamPair], list[Any]]:
+    """Every sheet of a build pack at full size, the seam pairs between them and the
+    overlay layouts (:func:`export_build_pack`, whose parameters these are).
+
+    Returns
+    -------
+    sheets : list of Sheet
+        Envelope rows, parachute, every primitive's pieces and marking sheets, overlays;
+        m.
+    pairs : list of SeamPair
+        Edges sewn together.
+    layouts : list
+        Overlay layouts (:func:`envelopelab.export.overlays.overlay_pack`) for the
+        documents.
     """
     hem, hole_tape = default_hole_hem(design)
     hem = hem if hole_hem is None else hole_hem
@@ -1155,31 +1889,9 @@ def export_build_pack(
         pairs += more_pairs
     gores = design.gores.count if design.gores is not None else 0
     sheet_colours(sheets, colours, gores, primitives)
-    documents: list[dict[str, str]] = []
-    prov = None
-    if extras is not None and extras.include:
-        documents, prov = write_documents(
-            design,
-            sheets,
-            pairs,
-            Path(out_dir),
-            extras,
-            patterns,
-            primitives,
-            roll_width,
-            colours,
-            layouts,
-        )
-    return write_pack(
-        sheets,
-        out_dir,
-        pairs,
-        roll_width,
-        title=design.meta.name,
-        documents=documents,
-        provenance=None if prov is None else prov.as_dict(),
-        shape_groups=_group_lists(primitives, groups or {}),
-    )
+    standardize_pieces(sheets, standardize)
+    share_templates(sheets)
+    return sheets, pairs, layouts
 
 
 def _group_lists(
@@ -1246,6 +1958,7 @@ def write_documents(
     roll_width: float = DEFAULT_ROLL_WIDTH,
     colours: PanelColours | None = None,
     overlays: Sequence[Any] = (),
+    scale_model: ScaleModel | None = None,
 ) -> tuple[list[dict[str, str]], Any]:
     """Write the documents of ``extras`` into ``out``; returns their index entries and the
     provenance used. The build-pack index is written last: it lists every file. With
@@ -1259,7 +1972,7 @@ def write_documents(
         write_index,
         write_spec_summary,
     )
-    from envelopelab.export.templates import slug, template_files
+    from envelopelab.export.templates import PRINT_DIR, slug, template_files
     from envelopelab.export.viewer import design_scene, write_viewer
 
     unknown = set(extras.include) - set(docs.DOCUMENTS)
@@ -1292,6 +2005,7 @@ def write_documents(
         stem,
         colours=None if colours is None or colours.is_empty() else colours,
         overlays=list(overlays),
+        scale=scale_model,
     )
     written: list[tuple[Path, str, str, str, str]] = []  # path, kind, group, tag, what
 
@@ -1304,7 +2018,11 @@ def write_documents(
         scene = extras.scene
         if scene is None:
             scene = design_scene(
-                design, None if outputs is None else outputs.rigging, colours=ctx.colours
+                design,
+                None if outputs is None else outputs.rigging,
+                colours=ctx.colours,
+                model=scale_model,
+                shapes=primitives,
             )
         add("viewer", write_viewer(scene, out / docs.document_files(stem, "viewer")[0]))
         from envelopelab.export.templates import piece_name
@@ -1399,7 +2117,7 @@ def write_documents(
                     "appendages",
                     "APPENDAGES",
                     "REF",
-                    f"{name}: build procedure, step by step",
+                    f"{name}: sewing guide - cut table, seam map, every seam in order, verified",
                 )
             )
         if design.turning_vents:
@@ -1444,6 +2162,15 @@ def write_documents(
             FileEntry(
                 f"{CAD_DIR}/", "TOP & BOTTOM / CAD", "CAD", "one DXF per piece (mm), index.json"
             )
+        )
+        files.insert(
+            1,
+            FileEntry(
+                f"{PRINT_DIR}/",
+                "START HERE",
+                "1:1",
+                "every 1:1 template to print, one PDF per piece - send this folder to the printer",
+            ),
         )
         ctx.files = files
         write_index(ctx, out / index_name)

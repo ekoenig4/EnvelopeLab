@@ -23,6 +23,9 @@ from envelopelab.atmosphere import (
     isa,
     pressure_gradient,
 )
+from envelopelab.curves.bezier import BezierPath
+from envelopelab.curves.meridian import anchor_points, path_handles
+from envelopelab.curves.shapes import arc, join, line
 from envelopelab.geometry.gore import (
     CrestLoft,
     GoreLoft,
@@ -269,6 +272,42 @@ def _segment_benchmarks() -> list[BenchmarkResult]:
     ]
 
 
+def _anchor_benchmarks() -> list[BenchmarkResult]:
+    """Anchor profile (ADR-0079): the same cone, cylinder and hemispherical cap as the
+    segment benchmark, drawn as Bézier spans: two straight spans without handles and the
+    cap as two 45-degree spans with handles 4/3 tan(11.25 deg) R long."""
+    radius = 3.0
+    anchors = join(
+        line([(1.0, 0.0), (radius, 2.0), (radius, 6.0)]),
+        arc((0.0, 6.0), radius, 0.0, 45.0),
+        arc((0.0, 6.0), radius, 45.0, 90.0),
+    )
+    r, z, handles = path_handles(BezierPath(tuple(anchors)))
+    profile = MeridianProfile.from_points(*anchor_points(r, z, handles, 2001))
+    slant = math.hypot(2.0, 2.0)
+    name = "Anchor profile cone + cylinder + two-span cap (R=3 m)"
+    return [
+        BenchmarkResult(
+            f"{name}: volume",
+            profile.volume,
+            math.pi * 2.0 / 3.0 * (1.0 + radius + radius**2)
+            + math.pi * radius**2 * 4.0
+            + 2.0 / 3.0 * math.pi * radius**3,
+            "m^3",
+            "relative",
+            1e-3,
+        ),
+        BenchmarkResult(
+            f"{name}: meridian length",
+            profile.meridian_length,
+            slant + 4.0 + math.pi * radius / 2.0,
+            "m",
+            "relative",
+            1e-3,
+        ),
+    ]
+
+
 def run_benchmarks() -> list[BenchmarkResult]:
     """Run every analytic benchmark.
 
@@ -336,6 +375,7 @@ def run_benchmarks() -> list[BenchmarkResult]:
     results += _loft_benchmarks(sphere, radius)
     results += _flat_chord_benchmarks()
     results += _segment_benchmarks()
+    results += _anchor_benchmarks()
     zone = _sphere(radius, -math.radians(60.0), math.radians(80.0))
     varying_loft = GoreLoft(stations=(0.0, 1.0), ratios=(1.5, 0.8))
     for label, width_model in (

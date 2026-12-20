@@ -26,7 +26,7 @@ import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from PySide6.QtCore import QPointF, Qt, Signal
@@ -73,29 +73,38 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from envelopelab.curves import CurveSpec
 from envelopelab.export.build_pack import DEFAULT_ROLL_WIDTH, PackExtras
+from envelopelab.export.scale_model import ScaleModel
 from envelopelab.export.templates import MARGIN, roll_fit, turn_points
 from envelopelab.features.mesh_profile import ROUND_TOLERANCE, ProfileFit, fit_profile
 from envelopelab.features.metrics import REQUIRED_FOS
 from envelopelab.features.primitives import CutPiece, PrimitiveDesign, PrimitiveError
 from envelopelab.project.coordinates import (
-    across_from_metres,
-    across_metres,
     balloon_position,
     format_row_position,
-    parse_row_position,
     split_fraction,
     split_metres,
-    tape_at,
 )
 from envelopelab.project.model import SOLVER_LABELS
 from envelopelab.project.placement_map import snap
 from envelopelab.project.shape_groups import group_names
 from envelopelab.project.shape_profile import (
+    ConcavePart,
+    ProfilePoint,
+    concave_parts,
+    constrain_curve,
+    curve_to_points,
     insert_profile_point,
     move_split,
     profile_curve,
+    profile_from_shape,
+    profile_sizes,
+    profile_to_curve,
     remove_profile_point,
+    shape_span,
+    shape_top,
+    snap_split_fraction,
     split_fraction_at,
     split_points,
 )
@@ -104,6 +113,7 @@ from envelopelab.project.shapes import (
     CAP_PANEL_TOP_WIDTH,
     MAX_PIECES,
     DomeShape,
+    FeedHole,
     MeshShape,
     RevolvedShape,
     ShapeKind,
@@ -113,16 +123,21 @@ from envelopelab.project.shapes import (
     auto_cap_diameter,
     cap_diameter,
     default_shape,
+    hole_position,
     mesh_shape,
     mesh_size,
+    moved_split_values,
     piece_count,
     placement_at,
     pointed,
+    resample_seams,
     shape_fabrics,
+    split_values,
     widest_radius,
 )
 from envelopelab.project.symmetry import axis_gore_label
 from envelopelab_app.controller import WorkspaceController
+from envelopelab_app.curve_editor import CurveEditor, CurveTools
 from envelopelab_app.hints import set_hint
 from envelopelab_app.marking_view import MarkingView
 from envelopelab_app.overlay_editor import OverlayEditor
@@ -133,10 +148,14 @@ from envelopelab_app.placement_view import (
     PlacementView,
 )
 from envelopelab_app.position_editor import PositionEditor
+from envelopelab_app.profile_shape_dialog import ProfileShapeDialog
 from envelopelab_app.refresh import Refresher
+from envelopelab_app.shape_curve_view import ShapeCurveView
 from envelopelab_app.shape_profile_view import ShapeProfileView
 from envelopelab_app.view_tools import FitButton
 
+#: The lines a horizontal split can follow, as the splits table names them (ADR-0070).
+SPLIT_LINE_LABELS = {"circle": "Circle", "footprint": "Follow the footprint", "custom": "Custom"}
 FAIL_COLOR = "#b00020"
 #: The gore or panel being edited in the Panel layout (as the balloon views' amber).
 EDITED_FILL = "#ffc062"
@@ -811,13 +830,23 @@ class ShapesPanel(QWidget):
         self.profile_table.itemChanged.connect(self._profile_edited)
         self.profile_box = QWidget()
         profile_layout = QVBoxLayout(self.profile_box)
+        # Two ways to edit the profile (ADR-0077): its points, or anchors and handles.
+        self._curve_of: str = ""  # the shape the curve view last showed (zoomed on a change)
+        self.profile_stack = QStackedWidget()
+        self.profile_stack.setObjectName("shapeProfileStack")
+        points_page = QWidget()
+        points_layout = QVBoxLayout(points_page)
+        points_layout.setContentsMargins(0, 0, 0, 0)
+        self.profile_stack.addWidget(points_page)
+        self.profile_stack.addWidget(self._curve_page())
+        profile_layout.addWidget(self.profile_stack, 4)
         self.profile_view = ShapeProfileView()
         self.profile_view.pointsDropped.connect(self._profile_dropped)
         self.profile_view.splitDropped.connect(self._split_dropped)
         self.profile_view.insertRequested.connect(self._insert_profile_at)
         self.profile_view.removeRequested.connect(self._remove_profile_points)
         self.profile_view.selectionChanged.connect(self._profile_selection_changed)
-        profile_layout.addWidget(self.profile_view, 3)
+        points_layout.addWidget(self.profile_view, 3)
         tools = QHBoxLayout()
         tools.addWidget(QLabel("Soft radius (m)"))
         self.profile_soft = QDoubleSpinBox()
@@ -841,9 +870,65 @@ class ShapesPanel(QWidget):
         self.profile_scale_button.clicked.connect(self._scale_profile_dialog)
         tools.addWidget(self.profile_scale_button)
         tools.addStretch(1)
-        profile_layout.addLayout(tools)
-        profile_layout.addWidget(QLabel("Profile points, base first, axis last (m)"))
-        profile_layout.addWidget(self.profile_table, 1)
+        points_layout.addLayout(tools)
+        convert = QHBoxLayout()
+        convert.addWidget(QLabel("Anchors within"))
+        self.curve_tolerance = QDoubleSpinBox()
+        self.curve_tolerance.setObjectName("shapeCurveTolerance")
+        self.curve_tolerance.setRange(0.1, 50.0)
+        self.curve_tolerance.setDecimals(1)
+        self.curve_tolerance.setValue(1.0)
+        self.curve_tolerance.setSuffix(" mm")
+        convert.addWidget(self.curve_tolerance)
+        self.curve_convert = QPushButton("Convert to anchors")
+        self.curve_convert.setObjectName("shapeCurveConvert")
+        self.curve_convert.setToolTip(
+            "Edit the profile as a few anchors with tangent handles, fitted to it within the "
+            "tolerance (one undo step; Back to points reverses it)"
+        )
+        self.curve_convert.clicked.connect(lambda: self.convert_profile_to_curve())
+        convert.addWidget(self.curve_convert)
+        start = QPushButton("Start from a shape…")
+        start.setObjectName("shapeProfileFromShape")
+        start.setToolTip(
+            "Replace the profile with a basic shape (ball, ellipsoid, cone, cylinder, "
+            "teardrop) of the sizes you give, as anchors to keep editing (one undo step)"
+        )
+        start.clicked.connect(lambda: self._shape_dialog("profile"))
+        convert.addWidget(start)
+        convert.addStretch(1)
+        points_layout.addLayout(convert)
+        # Concave parts of the outline (ADR-0075): where each starts, its sharpest point
+        # and where it ends, to put a horizontal split exactly there.
+        self.concave_label = QLabel()
+        self.concave_label.setObjectName("shapeConcaveLabel")
+        self.concave_label.setWordWrap(True)
+        profile_layout.addWidget(self.concave_label)
+        self.concave_table = QTableWidget(0, 4)
+        self.concave_table.setObjectName("shapeConcaveParts")
+        self.concave_table.setHorizontalHeaderLabels(
+            ["Concave part", "% of the profile", "Radius ρ (m)", "Height ζ (m)"]
+        )
+        self.concave_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.concave_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.concave_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.concave_table.setMaximumHeight(130)
+        self.concave_table.setToolTip(
+            "Where the outline curves away from the axis (a neck): its gores are hard to "
+            "sew. Pick a row and put a split there; dragging a split near one snaps onto it."
+        )
+        profile_layout.addWidget(self.concave_table)
+        self.concave_split_button = QPushButton("Put a split at the selected point")
+        self.concave_split_button.setObjectName("shapeConcaveSplit")
+        self.concave_split_button.setToolTip(
+            "Move the nearest horizontal split onto the point picked above (or add one when "
+            "there is none); one undo step"
+        )
+        self.concave_split_button.clicked.connect(lambda: self.split_at_concave())
+        profile_layout.addWidget(self.concave_split_button)
+        self._concave_points: list[float] = []
+        points_layout.addWidget(QLabel("Profile points, base first, axis last (m)"))
+        points_layout.addWidget(self.profile_table, 1)
         row_buttons = QHBoxLayout()
         add_row = QPushButton("Add point")
         add_row.clicked.connect(self._add_profile_point)
@@ -851,7 +936,7 @@ class ShapesPanel(QWidget):
         del_row.clicked.connect(self._remove_profile_point)
         row_buttons.addWidget(add_row)
         row_buttons.addWidget(del_row)
-        profile_layout.addLayout(row_buttons)
+        points_layout.addLayout(row_buttons)
 
         # -- panel layout ----------------------------------------------------------------
         self.layout_box = QWidget()
@@ -892,16 +977,37 @@ class ShapesPanel(QWidget):
             "gore or panel; every other seam stays where it is). Undo merges them again."
         )
         self.split_piece_button.clicked.connect(lambda: self.split_piece(self.edited_piece))
-        self.splits_table = QTableWidget(0, 1)
+        self.splits_table = QTableWidget(0, 2)
         self.splits_table.setObjectName("shapeSplits")
-        self.splits_table.setHorizontalHeaderLabels(["Split at (% of the profile)"])
+        self.splits_table.setHorizontalHeaderLabels(["Split at (% of the profile)", "Line"])
         self.splits_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.splits_table.setMinimumHeight(100)
         self.splits_table.setToolTip(
             "Where every gore or panel is cut across: per cent of the profile's length from "
-            "the base circle (0) to the tip (100). Tiers are labelled A (at the rim), B, ..."
+            "the base circle (0) to the tip (100). Tiers are labelled A (at the rim), B, ...\n"
+            "Line: a circle round the shape; following the footprint (the same share of "
+            "every seam from the rim, parallel to the rim); or custom (a height at every "
+            "seam, set below)."
         )
         self.splits_table.itemChanged.connect(self._split_edited)
+        self.splits_table.currentCellChanged.connect(
+            lambda row, _c, _pr, _pc: self._fill_split_seams(self.spec())
+        )
+        self.split_seams_table = QTableWidget(0, 1)
+        self.split_seams_table.setObjectName("shapeSplitSeams")
+        self.split_seams_table.setHorizontalHeaderLabels(["Height (% of the seam from the rim)"])
+        self.split_seams_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch
+        )
+        self.split_seams_table.setMinimumHeight(100)
+        self.split_seams_table.setToolTip(
+            "The custom split's height at every seam, per cent of the seam's length from "
+            "the rim (a mesh shape: of its height above the rim); it runs smoothly round "
+            "the shape between the seams"
+        )
+        self.split_seams_table.itemChanged.connect(self._split_seam_edited)
+        self.split_seams_label = QLabel()
+        self.split_seams_label.setObjectName("shapeSplitSeamsLabel")
         self.add_split_button = QPushButton("Add split")
         self.add_split_button.setObjectName("shapeAddSplit")
         self.add_split_button.clicked.connect(self.add_split)
@@ -927,6 +1033,8 @@ class ShapesPanel(QWidget):
         split_buttons.addWidget(self.add_split_button)
         split_buttons.addWidget(self.remove_split_button)
         splits.addLayout(split_buttons)
+        splits.addWidget(self.split_seams_label)
+        splits.addWidget(self.split_seams_table)
         layout_form.addRow("Horizontal splits", splits)
         layout_form.addRow(self.layout_note)
         layout_form.addRow(self._crown_box())
@@ -1538,6 +1646,14 @@ class ShapesPanel(QWidget):
 
         self.controller.edit_live(f"shape:{name}:placement", apply)
 
+    def _standardize_toggled(self, on: bool) -> None:
+        """Standardize the selected shape's panels in the build pack, or not (ADR-0067)."""
+        name = self.selected
+        if name is None or self.overlay(name) is not None:
+            return
+        if not self.controller.edit("update_shape", name, {"standardize": bool(on)}):
+            self.refresh()
+
     def set_value_live(self, path: tuple[str, ...], value: Any) -> None:
         """Change one value of the selected shape in real time (a spin box being spun or
         held: :meth:`WorkspaceController.edit_live`; the newest value wins, one undo
@@ -1572,6 +1688,12 @@ class ShapesPanel(QWidget):
                 widths = list(getattr(spec, key))[:count]
                 if widths:
                     values[key] = widths + [widths[-1]] * (count - len(widths))
+            if any(line.kind == "custom" for line in spec.split_lines):
+                # A custom split line keeps its shape round the new seams (ADR-0070).
+                values["split_lines"] = [
+                    {"kind": line.kind, "seams": resample_seams(line.seams, count)}
+                    for line in spec.split_lines
+                ]
         ok = bool(self.controller.edit("update_shape", old, values))
         if not ok:
             self.selected = old
@@ -1606,21 +1728,12 @@ class ShapesPanel(QWidget):
         self._update_buttons()
         return started
 
-    def export_pack(
+    def _pack_inputs(
         self,
-        out_dir: str | Path,
-        extras: PackExtras | None = None,
-        roll_width: float = DEFAULT_ROLL_WIDTH,
-    ) -> Path | None:
-        """Write the build pack of the envelope and every placed shape; returns the index.
-
-        Refused (None) while a shape is being placed or cannot be placed, so a pack never
-        silently leaves a shape out. ``extras`` chooses the documents written with the
-        sheets (:class:`envelopelab.export.build_pack.PackExtras`; default none);
-        ``roll_width`` is the fabric roll width, m.
-        """
-        from envelopelab.export.build_pack import export_build_pack
-
+    ) -> tuple[list[Any], dict[str, Any], dict[str, str], list[str]] | None:
+        """The placed shapes, their skin fabrics, their groups and the standardized shapes
+        for a build pack; None (with a message) while a shape is not placed, so a pack
+        never silently leaves a shape out."""
         session = self.controller.session
         if session is None or session.design.gores is None:
             return None
@@ -1635,6 +1748,54 @@ class ShapesPanel(QWidget):
             placed.append(design)
             fabrics[spec.name] = shape_fabrics(spec, session.design, session.patterns, design)[1]
         groups = {s.name: s.group for s in session.state.shapes if s.group}
+        standardize = [s.name for s in session.state.shapes if s.standardize]
+        return placed, fabrics, groups, standardize
+
+    def pack_sheets(self) -> list[Any] | None:
+        """Every full-size sheet of the build pack
+        (:func:`envelopelab.export.build_pack.pack_sheets`), m; None when refused."""
+        from envelopelab.export.build_pack import pack_sheets
+
+        session = self.controller.session
+        inputs = self._pack_inputs()
+        if session is None or inputs is None:
+            return None
+        placed, fabrics, groups, standardize = inputs
+        out = self.controller.attempt(
+            pack_sheets,
+            session.design,
+            placed,
+            session.patterns,
+            fabrics,
+            groups=groups,
+            colours=session.state.colours,
+            overlays=session.state.overlays,
+            standardize=standardize,
+        )
+        return None if out is None else list(out[0])
+
+    def export_pack(
+        self,
+        out_dir: str | Path,
+        extras: PackExtras | None = None,
+        roll_width: float = DEFAULT_ROLL_WIDTH,
+        scale_model: ScaleModel | None = None,
+    ) -> Path | None:
+        """Write the build pack of the envelope and every placed shape; returns the index.
+
+        Refused (None) while a shape is being placed or cannot be placed, so a pack never
+        silently leaves a shape out. ``extras`` chooses the documents written with the
+        sheets (:class:`envelopelab.export.build_pack.PackExtras`; default none);
+        ``roll_width`` is the fabric roll width, m; ``scale_model`` writes a 1:n scale
+        model on paper instead (:mod:`envelopelab.export.scale_model`; no documents).
+        """
+        from envelopelab.export.build_pack import export_build_pack
+
+        session = self.controller.session
+        inputs = self._pack_inputs()
+        if session is None or inputs is None:
+            return None
+        placed, fabrics, groups, standardize = inputs
         index = self.controller.attempt(
             export_build_pack,
             session.design,
@@ -1647,9 +1808,12 @@ class ShapesPanel(QWidget):
             groups=groups,
             colours=session.state.colours,
             overlays=session.state.overlays,
+            scale_model=scale_model,
+            standardize=standardize,
         )
         if index is not None:
-            self.controller.message.emit(f"Build pack written to {out_dir}")
+            what = "Build pack" if scale_model is None else f"Scale model {scale_model.label()}"
+            self.controller.message.emit(f"{what} written to {out_dir}")
         return index
 
     def export_blender(self, path: str | Path, group: str | None = None) -> Path | None:
@@ -1898,27 +2062,26 @@ class ShapesPanel(QWidget):
         self.holes_table.blockSignals(True)
         self.holes_table.setRowCount(len(spec.feed_holes))
         surface = self.controller.envelope_surface()
-        balloon = self.controller.position_units == "balloon"
-        self.holes_table.setHorizontalHeaderLabels(
-            ["gore", "row + fraction up", "across (0 seam … 1 next)", "radius (m)"]
-            if balloon and surface is not None
-            else ["gore", "up the tape (m)", "from gore centre (m)", "radius (m)"]
-        )
         for i, hole in enumerate(spec.feed_holes):
-            up_text, across_text = f"{hole.tape_position:.4f}", f"{hole.across:.3f}"
-            if surface is not None and balloon:
-                b = balloon_position(surface, hole.gore, hole.across, hole.tape_position)
-                up_text = format_row_position(b.row, b.row_fraction)
-                across_text = f"{b.gore_fraction:.3f}"
-            elif surface is not None:
-                across_m = across_metres(surface, hole.across, hole.tape_position)
-                across_text = f"{across_m:.4f}"
-            for j, text in enumerate((str(hole.gore), up_text, across_text, f"{hole.radius:.4f}")):
-                self.holes_table.setItem(i, j, QTableWidgetItem(text))
+            where = ""
+            if surface is not None:  # where the hole lands on the envelope now (read only)
+                where = self._hole_where(spec, hole, surface)
+            for j, text in enumerate(
+                (f"{hole.across:.4f}", f"{hole.up:.4f}", f"{hole.radius:.4f}", where)
+            ):
+                item = QTableWidgetItem(text)
+                if j == 3:
+                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                self.holes_table.setItem(i, j, item)
         self.holes_table.blockSignals(False)
         self.feed_check.blockSignals(True)
         self.feed_check.setChecked(spec.feed_hole_radius is not None)
         self.feed_check.blockSignals(False)
+        self.standardize_check.blockSignals(True)
+        self.standardize_check.setChecked(spec.standardize)
+        # A mirror twin is kept the mirror image of its shape, setting included.
+        self.standardize_check.setEnabled(spec.mirror is None)
+        self.standardize_check.blockSignals(False)
         self.feed_radius.blockSignals(True)
         self.feed_radius.setEnabled(spec.feed_hole_radius is not None)
         if spec.feed_hole_radius is not None:
@@ -1952,13 +2115,247 @@ class ShapesPanel(QWidget):
             self._show_profile(spec)
 
     def _show_profile(self, spec: RevolvedShape) -> None:
-        """Draw ``spec``'s profile, outline and splits in the visual editor."""
+        """Draw ``spec``'s profile, outline and splits in the visual editor (its points, or
+        its anchors and handles when it has a curve)."""
         try:
-            curve = profile_curve(spec.profile, spec.smooth)
             splits = split_points(spec)
+            parts = concave_parts(spec)
         except (ValueError, PrimitiveError):
-            curve, splits = np.asarray(spec.profile, dtype=np.float64), np.zeros((0, 2))
-        self.profile_view.set_shape(spec.profile, spec.smooth, curve, splits)
+            splits, parts = np.zeros((0, 2)), []
+        if spec.curve is not None:
+            self.profile_stack.setCurrentIndex(1)
+            on_axis = spec.profile[-1][0] <= 0.0
+            self.curve_view.constrain = lambda p: constrain_curve(p, on_axis)
+            first = self.curve_view.path is None or self._curve_of != spec.name
+            self._curve_of = spec.name
+            self.curve_view.set_path(spec.curve.path(), fit=first)
+            self.curve_view.set_splits(splits)
+        else:
+            self.profile_stack.setCurrentIndex(0)
+            self.curve_view.set_path(None)
+            try:
+                curve = profile_curve(spec.profile, spec.smooth)
+            except ValueError:
+                curve = np.asarray(spec.profile, dtype=np.float64)
+            self.profile_view.set_shape(spec.profile, spec.smooth, curve, splits)
+        self._show_concave(parts)
+
+    def _curve_page(self) -> QWidget:
+        """The profile as anchors and tangent handles (ADR-0077): the shared curve editor
+        with the shape's splits and concave parts, its tools, and Back to points."""
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.curve_view = ShapeCurveView()
+        self.curve_view.curveChanged.connect(self._curve_edited)
+        self.curve_view.splitDropped.connect(self._split_dropped)
+        layout.addWidget(self.curve_view, 3)
+        self.curve_tools = CurveTools(self.curve_view)
+        layout.addWidget(self.curve_tools)
+        back = QPushButton("Back to points")
+        back.setObjectName("shapeCurveBack")
+        back.setToolTip(
+            "Edit the profile as points again: the curve is written back as points a smooth "
+            "spline passes through (one undo step)"
+        )
+        back.clicked.connect(lambda: self.profile_curve_to_points())
+        new = QPushButton("New from a shape…")
+        new.setObjectName("shapeCurveFromShape")
+        new.setToolTip(
+            "Replace the whole profile with a basic shape (ball, ellipsoid, cone, cylinder, "
+            "teardrop) of the sizes you give (one undo step)"
+        )
+        new.clicked.connect(lambda: self._shape_dialog("profile"))
+        piece = QPushButton("Shape the selection…")
+        piece.setObjectName("shapeCurvePiece")
+        piece.setToolTip(
+            "One anchor selected: replace everything above it with a ball, an ellipsoid, a "
+            "cone point or a flat top. Two neighbouring anchors: make the span between them "
+            "a straight line or an arc of a circle (one undo step)"
+        )
+        piece.clicked.connect(self._piece_dialog)
+        row = QHBoxLayout()
+        row.addWidget(new)
+        row.addWidget(piece)
+        row.addStretch(1)
+        row.addWidget(back)
+        layout.addLayout(row)
+        return page
+
+    def _shape_dialog(self, mode: Literal["profile", "top", "span"]) -> bool:
+        """Ask for a basic shape (ADR-0078) and apply it; True when applied."""
+        spec = self.spec()
+        if not isinstance(spec, RevolvedShape):
+            return False
+        dialog = ProfileShapeDialog(self, mode, profile_sizes(spec))
+        if not dialog.exec():
+            return False
+        v = dialog.values()
+        if mode == "profile":
+            return self.profile_from_shape(
+                str(v["kind"]), float(v["width"]), float(v["height"]), float(v["opening"])
+            )
+        if mode == "top":
+            return self.shape_selection_top(str(v["kind"]), float(v["width"]), float(v["height"]))
+        return self.shape_selection_span(str(v["kind"]), float(v["radius"]), bool(v["outward"]))
+
+    def _piece_dialog(self) -> None:
+        sel = self.curve_view.selected
+        if len(sel) == 1:
+            self._shape_dialog("top")
+        elif len(self.curve_view.selected_spans()) == 1 and len(sel) == 2:
+            self._shape_dialog("span")
+        else:
+            self.controller.editRejected.emit(
+                "select one anchor (a top from it to the axis) or two neighbouring anchors "
+                "(the span between them)"
+            )
+
+    def profile_from_shape(
+        self, kind: str, width: float, height: float = 0.0, opening: float = 0.0
+    ) -> bool:
+        """Replace the selected shape's profile with a basic shape (ADR-0078), as anchors
+        (one undo step)."""
+        spec = self.spec()
+        if not isinstance(spec, RevolvedShape):
+            return False
+        try:
+            curve = profile_from_shape(kind, width, height, opening)  # type: ignore[arg-type]
+        except ValueError as exc:
+            self.controller.editRejected.emit(f"{spec.name}: {exc}")
+            return False
+        self.curve_view.set_path(None)
+        return bool(
+            self.controller.edit(
+                "update_shape", spec.name, {"curve": curve.model_dump(mode="json")}
+            )
+        )
+
+    def shape_selection_top(self, kind: str, width: float = 0.0, height: float = 0.0) -> bool:
+        """Replace everything above the selected anchor with a ball, an ellipsoid, a cone
+        point or a flat top (one undo step)."""
+        path, sel = self.curve_view.path, self.curve_view.selected
+        if path is None or len(sel) != 1:
+            return False
+        try:
+            new = shape_top(path, sel[0], kind, width, height)  # type: ignore[arg-type]
+        except ValueError as exc:
+            self.controller.editRejected.emit(str(exc))
+            return False
+        self.curve_view.select([sel[0]])
+        self.curve_view.commit(new)
+        return True
+
+    def shape_selection_span(self, kind: str, radius: float = 0.0, outward: bool = True) -> bool:
+        """Make the span between the two selected anchors a straight line or an arc of a
+        circle of ``radius`` (m) (one undo step)."""
+        path, spans = self.curve_view.path, self.curve_view.selected_spans()
+        if path is None or len(spans) != 1:
+            return False
+        try:
+            new = shape_span(path, spans[0], kind, radius, outward)  # type: ignore[arg-type]
+        except ValueError as exc:
+            self.controller.editRejected.emit(str(exc))
+            return False
+        self.curve_view.commit(new)
+        return True
+
+    def convert_profile_to_curve(self) -> bool:
+        """Edit the selected revolved shape's profile as anchors and handles, fitted to it
+        within the tolerance set (one undo step)."""
+        spec = self.spec()
+        if not isinstance(spec, RevolvedShape) or spec.curve is not None:
+            return False
+        try:
+            curve = profile_to_curve(spec, self.curve_tolerance.value() / 1000.0)
+        except (ValueError, PrimitiveError) as exc:
+            self.controller.editRejected.emit(f"{spec.name}: {exc}")
+            return False
+        self.curve_view.set_path(None)
+        return bool(
+            self.controller.edit(
+                "update_shape", spec.name, {"curve": curve.model_dump(mode="json")}
+            )
+        )
+
+    def profile_curve_to_points(self) -> bool:
+        """Edit the selected shape's profile as points again (one undo step)."""
+        spec = self.spec()
+        if not isinstance(spec, RevolvedShape) or spec.curve is None:
+            return False
+        points = [list(p) for p in curve_to_points(spec)]
+        return bool(
+            self.controller.edit(
+                "update_shape", spec.name, {"curve": None, "profile": points, "smooth": True}
+            )
+        )
+
+    def _curve_edited(self, path: Any) -> None:
+        spec = self.spec()
+        if not isinstance(spec, RevolvedShape):
+            return
+        curve = CurveSpec.of(path).model_dump(mode="json")
+        if not self.controller.edit("update_shape", spec.name, {"curve": curve}):
+            self._show_profile(spec)
+
+    def _show_concave(self, parts: list[ConcavePart]) -> None:
+        """List and draw the concave parts of the outline (ADR-0075)."""
+        marks = []
+        rows: list[tuple[str, ProfilePoint]] = []
+        for k, part in enumerate(parts, 1):
+            named = (("start", part.start), ("sharpest", part.sharpest), ("end", part.end))
+            pts = [
+                (
+                    p.rho,
+                    p.zeta,
+                    f"concave part {k} {what}: {100 * p.fraction:.1f} % of the profile, "
+                    f"radius {p.rho:.3f} m, height {p.zeta:.3f} m",
+                )
+                for what, p in named
+            ]
+            marks.append((part.outline, pts))
+            rows += [(f"{k} {what}", p) for what, p in named]
+        self.profile_view.set_concave(marks)
+        self.curve_view.set_concave(marks)
+        self._concave_points = [p.fraction for _w, p in rows]
+        self.concave_table.setRowCount(len(rows))
+        for i, (what, p) in enumerate(rows):
+            for j, text in enumerate(
+                (what, f"{100 * p.fraction:.1f}", f"{p.rho:.4f}", f"{p.zeta:.4f}")
+            ):
+                self.concave_table.setItem(i, j, QTableWidgetItem(text))
+        if parts:
+            self.concave_label.setText(
+                "Concave parts (curving away from the axis; hard to sew): "
+                + "; ".join(
+                    f"{k}: {100 * p.start.fraction:.1f}–{100 * p.end.fraction:.1f} %, "
+                    f"bends {p.bend:.0f}°, tightest radius {p.radius * 1000:.0f} mm"
+                    for k, p in enumerate(parts, 1)
+                )
+            )
+        else:
+            self.concave_label.setText(
+                "No concave parts: the outline never curves away from the axis."
+            )
+        self.concave_table.setVisible(bool(parts))
+        self.concave_split_button.setVisible(bool(parts))
+
+    def split_at_concave(self, row: int | None = None) -> bool:
+        """Put a horizontal split at concave-part point ``row`` of the table (default: the
+        selected row): the nearest split moves there, or one is added (one undo step)."""
+        spec = self.spec()
+        if row is None:
+            row = self.concave_table.currentRow()
+        if not isinstance(spec, RevolvedShape) or not 0 <= row < len(self._concave_points):
+            return False
+        target = round(self._concave_points[row], 4)
+        splits = list(spec.splits)
+        if not splits:
+            return self.set_splits([target])
+        index = min(range(len(splits)), key=lambda i: abs(splits[i] - target))
+        moved = [*splits[:index], target, *splits[index + 1 :]]
+        values = moved_split_values(spec, index, moved)
+        return bool(self.controller.edit("update_shape", spec.name, values))
 
     def _build_form(self, spec: ShapeSpec | None) -> None:
         for form in (self.form, self.holes_form):
@@ -2041,6 +2438,15 @@ class ShapesPanel(QWidget):
             self.fields[field.path] = box
             set_hint(box, "shape:" + ".".join(field.path))
             self.form.addRow(field.label, box)
+        self.standardize_check = QCheckBox("Standardize panels in the build pack")
+        self.standardize_check.setObjectName("shapeStandardize")
+        self.standardize_check.setToolTip(
+            "Cut the rim gores or panels that differ only where the rim meets the envelope "
+            "from one template (the deepest), and mark each piece's own rim from a small "
+            "rim page. Changes only the build pack. A mirror twin follows its shape."
+        )
+        self.standardize_check.toggled.connect(self._standardize_toggled)
+        self.form.addRow("", self.standardize_check)
         self.feed_check = QCheckBox("Feed hole in the envelope")
         self.feed_radius = QDoubleSpinBox()
         self.feed_radius.setDecimals(3)
@@ -2082,15 +2488,15 @@ class ShapesPanel(QWidget):
         self.holes_table = QTableWidget(0, 4)
         self.holes_table.setObjectName("extraFeedHoles")
         self.holes_table.setHorizontalHeaderLabels(
-            ["gore", "tape position (m)", "across (−0.5–0.5)", "radius (m)"]
+            ["across from base (m)", "up from base (m)", "radius (m)", "on the envelope"]
         )
         self.holes_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.holes_table.setMinimumHeight(160)
         self.holes_table.setToolTip(
-            "More feed holes inside the footprint: gore number, where up the tape and across "
-            "the gore (in metres, or as the panel row with the fraction up it and the "
-            "fraction across the gore, as Preferences ▸ Positions shown in says), finished "
-            "radius."
+            "More feed holes inside the footprint, placed from the shape's base point so they "
+            "move with the shape: metres round the envelope (positive towards the next "
+            "gore) and up the tape (negative: down), and the finished radius. The last "
+            "column shows where each hole lands on the envelope (gore and panel row)."
         )
         self.holes_table.itemChanged.connect(self._hole_edited)
         add_hole = QPushButton("Add feed hole")
@@ -2185,7 +2591,9 @@ class ShapesPanel(QWidget):
             if spec.feed_hole_radius is not None:
                 holes += pm.ring_lines(gore_map, g, s, spec.feed_hole_radius)
             for h in spec.feed_holes:
-                holes += pm.ring_lines(gore_map, h.gore - 0.5 + h.across, h.tape_position, h.radius)
+                hs, theta = hole_position(spec.placement, h, surface)
+                hg = float(surface.gore_position(np.array([theta]))[0])
+                holes += pm.ring_lines(gore_map, hg, hs, h.radius)
             # While the shape is placed again its last placed design is drawn: the
             # views keep the shape on screen and change it when the new one arrives.
             result = self.controller.shapes.shown(spec.name)
@@ -2858,24 +3266,39 @@ class ShapesPanel(QWidget):
             [
                 "Split at (m along the skin from the rim)"
                 if in_metres
-                else "Split at (% of the profile)"
+                else "Split at (% of the height)"
+                if mesh
+                else "Split at (% of the profile)",
+                "Line",
             ]
         )
         values = split_metres(spec) if in_metres else [100.0 * f for f in spec.splits]
+        kinds = self._split_kinds(spec)
         for i, v in enumerate(values):
             text = f"{v:.3f}" if in_metres else f"{v:.1f}"
-            self.splits_table.setItem(i, 0, QTableWidgetItem(text))
+            item = QTableWidgetItem(text)
+            if kinds[i] == "custom":  # the mean of its seam heights, set below
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            self.splits_table.setItem(i, 0, item)
+            box = QComboBox()
+            box.setObjectName(f"shapeSplitLine{i}")
+            for kind, label in SPLIT_LINE_LABELS.items():
+                box.addItem(label, kind)
+            box.setCurrentIndex(list(SPLIT_LINE_LABELS).index(kinds[i]))
+            box.currentIndexChanged.connect(
+                lambda _k, row=i, b=box: self.set_split_line(row, str(b.currentData()))
+            )
+            self.splits_table.setCellWidget(i, 1, box)
         self.splits_table.blockSignals(False)
-        for widget in (self.splits_table, self.add_split_button, self.remove_split_button):
-            widget.setEnabled(not mesh)
+        self._fill_split_seams(spec)
         tiers = len(spec.splits) + 1
         text = (
             f"{count} {'gores' if spec.kind in ('dome', 'revolved') else 'panels'} round the "
             f"axis{' (equal)' if not spec.panel_widths else ''}"
         )
         text += f" in {tiers} tiers, A at the rim" if tiers > 1 else ", one tier"
-        if mesh:
-            text += "; a mesh shape's panels cannot be split across"
+        if tiers > 1 and all(k == "circle" for k in self._split_kinds(spec)):
+            text += " (split across by planes square to its axis)" if mesh else ""
         self.layout_note.setText(text + ".")
 
     def _tag_hints(self) -> None:
@@ -3023,6 +3446,7 @@ class ShapesPanel(QWidget):
         ("Ellipse", "ellipse"),
         ("Polygon by points", "polygon"),
         ("Imported outline (DXF or SVG)", "outline"),
+        ("Anchors and handles", "curve"),
     )
 
     def _cap_shape_box(self) -> QWidget:
@@ -3125,6 +3549,23 @@ class ShapesPanel(QWidget):
         self.cap_import_row = QWidget()
         self.cap_import_row.setLayout(imported)
         layout.addRow(self.cap_import_row)
+        # Anchors and handles (ADR-0080): the shared curve editor, m from where the panels
+        # meet (across, up).
+        self.cap_curve = CurveEditor()
+        self.cap_curve.setObjectName("shapeCapCurve")
+        self.cap_curve.setMinimumHeight(260)
+        self.cap_curve.curveChanged.connect(self._cap_curve_edited)
+        self.cap_curve_tools = CurveTools(self.cap_curve)
+        curve = QVBoxLayout()
+        curve.setContentsMargins(0, 0, 0, 0)
+        curve.addWidget(self.cap_curve, 1)
+        curve.addWidget(self.cap_curve_tools)
+        self.cap_curve_row = QWidget()
+        self.cap_curve_row.setObjectName("shapeCapCurveRow")
+        self.cap_curve_row.setLayout(curve)
+        layout.addRow(self.cap_curve_row)
+        #: The shape whose cap curve is shown (the view is fitted when another is chosen).
+        self._cap_curve_of: str | None = None
         self.cap_shape_note = QLabel()
         self.cap_shape_note.setObjectName("shapeCapNote")
         self.cap_shape_note.setWordWrap(True)
@@ -3166,9 +3607,18 @@ class ShapesPanel(QWidget):
         self.cap_size_row.setVisible(kind == "ellipse")
         self.cap_points_row.setVisible(kind == "polygon")
         self.cap_import_row.setVisible(kind == "outline")
+        self.cap_curve_row.setVisible(kind == "curve")
+        if kind == "curve" and c is not None and c.curve is not None:
+            fit = self._cap_curve_of != spec.name
+            self.cap_curve.set_path(c.curve.path(), fit=fit)
+            self._cap_curve_of = spec.name
+        else:
+            self.cap_curve.set_path(None)
+            self._cap_curve_of = None
         enabled = capped and not tube
         for widget in widgets:
             widget.setEnabled(enabled)
+        self.cap_curve_row.setEnabled(enabled)
         if tube:
             self.cap_shape_note.setText("A tube's tip disc stays round.")
         elif not capped:
@@ -3178,6 +3628,12 @@ class ShapesPanel(QWidget):
         elif kind in ("footprint", "outline"):
             self.cap_shape_note.setText(
                 "Scaled so its widest width is the cap diameter (Feed holes & cap)."
+            )
+        elif kind == "curve":
+            self.cap_shape_note.setText(
+                "Drawn to size, in m from where the panels meet (across, up). The cap is cut "
+                "from the skin inside this outline; every direction from the meeting point "
+                "must cross it once."
             )
         elif kind is not None:
             self.cap_shape_note.setText(
@@ -3232,6 +3688,9 @@ class ShapesPanel(QWidget):
                 self.refresh()
             return
         d = cap_diameter(spec)
+        if kind == "curve":
+            self.cap_to_curve()
+            return
         if kind is None:
             self.set_crown_shape(None)
         elif kind == "footprint":
@@ -3243,6 +3702,37 @@ class ShapesPanel(QWidget):
             self.set_crown_shape(
                 {"kind": "polygon", "points": [[r, r], [-r, r], [-r, -r], [r, -r]]}
             )
+
+    def cap_to_curve(self) -> bool:
+        """Make the selected shape's cap outline anchors and handles, drawn as it is now
+        (:func:`~envelopelab.project.shapes.crown_curve`)."""
+        from envelopelab.project.shapes import crown_curve
+
+        spec = self.spec()
+        if spec is None:
+            return False
+        shown = self.controller.shapes.shown(spec.name)
+        try:
+            curve = crown_curve(spec, None if shown is None else shown.design)
+        except (PrimitiveError, ValueError):
+            curve = None
+        if curve is None:
+            QMessageBox.information(
+                self,
+                "Anchors and handles",
+                "The cap's outline is not known yet (a footprint outline needs the shape "
+                "placed first).",
+            )
+            self.refresh()
+            return False
+        return self.set_crown_shape({"kind": "curve", "curve": curve.model_dump(mode="json")})
+
+    def _cap_curve_edited(self, path: Any) -> None:
+        data = self._cap_data()
+        if data is None or data.get("kind") != "curve":
+            return
+        # A refused outline (not round the meeting point) shows the stored one again.
+        self.set_crown_shape({"kind": "curve", "curve": CurveSpec.of(path).model_dump(mode="json")})
 
     def _choose_cap_outline(self) -> bool:
         path, _ = QFileDialog.getOpenFileName(
@@ -3543,14 +4033,96 @@ class ShapesPanel(QWidget):
         """Set the relative widths of the gores or panels (empty: all equal)."""
         return self.set_value(("panel_widths",), [float(w) for w in widths])
 
-    def set_splits(self, fractions: list[float]) -> bool:
-        """Set the horizontal splits (fractions of the profile, sorted here)."""
-        return self.set_value(("splits",), sorted(round(float(f), 4) for f in fractions))
+    def set_splits(self, fractions: list[float], lines: list[Any] | None = None) -> bool:
+        """Set the horizontal splits (fractions of the profile) and the lines they follow
+        (None: as they are, a new split a circle), sorted together here (ADR-0070)."""
+        spec = self.spec()
+        if spec is None:
+            return False
+        if lines is None:
+            lines = [line.model_dump(mode="json") for line in spec.split_lines]
+        values = split_values(fractions, lines)
+        if not self.controller.edit("update_shape", spec.name, values):
+            self.refresh()
+            return False
+        return True
+
+    @staticmethod
+    def _split_kinds(spec: ShapeSpec) -> list[str]:
+        """The line kind of every split (circles unless set)."""
+        lines = spec.split_lines
+        return [lines[i].kind if i < len(lines) else "circle" for i in range(len(spec.splits))]
+
+    def set_split_line(self, row: int, kind: str, seams: list[float] | None = None) -> bool:
+        """Make split ``row`` follow a circle, the footprint or a custom line (seam
+        heights, fractions; default: the split's own fraction at every seam)."""
+        spec = self.spec()
+        if spec is None or not 0 <= row < len(spec.splits):
+            return False
+        lines: list[dict[str, Any]] = [
+            {
+                "kind": k,
+                "seams": list(spec.split_lines[i].seams) if i < len(spec.split_lines) else [],
+            }
+            for i, k in enumerate(self._split_kinds(spec))
+        ]
+        if kind == "custom":
+            current = lines[row]["seams"]
+            lines[row]["seams"] = seams or current or [float(spec.splits[row])] * piece_count(spec)
+        else:
+            lines[row]["seams"] = []
+        lines[row]["kind"] = kind
+        if lines == [line.model_dump(mode="json") for line in spec.split_lines]:
+            return False
+        ok = self.set_splits(list(spec.splits), lines)
+        if ok:
+            self.splits_table.setCurrentCell(row, 0)
+        return ok
+
+    def _fill_split_seams(self, spec: ShapeSpec | None) -> None:
+        """Show the selected custom split's seam heights (hidden for other lines)."""
+        row = self.splits_table.currentRow()
+        kinds = self._split_kinds(spec) if spec is not None else []
+        if spec is None or not 0 <= row < len(kinds) or kinds[row] != "custom":
+            custom = [i for i, k in enumerate(kinds) if k == "custom"]
+            row = custom[0] if custom else -1
+        show = spec is not None and row >= 0
+        self.split_seams_table.setVisible(show)
+        self.split_seams_label.setVisible(show)
+        if not show or spec is None:
+            return
+        self._split_seams_row = row
+        seams = spec.split_lines[row].seams
+        letters = [chr(ord("A") + i) for i in range(len(spec.splits) + 1)]
+        self.split_seams_label.setText(
+            f"Custom split {letters[row]}|{letters[row + 1]}: its height at every seam"
+        )
+        self.split_seams_table.blockSignals(True)
+        self.split_seams_table.setRowCount(len(seams))
+        self.split_seams_table.setVerticalHeaderLabels([f"seam {j + 1}" for j in range(len(seams))])
+        for j, f in enumerate(seams):
+            self.split_seams_table.setItem(j, 0, QTableWidgetItem(f"{100.0 * f:.1f}"))
+        self.split_seams_table.blockSignals(False)
+
+    def _split_seam_edited(self, item: QTableWidgetItem) -> None:
+        spec = self.spec()
+        row = getattr(self, "_split_seams_row", -1)
+        if spec is None or not 0 <= row < len(spec.split_lines):
+            return
+        seams = list(spec.split_lines[row].seams)
+        try:
+            seams[item.row()] = float(item.text()) / 100.0
+        except (ValueError, IndexError) as exc:
+            self.controller.editRejected.emit(f"seam {item.row() + 1}: {exc}")
+            self._fill_layout(spec)
+            return
+        if not self.set_split_line(row, "custom", seams):
+            self._fill_layout(spec)
 
     def add_split(self) -> bool:
         """Add a horizontal split in the middle of the tallest tier."""
         spec = self.spec()
-        if spec is None or isinstance(spec, MeshShape):
+        if spec is None:
             return False
         edges = [0.0, *spec.splits, 1.0]
         gaps = [b - a for a, b in zip(edges, edges[1:], strict=False)]
@@ -3580,9 +4152,14 @@ class ShapesPanel(QWidget):
             self._fill_layout(spec)
 
     def _splits_in_metres(self, spec: ShapeSpec) -> bool:
-        """Whether the splits table shows metres along the skin (the units preference;
-        a mesh shape has no splits)."""
-        return self.controller.position_units == "metres" and not isinstance(spec, MeshShape)
+        """Whether the splits table shows metres along the skin (the units preference; a
+        mesh shape's splits are always shares of its height, ADR-0069, and splits that are
+        not all circles shares of the seams, ADR-0070)."""
+        return (
+            self.controller.position_units == "metres"
+            and not isinstance(spec, MeshShape)
+            and all(k == "circle" for k in self._split_kinds(spec))
+        )
 
     def _split_edited(self, item: QTableWidgetItem) -> None:
         spec = self.spec()
@@ -3611,12 +4188,7 @@ class ShapesPanel(QWidget):
         spec = self.spec()
         if spec is None:
             return False
-        hole = {
-            "gore": spec.placement.gore,
-            "tape_position": spec.placement.tape_position,
-            "across": spec.placement.across,
-            "radius": 0.1,
-        }
+        hole = {"across": 0.0, "up": 0.0, "radius": 0.1}
         return self.set_value(("feed_holes",), [*self._holes(), hole])
 
     def move_holes_clear(self) -> list[str] | None:
@@ -3655,34 +4227,27 @@ class ShapesPanel(QWidget):
         if rows:
             self.remove_feed_hole(rows[0].row())
 
+    def _hole_where(self, spec: ShapeSpec, hole: FeedHole, surface: Any) -> str:
+        """Where a feed hole lands on the envelope: its gore and panel row (balloon
+        positions) or tape position, for the holes table."""
+        s, theta = hole_position(spec.placement, hole, surface)
+        g = float(surface.gore_position(np.array([theta]))[0])
+        gore = int(math.floor(g)) % surface.gore_count + 1
+        if self.controller.position_units == "balloon":
+            try:
+                b = balloon_position(surface, gore, g - math.floor(g) - 0.5, s)
+            except ValueError:
+                return f"gore {gore}, off the envelope"
+            return f"gore {gore}, {format_row_position(b.row, b.row_fraction)}"
+        return f"gore {gore}, {s:.3f} m up the tape"
+
     def _hole_edited(self, item: QTableWidgetItem) -> None:
         holes = self._holes()
-        if item.row() >= len(holes):
+        if item.row() >= len(holes) or item.column() > 2:
             return
-        hole = holes[item.row()]
-        surface = self.controller.envelope_surface()
-        balloon = self.controller.position_units == "balloon"
-        column = item.column()
-        key = ("gore", "tape_position", "across", "radius")[column]
-        text = item.text()
+        key = ("across", "up", "radius")[item.column()]
         try:
-            if key == "gore":
-                hole["gore"] = int(text)
-            elif key == "radius":
-                hole["radius"] = float(text)
-            elif key == "tape_position" and balloon and surface is not None:
-                row, fraction = parse_row_position(text)
-                hole["tape_position"] = tape_at(surface, row, fraction)
-            elif key == "tape_position":
-                hole["tape_position"] = float(text)
-            elif balloon and surface is not None:
-                hole["across"] = float(text) - 0.5
-                if not -0.5 <= hole["across"] <= 0.5:
-                    raise ValueError("across a gore is between 0 (one seam) and 1 (the other)")
-            elif surface is not None:
-                hole["across"] = across_from_metres(surface, float(text), hole["tape_position"])
-            else:
-                hole["across"] = float(text)
+            holes[item.row()][key] = float(item.text())
         except ValueError as exc:
             self.controller.editRejected.emit(f"feed hole {item.row() + 1}: {exc}")
             self._update_form(self.spec())
@@ -3721,8 +4286,13 @@ class ShapesPanel(QWidget):
         spec = self.spec()
         if not isinstance(spec, RevolvedShape):
             return
-        splits = move_split(spec.splits, index, split_fraction_at(spec, rho, zeta))
-        if not self.set_value(("splits",), splits):
+        # Let go near a concave part's start, sharpest point or end: exactly there.
+        fraction = snap_split_fraction(spec, split_fraction_at(spec, rho, zeta))
+        splits = move_split(spec.splits, index, fraction)
+        values = moved_split_values(spec, index, splits)
+        if values["splits"] == list(spec.splits) or not self.controller.edit(
+            "update_shape", spec.name, values
+        ):
             self._update_form(self.spec())
 
     def _insert_profile_at(self, rho: float, zeta: float) -> None:

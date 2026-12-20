@@ -25,6 +25,12 @@ placement or use more panels). A moved meeting point (``seam_centre``, ADR-0052)
 the half-planes, the pole and the cap about the line parallel to the axis through it
 instead, so the panels meet where that line leaves the mesh.
 
+Horizontal splits (ADR-0069): the skin is also cut by planes square to the axis at
+heights :math:`h_i = f_i H` above the base point, :math:`H` the height of the pole, each
+above the footprint and below the cap; every tier's panel is then a disc bounded by its
+bottom (the footprint, or the split below), its two seams and its top (the split above,
+the cap circle or the pole), flattened alike.
+
 Flattening
 ----------
 Each panel is flattened by least-squares conformal maps [Levy]_ followed by
@@ -423,7 +429,9 @@ def _arap(
 class _Panel:
     """One flattened panel: 3D triangles, flat coordinates and its boundary runs.
 
-    ``top`` runs from the top of the right seam to the top of the left one (the pole alone
+    ``rim`` runs along the bottom, from the left seam to the right one (the footprint, or a
+    horizontal split above the rim tier); ``top`` runs from the top of the right seam to
+    the top of the left one (a split, or at the top tier the cap circle, or the pole alone
     without a cap); ``glob`` maps the panel's vertices to the skin's. The cap is a
     ``_Panel`` too, with only a ``top``: its closed loop.
     """
@@ -438,6 +446,10 @@ class _Panel:
     phi_b: float
     top: list[int] = field(default_factory=list)
     glob: IntArray = field(default_factory=lambda: np.zeros(0, dtype=np.int64))
+    #: Tier from the rim (0: its ``rim`` run is the footprint; above: the split below it,
+    #: sewn to the top of the piece of the same index beneath) and index round the axis.
+    tier: int = 0
+    index: int = 0
 
     def arc(self, run: list[int], world: bool) -> FloatArray:
         p = self.x[run] if world else self.flat[run]
@@ -500,6 +512,39 @@ class _MeshSkin:
     #: The crown outline the cap was cut with (ADR-0054; None: a circle).
     crown_outline: Any = None
     cap_floor: float = 0.0
+    #: Heights of the horizontal splits along the axis above the base point, m (ADR-0069).
+    heights: tuple[float, ...] = ()
+    #: The placement's base point (heights are measured along the axis from it), m.
+    origin: FloatArray = field(default_factory=lambda: np.zeros(3))
+    #: Every split's level function, positive above it (ADR-0070; empty: planes at
+    #: ``heights``).
+    split_fields: tuple[Any, ...] = ()
+
+    @property
+    def m(self) -> int:
+        """Panels round the axis."""
+        return int(self.shape.panels)
+
+    @property
+    def tiers(self) -> int:
+        """Tiers of panels from the rim (one more than the splits)."""
+        return len(self.heights) + 1
+
+    def piece(self, tier: int, index: int) -> _Panel:
+        """The panel of ``tier`` (0 at the rim) at ``index`` round the axis."""
+        return self.panels[tier * self.m + index % self.m]
+
+    def tier_of(self, points: FloatArray) -> IntArray:
+        """Tier of points by their height along the axis (0 at the rim)."""
+        pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
+        if self.split_fields:
+            tiers: IntArray = np.zeros(len(pts), dtype=np.int64)
+            for f in self.split_fields:
+                tiers += (f(pts) > 0.0).astype(np.int64)
+            return tiers
+        z = (pts - self.origin) @ self.axis
+        out: IntArray = np.searchsorted(np.asarray(self.heights), z, side="right").astype(np.int64)
+        return out
 
     @property
     def equal(self) -> bool:
@@ -524,16 +569,18 @@ class _MeshSkin:
         )
 
     def seam_length(self, j: int) -> float:
-        p = self.panels[j % len(self.panels)]
-        return float(p.arc(p.left, True)[-1])
+        """Length of seam ``j`` from the rim to the top, through every tier, m."""
+        return float(
+            sum(self.piece(i, j).arc(self.piece(i, j).left, True)[-1] for i in range(self.tiers))
+        )
 
     def panel_of(self, phi: float) -> int:
-        m = len(self.panels)
+        m = self.m
         start = self.panels[0].phi_a
         rel = (phi - start) % (2 * math.pi)
         if self.equal:
             return int(rel // (2 * math.pi / m)) % m
-        ends = np.array([p.phi_b - start for p in self.panels])
+        ends = np.array([p.phi_b - start for p in self.panels[:m]])
         return min(int(np.searchsorted(ends, rel, side="right")), m - 1)
 
     def rim_flat(self, k: int, phi: FloatArray) -> FloatArray:
@@ -554,7 +601,7 @@ class _MeshSkin:
             return ()
         local = {int(g): i for i, g in enumerate(cap.glob)}
         out = []
-        for p in self.panels:
+        for p in self.panels[-self.m :]:  # the top tier's panels meet the cap
             xy = cap.flat[local[int(p.glob[p.top[-1]])]]
             out.append((float(xy[0]), float(xy[1])))
         return tuple(out)
@@ -672,6 +719,106 @@ def build_mesh_skin(
         )
         cap_tri = cap_tri[np.asarray(parents, dtype=np.int64)]
 
+    # Horizontal splits (ADR-0069): planes square to the axis at fractions of the height of
+    # the top (where the axis leaves the mesh) above the base point; or (ADR-0070) lines at
+    # fractions of the height above the rim at every angle round the seam line, the same
+    # fraction all round (``footprint``) or one per seam joined smoothly (``custom``).
+    heights: list[float] = []
+    fields: list[Any] = []
+    if shape.splits:
+        from envelopelab.features.primitives import split_line, split_shares
+
+        z = (x - base) @ axis
+        top_z = float(z[pole_index])
+        rim_ids = list(rim0)
+        rim_z = float(z[rim_ids].max())
+        if rc > 0.0:
+            cap_edge = _boundary_loops(tri[cap_tri])
+            ceiling = float(z[cap_edge[0]].min()) if cap_edge else top_z
+        else:
+            ceiling = top_z
+        margin = 0.01 * top_z
+        heights = [float(f) * top_z for f in shape.splits]
+        rim_rel = x[rim_ids] - centre
+        rim_ang = np.arctan2(rim_rel @ b2, rim_rel @ b1)
+        order = np.argsort(rim_ang)
+        rim_ang, rim_h = rim_ang[order], z[rim_ids][order]
+
+        def rim_height(ang: FloatArray) -> FloatArray:
+            out: FloatArray = np.interp(ang, rim_ang, rim_h, period=2.0 * math.pi)
+            return out
+
+        def level(i: int) -> Any:
+            if split_line(shape, i).kind == "circle":
+                h = heights[i]
+                return lambda p: (np.asarray(p, float).reshape(-1, 3) - base) @ axis - h
+
+            def f(p: FloatArray) -> FloatArray:
+                q = np.asarray(p, float).reshape(-1, 3)
+                rel = q - centre
+                ang = np.arctan2(rel @ b2, rel @ b1)
+                lo = rim_height(ang)
+                out: FloatArray = (q - base) @ axis - (
+                    lo + split_shares(shape, i, ang) * (top_z - lo)
+                )
+                return out
+
+            return f
+
+        fields = [level(i) for i in range(len(shape.splits))]
+        # Each split above the footprint and below the cap (or the top) all round, and
+        # above the split below it.
+        ring = np.linspace(-math.pi, math.pi, 721, endpoint=False)
+        lo_ring = rim_height(ring)
+        level_ring = [
+            np.full(len(ring), heights[i])
+            if split_line(shape, i).kind == "circle"
+            else lo_ring + split_shares(shape, i, ring) * (top_z - lo_ring)
+            for i in range(len(heights))
+        ]
+        below = np.full(len(ring), rim_z) if split_line(shape, 0).kind == "circle" else lo_ring
+        bad = (
+            float(np.min(level_ring[0] - below)) <= margin
+            or float(np.max(level_ring[-1])) >= ceiling - margin
+        )
+        bad = bad or any(
+            float(np.min(b - a)) <= margin for a, b in zip(level_ring, level_ring[1:], strict=False)
+        )
+        if bad:
+            if all(split_line(shape, i).kind == "circle" for i in range(len(heights))):
+                lo = 100.0 * (rim_z + margin) / top_z
+                hi = 100.0 * (ceiling - margin) / top_z
+                raise FeatureBuildError(
+                    f"{name}: horizontal splits must lie above the footprint and below the "
+                    f"{'cap' if rc > 0.0 else 'top'}: between {lo:.0f}% and {hi:.0f}% of the "
+                    "shape's height"
+                )
+            raise FeatureBuildError(
+                f"{name}: horizontal splits must lie above the footprint, apart, and below "
+                f"the {'cap' if rc > 0.0 else 'top'} all round the shape; move them apart "
+                "where they meet"
+            )
+        for f in fields:
+
+            def crossing(a: FloatArray, b: FloatArray, s0: FloatArray, f: Any = f) -> FloatArray:
+                """The split's crossing of edges ``ab``, by bisection (it is not a plane)."""
+                lo, hi = np.zeros(len(a)), np.ones(len(a))
+                fa = f(a) > 0.0
+                for _ in range(50):
+                    mid = 0.5 * (lo + hi)
+                    same = (f(a + mid[:, None] * (b - a)) > 0.0) == fa
+                    lo = np.where(same, mid, lo)
+                    hi = np.where(same, hi, mid)
+                out: FloatArray = a + (0.5 * (lo + hi))[:, None] * (b - a)
+                return out
+
+            parents = []
+            planar = split_line(shape, fields.index(f)).kind == "circle"
+            x, tri = _cut(
+                x, tri, f(x), "both", tol, point=None if planar else crossing, parents=parents
+            )
+            cap_tri = cap_tri[np.asarray(parents, dtype=np.int64)]
+
     rim = _boundary_loops(tri)[0]
     rel = x - centre
     phi = np.arctan2(rel @ b2, rel @ b1)
@@ -682,6 +829,10 @@ def build_mesh_skin(
         rim = rim[::-1]
     skin = _MeshSkin(shape, surface, centre, axis, b1, b2, x, tri, rim, phi[rim])
     skin.cap_mask = cap_tri
+    skin.heights = tuple(heights)
+    if any(split_line_kind != "circle" for split_line_kind in _kinds(shape)):
+        skin.split_fields = tuple(fields)
+    skin.origin = np.asarray(base, dtype=np.float64)
     if rc > 0.0 and shape.crown is not None:
         skin.crown_outline = outline
     # The panels end on the cap circle, or at the pole without a cap.
@@ -696,7 +847,7 @@ def build_mesh_skin(
         on_top[cap_loop[0]] = True
     else:
         on_top[pole_index] = True
-    # Assign the other triangles to panels by centroid angle.
+    # Assign the other triangles to panels by centroid angle, and to tiers by height.
     cen = x[tri].mean(axis=1) - centre
     cphi = np.mod(np.arctan2(cen @ b2, cen @ b1) - seams[0], 2 * math.pi)
     if shape.panel_widths:
@@ -704,96 +855,153 @@ def build_mesh_skin(
     else:
         which = np.minimum((cphi // (2 * math.pi / m)).astype(int), m - 1)
     which[cap_tri] = -1
+    tier = skin.tier_of(x[tri].mean(axis=1))
     on_rim = np.zeros(len(x), dtype=bool)
     on_rim[rim] = True
-    for k in range(m):
-        sel = tri[which == k]
-        if not len(sel):
-            raise FeatureBuildError(f"{name}: panel {k + 1} is empty; use fewer panels")
-        used = np.unique(sel)
-        remap = np.full(len(x), -1, dtype=np.int64)
-        remap[used] = np.arange(len(used))
-        pt = remap[sel]
-        px = x[used]
-        loops = _boundary_loops(pt)
-        if len(loops) != 1:
-            raise FeatureBuildError(
-                f"{name}: panel {k + 1} is not a disc; the shape's axis must pass through its "
-                "top (lean the placement) or use more panels"
+    on_split = [np.abs(f(x)) <= 1e-7 * scale for f in fields]
+    letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    for i in range(len(heights) + 1):
+        bottom_mask = on_rim if i == 0 else on_split[i - 1]
+        top_mask = on_top if i == len(heights) else on_split[i]
+        for k in range(m):
+            what = f"panel {k + 1}{letters[i] if heights else ''}"
+            sel = tri[(which == k) & (tier == i)]
+            if not len(sel):
+                raise FeatureBuildError(f"{name}: {what} is empty; use fewer panels or splits")
+            skin.panels.append(
+                _extract_panel(
+                    name,
+                    what,
+                    x,
+                    sel,
+                    bottom_mask,
+                    top_mask,
+                    centre,
+                    b1,
+                    b2,
+                    seams,
+                    full,
+                    k,
+                    i,
+                    scale,
+                    first_tier=i == 0,
+                    uneven=bool(shape.panel_widths),
+                )
             )
-        loop = loops[0]
-        rel = px - centre
-        fa = rel @ (-math.sin(seams[k]) * b1 + math.cos(seams[k]) * b2)
-        fb_phi = seams[(k + 1) % m]
-        fb = rel @ (-math.sin(fb_phi) * b1 + math.cos(fb_phi) * b2)
-        rimmed = on_rim[used]
-        topped = on_top[used]
-        seam_tol = 1e-7 * scale
-        # Orient the loop with the rim running in increasing angle, then split it. The
-        # loop is first rotated to start where the rim does, so the rim is one run.
-        if sum(1 for v in loop if rimmed[v]) < 2:
-            raise FeatureBuildError(f"{name}: panel {k + 1} does not reach the footprint")
-        for _ in range(2):
-            start = next(i for i, v in enumerate(loop) if rimmed[v] and not rimmed[loop[i - 1]])
-            loop = loop[start:] + loop[:start]
-            lr = [v for v in loop if rimmed[v]]
-            ang = np.unwrap(np.arctan2(rel[lr] @ b2, rel[lr] @ b1))
-            if ang[-1] > ang[0]:
-                break
-            loop = loop[::-1]
-        n_rim = next(i for i, v in enumerate(loop) if not rimmed[v])
-        rim_run = loop[:n_rim]
-        rest = loop[n_rim:]
-        on_b = (np.abs(fb) < seam_tol) & (
-            rel @ (math.cos(fb_phi) * b1 + math.sin(fb_phi) * b2) >= -seam_tol
-        )
-        on_a = (np.abs(fa) < seam_tol) & (
-            rel @ (math.cos(seams[k]) * b1 + math.sin(seams[k]) * b2) >= -seam_tol
-        )
-        # The rest runs up seam b to the top (pole or cap circle), across the top and back
-        # down seam a.
-        at_top = [i for i, v in enumerate(rest) if topped[v]]
-        if not at_top:
-            raise FeatureBuildError(f"{name}: the shape's axis does not leave the mesh at its top")
-        i0, i1 = at_top[0], at_top[-1]
-        if (
-            at_top != list(range(i0, i1 + 1))
-            or not all(on_b[v] for v in rest[: i0 + 1])
-            or not all(on_a[v] for v in rest[i1:])
-        ):
-            raise FeatureBuildError(
-                f"{name}: panel {k + 1} is bounded by more than the footprint, two seams and "
-                "the top; the shape's axis must pass through its top"
-            )
-        right = [rim_run[-1], *rest[: i0 + 1]]
-        top = rest[i0 : i1 + 1]
-        left = [rim_run[0], *rest[i1:][::-1]]
-        flat = _flatten(name, f"panel {k + 1}", px, pt, loop, (rim_run, right, top, left))
-        # Rim at the bottom.
-        chord = flat[rim_run[-1]] - flat[rim_run[0]]
-        c, s = chord / np.linalg.norm(chord)
-        rot = np.array([[c, s], [-s, c]])
-        flat = flat @ rot.T
-        flat -= np.array([flat[rim_run].mean(axis=0)[0], flat[rim_run][:, 1].min()])
-        skin.panels.append(
-            _Panel(
-                px,
-                pt,
-                flat,
-                rim_run,
-                right,
-                left,
-                float(seams[k]),
-                float(full[k + 1]) if shape.panel_widths else float(seams[k]) + 2 * math.pi / m,
-                top=top,
-                glob=used,
-            )
-        )
     skin.pole = x[pole_index]
     if rc > 0.0:
-        skin.cap = _flatten_cap(name, x, tri[cap_tri], centre, b1, b2, axis, skin.panels[0])
+        skin.cap = _flatten_cap(name, x, tri[cap_tri], centre, b1, b2, axis, skin.panels[-m])
         skin.cap_floor = float(((x[on_top] - base) @ axis).min())
     return skin
+
+
+def _kinds(shape: FreeformShape) -> list[str]:
+    """The kind of every split's line (a circle unless set, ADR-0070)."""
+    from envelopelab.features.primitives import split_line
+
+    return [split_line(shape, i).kind for i in range(len(shape.splits))]
+
+
+def _extract_panel(
+    name: str,
+    what: str,
+    x: FloatArray,
+    sel: IntArray,
+    bottom_mask: np.ndarray,
+    top_mask: np.ndarray,
+    centre: FloatArray,
+    b1: FloatArray,
+    b2: FloatArray,
+    seams: FloatArray,
+    full: FloatArray,
+    k: int,
+    tier: int,
+    scale: float,
+    first_tier: bool,
+    uneven: bool,
+) -> _Panel:
+    """Cut out, check and flatten one panel: a disc bounded by its bottom (the footprint
+    or a split), its two seams and its top (a split, the cap circle or the pole)."""
+    shape_m = len(seams)
+    used = np.unique(sel)
+    remap = np.full(len(x), -1, dtype=np.int64)
+    remap[used] = np.arange(len(used))
+    pt = remap[sel]
+    px = x[used]
+    loops = _boundary_loops(pt)
+    if len(loops) != 1:
+        raise FeatureBuildError(
+            f"{name}: {what} is not a disc; the shape's axis must pass through its top (lean "
+            "the placement) or use more panels"
+        )
+    loop = loops[0]
+    rel = px - centre
+    fa = rel @ (-math.sin(seams[k]) * b1 + math.cos(seams[k]) * b2)
+    fb_phi = seams[(k + 1) % shape_m]
+    fb = rel @ (-math.sin(fb_phi) * b1 + math.cos(fb_phi) * b2)
+    bottomed = bottom_mask[used]
+    topped = top_mask[used]
+    seam_tol = 1e-7 * scale
+    where = "the footprint" if first_tier else "the split below it"
+    # Orient the loop with the bottom running in increasing angle, then split it. The loop
+    # is first rotated to start where the bottom does, so the bottom is one run.
+    if sum(1 for v in loop if bottomed[v]) < 2:
+        raise FeatureBuildError(f"{name}: {what} does not reach {where}")
+    for _ in range(2):
+        start = next(i for i, v in enumerate(loop) if bottomed[v] and not bottomed[loop[i - 1]])
+        loop = loop[start:] + loop[:start]
+        lr = [v for v in loop if bottomed[v]]
+        ang = np.unwrap(np.arctan2(rel[lr] @ b2, rel[lr] @ b1))
+        if ang[-1] > ang[0]:
+            break
+        loop = loop[::-1]
+    n_bottom = next(i for i, v in enumerate(loop) if not bottomed[v])
+    bottom_run = loop[:n_bottom]
+    rest = loop[n_bottom:]
+    on_b = (np.abs(fb) < seam_tol) & (
+        rel @ (math.cos(fb_phi) * b1 + math.sin(fb_phi) * b2) >= -seam_tol
+    )
+    on_a = (np.abs(fa) < seam_tol) & (
+        rel @ (math.cos(seams[k]) * b1 + math.sin(seams[k]) * b2) >= -seam_tol
+    )
+    # The rest runs up seam b to the top, across the top and back down seam a.
+    at_top = [i for i, v in enumerate(rest) if topped[v]]
+    if not at_top:
+        raise FeatureBuildError(f"{name}: the shape's axis does not leave the mesh at its top")
+    i0, i1 = at_top[0], at_top[-1]
+    if (
+        at_top != list(range(i0, i1 + 1))
+        or not all(on_b[v] for v in rest[: i0 + 1])
+        or not all(on_a[v] for v in rest[i1:])
+    ):
+        raise FeatureBuildError(
+            f"{name}: {what} is bounded by more than its bottom, two seams and its top; the "
+            "shape's axis must pass through its top"
+        )
+    right = [bottom_run[-1], *rest[: i0 + 1]]
+    top = rest[i0 : i1 + 1]
+    left = [bottom_run[0], *rest[i1:][::-1]]
+    flat = _flatten(name, what, px, pt, loop, (bottom_run, right, top, left))
+    # Bottom at the bottom.
+    chord = flat[bottom_run[-1]] - flat[bottom_run[0]]
+    c, s = chord / np.linalg.norm(chord)
+    rot = np.array([[c, s], [-s, c]])
+    flat = flat @ rot.T
+    flat -= np.array([flat[bottom_run].mean(axis=0)[0], flat[bottom_run][:, 1].min()])
+    return _Panel(
+        px,
+        pt,
+        flat,
+        bottom_run,
+        right,
+        left,
+        float(seams[k]),
+        float(full[k + 1]) if uneven else float(seams[k]) + 2 * math.pi / shape_m,
+        top=top,
+        glob=used,
+        tier=tier,
+        index=k,
+    )
 
 
 def _cut_cap(
@@ -947,7 +1155,7 @@ class _MeshFactory:
         from envelopelab.features.primitives import _from_chart, _to_host_frame
 
         design, skin = self.design, self.skin
-        m = len(skin.panels)
+        m, tiers = skin.m, skin.tiers
         start = skin.panels[0].phi_a
         # Where each panel starts and ends round the axis from the first seam, rad (equal
         # panels keep the arithmetic of a whole number of widths).
@@ -955,8 +1163,8 @@ class _MeshFactory:
             width = 2 * math.pi / m
             a_rel, b_rel = width * np.arange(m), width * np.arange(1, m + 1)
         else:
-            a_rel = np.array([p.phi_a - start for p in skin.panels])
-            b_rel = np.array([p.phi_b - start for p in skin.panels])
+            a_rel = np.array([p.phi_a - start for p in skin.panels[:m]])
+            b_rel = np.array([p.phi_b - start for p in skin.panels[:m]])
         world = _from_chart(design, rim_chart)
         phi_rel = np.mod(skin.phi_of(world) - start, 2 * math.pi)
         notes: list[str] = []
@@ -969,16 +1177,27 @@ class _MeshFactory:
         for j, k in enumerate(seam_node):
             phi_rel[k] = a_rel[j]
         seam_set = set(seam_node)
-        # Shared seam nodes: 3D points along each seam at about the mesh size.
-        seam_frac = []
-        for j in range(m):
-            length = skin.seam_length(j)
-            count = max(2, int(math.ceil(length / size)))
-            seam_frac.append(np.linspace(0.0, 1.0, count + 1))
-        top_frac = []
-        for panel in skin.panels:
-            length = float(panel.arc(panel.top, True)[-1])
-            top_frac.append(np.linspace(0.0, 1.0, max(1, int(math.ceil(length / size))) + 1))
+
+        def fractions(length: float) -> FloatArray:
+            return np.linspace(0.0, 1.0, max(1, int(math.ceil(length / size))) + 1)
+
+        # Shared nodes along every tier's piece of every seam (seam j is the left side of
+        # panel j), and along every top: a horizontal split (fractions from its left end,
+        # shared with the bottom of the piece above) or the cap circle.
+        seam_frac = [
+            [
+                fractions(float(skin.piece(i, j).arc(skin.piece(i, j).left, True)[-1]))
+                for j in range(m)
+            ]
+            for i in range(tiers)
+        ]
+        top_frac = [
+            [
+                fractions(float(skin.piece(i, k).arc(skin.piece(i, k).top, True)[-1]))
+                for k in range(m)
+            ]
+            for i in range(tiers)
+        ]
         keys: dict[tuple[Any, ...], int] = {}
         positions: list[FloatArray] = []
         tris, rests, grains = [], [], []
@@ -990,72 +1209,126 @@ class _MeshFactory:
                 positions.append(p)
             return keys[key]
 
-        for k, panel in enumerate(skin.panels):
-            j_b = (k + 1) % m
-            inner = sorted(
-                (
-                    i
-                    for i in range(len(rim_chart))
-                    if i not in seam_set and a_rel[k] <= phi_rel[i] < b_rel[k]
-                ),
-                key=lambda i: float(phi_rel[i]),
-            )
-            rim_ids = [seam_node[k], *inner, seam_node[j_b]]
-            rim_phi = np.array([start + phi_rel[i] for i in rim_ids])
-            rim_phi[0], rim_phi[-1] = panel.phi_a, panel.phi_b
-            rim_flat = skin.rim_flat(k, rim_phi)
-            rim_flat[0], rim_flat[-1] = panel.flat[panel.rim[0]], panel.flat[panel.rim[-1]]
-            entries: list[tuple[tuple[Any, ...], FloatArray, FloatArray]] = []
-            for i, fxy in zip(rim_ids, rim_flat, strict=True):
-                entries.append((("rim", i), fxy, world[i]))
-            fr_b = seam_frac[j_b][1:-1]
-            pb = panel.run_flat_at(panel.right, fr_b)
-            wb = skin.panels[j_b].run_world_at(skin.panels[j_b].left, fr_b)
-            entries += [(("seam", j_b, q), pb[q - 1], wb[q - 1]) for q in range(1, len(fr_b) + 1)]
-            if skin.cap is None:
-                entries.append((("apex",), panel.flat[panel.right[-1]], skin.pole))
-            else:
-                # Corners at the tops of both seams and the cap circle between them.
-                g = top_frac[k][1:-1]
-                pt_ = panel.run_flat_at(panel.top, g)
-                wt = panel.run_world_at(panel.top, g)
-                entries.append((("corner", j_b), panel.flat[panel.top[0]], panel.x[panel.top[0]]))
-                entries += [(("top", k, q), pt_[q - 1], wt[q - 1]) for q in range(1, len(g) + 1)]
-                entries.append((("corner", k), panel.flat[panel.top[-1]], panel.x[panel.top[-1]]))
-            fr_a = seam_frac[k][1:-1]
-            pa = panel.run_flat_at(panel.left, fr_a)
-            wa = panel.run_world_at(panel.left, fr_a)
-            entries += [
-                (("seam", k, q), pa[q - 1], wa[q - 1]) for q in reversed(range(1, len(fr_a) + 1))
-            ]
-            flat_b = np.array([e[1] for e in entries])
-            xy, tri = _mesh_disc(flat_b, size)
-            dist, hit = cKDTree(xy).query(flat_b)
-            if np.any(dist > 1e-6 * max(1.0, float(np.ptp(flat_b)))) or len(
-                set(hit.tolist())
-            ) != len(hit):
-                raise FeatureBuildError(
-                    f"{design.primitive.name}: panel {k + 1} boundary was not kept"
-                )
-            local = np.full(len(xy), -1, dtype=np.int64)
-            for (key, _, p), h in zip(entries, hit, strict=True):
-                local[h] = node(key, p)
-            free = np.flatnonzero(local < 0)
-            if len(free):
-                local[free] = len(positions) + np.arange(len(free))
-                positions.extend(panel.to_world(xy[free]))
-            tris.append(local[tri])
-            rests.append(xy[tri])
-            grains.append(np.tile([0.0, 1.0], (len(tri), 1)))
-            chain = [keys[("rim", seam_node[j_b])]]
-            chain += [keys[("seam", j_b, q)] for q in range(1, len(fr_b) + 1)]
-            chain.append(keys[("apex",) if skin.cap is None else ("corner", j_b)])
-            seam_edges[f"{design.primitive.name}:seam {j_b + 1}"] = np.column_stack(
+        for i in range(tiers):
+            last = i == tiers - 1
+            for k in range(m):
+                panel = skin.piece(i, k)
+                j_b = (k + 1) % m
+                entries: list[tuple[tuple[Any, ...], FloatArray, FloatArray]] = []
+                if i == 0:
+                    inner = sorted(
+                        (
+                            q
+                            for q in range(len(rim_chart))
+                            if q not in seam_set and a_rel[k] <= phi_rel[q] < b_rel[k]
+                        ),
+                        key=lambda q: float(phi_rel[q]),
+                    )
+                    rim_ids = [seam_node[k], *inner, seam_node[j_b]]
+                    rim_phi = np.array([start + phi_rel[q] for q in rim_ids])
+                    rim_phi[0], rim_phi[-1] = panel.phi_a, panel.phi_b
+                    rim_flat = skin.rim_flat(k, rim_phi)
+                    rim_flat[0], rim_flat[-1] = panel.flat[panel.rim[0]], panel.flat[panel.rim[-1]]
+                    for q, fxy in zip(rim_ids, rim_flat, strict=True):
+                        entries.append((("rim", q), fxy, world[q]))
+                else:  # the split below: left to right, shared with the top below
+                    below = skin.piece(i - 1, k)
+                    g = top_frac[i - 1][k][1:-1]
+                    entries.append(
+                        (("corner", i - 1, k), panel.flat[panel.rim[0]], below.x[below.top[-1]])
+                    )
+                    pb_ = panel.run_flat_at(panel.rim, g)
+                    wb_ = below.run_world_at(below.top, 1.0 - g)
+                    entries += [
+                        (("split", i - 1, k, q), pb_[q - 1], wb_[q - 1])
+                        for q in range(1, len(g) + 1)
+                    ]
+                    entries.append(
+                        (("corner", i - 1, j_b), panel.flat[panel.rim[-1]], below.x[below.top[0]])
+                    )
+                fr_b = seam_frac[i][j_b][1:-1]
+                pb = panel.run_flat_at(panel.right, fr_b)
+                nb = skin.piece(i, j_b)
+                wb = nb.run_world_at(nb.left, fr_b)
+                entries += [
+                    (("seam", i, j_b, q), pb[q - 1], wb[q - 1]) for q in range(1, len(fr_b) + 1)
+                ]
+                if last and skin.cap is None:
+                    entries.append((("apex",), panel.flat[panel.right[-1]], skin.pole))
+                else:
+                    # The top: a split (or the cap circle) from right to left.
+                    g = top_frac[i][k][1:-1]
+                    top_key = ("cap", k) if last else ("split", i, k)
+                    corner = ("cap corner",) if last else ("corner", i)
+                    entries.append(
+                        ((*corner, j_b), panel.flat[panel.top[0]], panel.x[panel.top[0]])
+                    )
+                    if last:  # the cap's nodes run from the right as before
+                        pt_ = panel.run_flat_at(panel.top, g)
+                        wt = panel.run_world_at(panel.top, g)
+                        entries += [
+                            ((*top_key, q), pt_[q - 1], wt[q - 1]) for q in range(1, len(g) + 1)
+                        ]
+                    else:  # a split's nodes are numbered from its left end
+                        pt_ = panel.run_flat_at(panel.top, 1.0 - g)
+                        wt = panel.run_world_at(panel.top, 1.0 - g)
+                        entries += [
+                            ((*top_key, q), pt_[q - 1], wt[q - 1])
+                            for q in reversed(range(1, len(g) + 1))
+                        ]
+                    entries.append(
+                        ((*corner, k), panel.flat[panel.top[-1]], panel.x[panel.top[-1]])
+                    )
+                fr_a = seam_frac[i][k][1:-1]
+                pa = panel.run_flat_at(panel.left, fr_a)
+                wa = panel.run_world_at(panel.left, fr_a)
+                entries += [
+                    (("seam", i, k, q), pa[q - 1], wa[q - 1])
+                    for q in reversed(range(1, len(fr_a) + 1))
+                ]
+                flat_b = np.array([e[1] for e in entries])
+                xy, tri = _mesh_disc(flat_b, size)
+                dist, hit = cKDTree(xy).query(flat_b)
+                if np.any(dist > 1e-6 * max(1.0, float(np.ptp(flat_b)))) or len(
+                    set(hit.tolist())
+                ) != len(hit):
+                    raise FeatureBuildError(
+                        f"{design.primitive.name}: panel {k + 1} boundary was not kept"
+                    )
+                local = np.full(len(xy), -1, dtype=np.int64)
+                for (key, _, p), h in zip(entries, hit, strict=True):
+                    local[h] = node(key, p)
+                free = np.flatnonzero(local < 0)
+                if len(free):
+                    local[free] = len(positions) + np.arange(len(free))
+                    positions.extend(panel.to_world(xy[free]))
+                tris.append(local[tri])
+                rests.append(xy[tri])
+                grains.append(np.tile([0.0, 1.0], (len(tri), 1)))
+        # Every seam from the rim to the top through every tier.
+        for j in range(m):
+            chain = [keys[("rim", seam_node[j])]]
+            for i in range(tiers):
+                chain += [keys[("seam", i, j, q)] for q in range(1, len(seam_frac[i][j]) - 1)]
+                if i < tiers - 1:
+                    chain.append(keys[("corner", i, j)])
+            chain.append(keys[("apex",) if skin.cap is None else ("cap corner", j)])
+            seam_edges[f"{design.primitive.name}:seam {j + 1}"] = np.column_stack(
                 [chain[:-1], chain[1:]]
             )
+        # Every horizontal split, round the skin.
+        for i in range(tiers - 1):
+            ring = []
+            for k in range(m):
+                ring.append(keys[("corner", i, k)])
+                ring += [keys[("split", i, k, q)] for q in range(1, len(top_frac[i][k]) - 1)]
+            ids = np.array(ring, dtype=np.int64)
+            seam_edges[f"{design.primitive.name}:split {i + 1}"] = np.column_stack(
+                [ids, np.roll(ids, -1)]
+            )
         if skin.cap is not None:
-            self._cap(keys, positions, tris, rests, grains, seam_edges, top_frac, size)
-        rim_index = np.array([keys[("rim", i)] for i in range(len(rim_chart))], dtype=np.int64)
+            self._cap(keys, positions, tris, rests, grains, seam_edges, top_frac[-1], size)
+        rim_index = np.array([keys[("rim", q)] for q in range(len(rim_chart))], dtype=np.int64)
         return DesignedSkin(
             positions=_to_host_frame(design, np.array(positions)),
             triangles=np.concatenate(tris),
@@ -1081,7 +1354,7 @@ class _MeshFactory:
         skin = self.skin
         cap = skin.cap
         assert cap is not None
-        m = len(skin.panels)
+        m = skin.m
         # 3D arc length round the cap loop (closed), and where each seam's top is on it.
         loop = [*cap.top, cap.top[0]]
         arc = cap.arc(loop, True)
@@ -1090,13 +1363,13 @@ class _MeshFactory:
         flat_loop = cap.flat[loop]
         ring_keys: list[tuple[Any, ...]] = []
         ring_flat: list[FloatArray] = []
-        for k, panel in enumerate(skin.panels):
+        for k, panel in enumerate(skin.panels[-m:]):  # the top tier meets the cap
             s_a = where[int(panel.glob[panel.top[-1]])]  # top of seam k (left)
             s_b = where[int(panel.glob[panel.top[0]])]  # top of seam k + 1 (right)
             span = (s_b - s_a) % total if m > 1 else total
             g = top_frac[k][1:-1]
-            ring_keys.append(("corner", k))
-            ring_keys += [("top", k, q) for q in reversed(range(1, len(g) + 1))]
+            ring_keys.append(("cap corner", k))
+            ring_keys += [("cap", k, q) for q in reversed(range(1, len(g) + 1))]
             at = np.mod(s_a + (1.0 - np.concatenate([[1.0], g[::-1]])) * span, total)
             ring_flat += list(
                 np.column_stack([np.interp(at, arc, flat_loop[:, c]) for c in (0, 1)])

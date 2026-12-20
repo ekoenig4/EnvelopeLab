@@ -25,7 +25,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from envelopelab.assembly.mesh import start_gmsh
 from envelopelab.design.model import DesignDocument
+from envelopelab.export.scale_model import ScaleModel
 from envelopelab.project.dependencies import artifact_inputs
 from envelopelab.project.model import PROJECT_SUFFIX
 from envelopelab.project.recovery import (
@@ -91,6 +93,8 @@ class MainWindow(QMainWindow):
         interactive: bool = True,
     ) -> None:
         super().__init__()
+        # Gmsh starts here, on the main thread, so simulation threads never start it.
+        start_gmsh()
         self.settings = settings
         #: Splitter states to restore when a wide mode is left (None: not in one).
         self._before_wide: dict[str, QByteArray] | None = None
@@ -891,12 +895,106 @@ class MainWindow(QMainWindow):
             self.controller.editRejected.emit("a build pack needs a standard-gore design")
             return
         folder = str(self.settings.value("export/pack_folder", "") or "")
+        sheets: list[Any] = []
+
+        def full_size() -> list[Any] | None:
+            # Built once per dialog, when the scale model first needs them.
+            if not sheets:
+                sheets.extend(self.shapes.pack_sheets() or [])
+            return sheets or None
+
+        def fit(model: Any) -> float | None:
+            from envelopelab.export.scale_model import fit_scale
+
+            got = full_size()
+            return None if got is None else fit_scale(got, model)
+
+        def check(model: Any) -> list[str] | None:
+            from envelopelab.export.scale_model import oversize_pieces, tile_counts
+
+            got = full_size()
+            if got is None:
+                return None
+            if model.tile:  # each piece split across sheets, with how many (ADR-0073)
+                return [f"{k} ({n} sheets)" for k, n in tile_counts(got, model).items()]
+            return oversize_pieces(got, model)
+
+        def summary(model: Any) -> Any:
+            from envelopelab.export.scale_model import model_summary
+
+            out = self.controller.outputs
+            if out is None:
+                return None
+            return model_summary(out.volume, out.height, out.max_diameter, model)
+
         dialog = ExportPackDialog(
-            self, folder, self.prefs.print_roll_width, lift_settings=self.lift_chart_dialog
+            self,
+            folder,
+            self.prefs.print_roll_width,
+            lift_settings=self.lift_chart_dialog,
+            fit=fit,
+            check=check,
+            summary=summary,
         )
+        saved = self.settings.value("export/scale_model", {}) or {}
+        if isinstance(saved, dict):
+            dialog.set_model_state(saved)
         if dialog.exec():
             self.settings.setValue("export/pack_folder", str(dialog.path()))
-            self.export_build_pack(dialog.path(), dialog.include(), dialog.roll_width())
+            self.settings.setValue("export/scale_model", dialog.model_state())
+            model = dialog.scale_model()
+            if model is not None:
+                self.export_scale_model(dialog.path(), model, dialog.include())
+            else:
+                self.export_build_pack(dialog.path(), dialog.include(), dialog.roll_width())
+
+    def export_scale_model(
+        self, out_dir: str | Path, model: ScaleModel, include: frozenset[str] | None = None
+    ) -> Path | None:
+        """Write a 1:n scale model of the design and its shapes: every piece and document
+        at model size, each piece printed on one sheet of the model's paper
+        (:mod:`envelopelab.export.scale_model`); ``include`` chooses the documents
+        (default: all but the lift charts, which a model never has). The 3D views are the
+        3D view's (every object in every Shape state) scaled to the model, without the
+        analysis colourings (:func:`envelopelab.export.viewer.scale_scene`). Returns the
+        index (None when refused)."""
+        from envelopelab.export.build_pack import PackExtras
+        from envelopelab.export.documents import DOCUMENTS, provenance
+
+        session = self.controller.session
+        if session is None or session.design.gores is None:
+            return None
+        chosen = (frozenset(DOCUMENTS) if include is None else include) - {"lift_chart"}
+        scenes = self._view_scenes(chosen)
+        if scenes is None:
+            return None
+        extras = PackExtras(
+            include=chosen,
+            scene=scenes[0],
+            shape_scenes=scenes[1],
+            provenance=provenance(
+                session.content_hash(), session.path.name if session.path else ""
+            ),
+        )
+        return self.shapes.export_pack(
+            out_dir, extras, self.prefs.print_roll_width, scale_model=model
+        )
+
+    def _view_scenes(self, chosen: frozenset[str]) -> tuple[Any, dict[str, Any]] | None:
+        """The pack's 3D views taken from the 3D view (every object in every Shape state,
+        :mod:`envelopelab_app.pack_scene`): the main scene and one per special shape;
+        (None, {}) when the 3D view is not chosen, None when it cannot be built."""
+        from envelopelab_app.pack_scene import scene_from_view, shape_scenes_from_view
+
+        if "viewer" not in chosen:
+            return None, {}
+        # The view may never have been shown (or not since the last change): build its
+        # layers from the current state before taking the scene from it.
+        self.view3d.refresher.run()
+        scene = self.controller.attempt(scene_from_view, self.view3d)
+        if scene is None:
+            return None
+        return scene, self.controller.attempt(shape_scenes_from_view, self.view3d) or {}
 
     def export_build_pack(
         self,
@@ -919,27 +1017,20 @@ class MainWindow(QMainWindow):
         """
         from envelopelab.export.build_pack import PackExtras
         from envelopelab.export.documents import DOCUMENTS, provenance
-        from envelopelab_app.pack_scene import scene_from_view, shape_scenes_from_view, status_line
+        from envelopelab_app.pack_scene import status_line
 
         session = self.controller.session
         if session is None or session.design.gores is None:
             return None
         chosen = frozenset(DOCUMENTS) if include is None else include
-        scene = None
-        shape_scenes: dict[str, Any] = {}
-        if "viewer" in chosen:
-            # The view may never have been shown (or not since the last change): build its
-            # layers from the current state before taking the scene from it.
-            self.view3d.refresher.run()
-            scene = self.controller.attempt(scene_from_view, self.view3d)
-            shape_scenes = self.controller.attempt(shape_scenes_from_view, self.view3d) or {}
-            if scene is None:
-                return None
+        scenes = self._view_scenes(chosen)
+        if scenes is None:
+            return None
         extras = PackExtras(
             include=chosen,
             outputs=self.controller.outputs,
-            scene=scene,
-            shape_scenes=shape_scenes,
+            scene=scenes[0],
+            shape_scenes=scenes[1],
             provenance=provenance(
                 session.content_hash(), session.path.name if session.path else ""
             ),

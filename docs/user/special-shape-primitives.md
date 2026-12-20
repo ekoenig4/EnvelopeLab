@@ -81,6 +81,21 @@ in the editor next to them, and you can move the selected shape on either:
    direction in degrees), sizes in m,
    the number of skin gores or panels, match marks per piece, seam allowance and the
    skin fabric (by default the fabric of the envelope row the shape sits on).
+   When you change the envelope's gore count, size or profile, every shape, overlay and
+   symmetry axis keeps its place on the balloon: the same angle round it and the same
+   share of the tape from the mouth (ADR-0072). Its size, lean and feed holes stay as
+   they are. A shape centred on a gore may then land between gores; move it on if it
+   should be centred.
+   **Standardize panels in the build pack**: a shape on the curved envelope (an antenna,
+   say, even with no lean) has gores that are the same except where the rim crosses
+   them, because the envelope curves away under some of them, so a few panels are
+   slightly different (by up to a few cm at the rim, not elsewhere). Ticked, the build
+   pack cuts all those rim gores (and the mirror twin's) from **one template**, the
+   deepest, cut along all their outlines together, and gives each rim its own small
+   **rim page** (*mark only*): lay it on the cut piece, mark the piece's own rim and match
+   marks, and trim along its solid red line ([Exporting a build
+   pack](build-pack.md)). The shape and its simulation are not changed. A mirror twin
+   follows its shape (its box is greyed out).
    A mesh shape shows its **Size** instead (length up the tape, width across the gores
    and height above the base point, m). **Resize…** asks for a new size: with *Keep
    proportions* ticked, changing one size changes the others alike; untick it to stretch
@@ -106,13 +121,58 @@ in the editor next to them, and you can move the selected shape on either:
    them, about their middle, for example a bigger ball on top of a stalk. Horizontal
    splits are drawn as green lines with the tier letters between them: drag a split's
    dot along the outline to put the seam where you want it, such as at the neck between
-   a stalk and a ball. The base point stays on the base and a pointed tip stays on the
-   axis. Every drag is one undo step. The table below lists the same points (radius and
+   a stalk and a ball.
+
+   **Anchors and handles** (ADR-0077): click **Convert to anchors** (within a tolerance,
+   default 1 mm) to edit the profile as a few anchors with tangent handles instead of many
+   points, as in a vector drawing program. Square anchors are smooth, diamonds are
+   corners. Drag an anchor (its handles move with it; the **Soft radius** lets its
+   neighbours follow) or one of its round handles to shape the curve on that side; a
+   smooth anchor's other handle turns with it. Ctrl+click or drag a box to select several.
+   **Adding anchors**: double-click the outline where you want one, right-click it and
+   choose *Add anchor here*, or click **Add anchor** (in the middle of the span after the
+   selected anchor, or of the longest span); the curve keeps its shape. **Deleting
+   anchors**: select them and press Delete, right-click one and choose *Delete anchor*, or
+   click **Delete anchor**; the spans either side become one, fitted to the curve they
+   replace. Right-click an anchor to make it smooth, symmetric or a corner, or the outline
+   to make that span straight or curved. Under the editor: the anchor kind,
+   **Straight span** / **Curved span**, **Simplify** (fewer anchors within a tolerance),
+   **Scale** and **Rotate** (the selection or the whole profile) and the **Curvature
+   comb** (spikes show how sharply the outline bends, so a wiggle or a tight neck shows at
+   once). The base anchor stays on the base circle and a tip on the axis stays there.
+   Splits are dragged by their green dots on the left (mirror) side. **Back to points**
+   returns to editing points.
+
+   **Basic shapes** (ADR-0078): **Start from a shape…** (points) or **New from a shape…**
+   (anchors) replaces the profile with a **circle** (a ball: its diameter and the
+   opening's), an **ellipse** (an ellipsoid: width, height, opening), a **triangle** (a
+   cone: base diameter and height), a **rectangle** (a cylinder with a flat top) or a
+   **teardrop** (a ball drawn to a point at a height). **Shape the selection…** builds from
+   pieces: with **one anchor** selected, everything above it becomes a **ball** of a
+   diameter, an **ellipsoid**, a **cone** point or a **flat top** (a stalk with a ball:
+   start from a triangle, add an anchor where the stalk ends, put a ball on it); with
+   **two neighbouring anchors**, the span between them becomes a **straight line** or an
+   **arc** of a circle of a radius, bulging out or in (a waist). The dialog starts from the
+   shape's current sizes; every shape becomes ordinary anchors to keep editing, in one undo
+   step. A 32-point antenna profile becomes about 10 anchors.
+
+   **Concave parts** (ADR-0075): where the outline curves away from
+   the axis (a neck: the surface is saddle-shaped there and its gores are hard to sew) it
+   is drawn thick in amber, with diamonds at where the concave part starts, its sharpest
+   point and where it ends. The line under the editor sums each one up (from-to in % of
+   the profile, how far it bends, its tightest radius), and the table lists the three
+   points with their % of the profile, radius and height. Pick a row and click **Put a
+   split at the selected point** to move the nearest split exactly there (or add one);
+   a split dragged near a diamond snaps onto it. The base point stays on the base and a
+   pointed tip stays on the axis. Every drag is one undo step. The table below lists the same points (radius and
    height in m, base first, axis last) for typing exact values. **Feed holes & cap**: an optional feed hole in the envelope under the base
-   point, the cap, and *More feed holes*, extra holes inside the footprint (gore, tape
-   position from the mouth in m, position across the gore, radius in m). *Add feed
-   hole* puts one at the base point to edit; *Remove feed hole* deletes the selected
-   one. **Cap diameter** closes the top of a shape whose
+   point, the cap, and *More feed holes*, extra holes inside the footprint, placed from
+   the shape's base point so they move with the shape (ADR-0071): m round the envelope
+   (+ towards the next gore), m up the tape (− down) and the radius in m. The last column
+   shows where each hole lands on the envelope (gore and panel row, or tape position).
+   Moving the shape, its group or its mirror twin carries the holes; resizing it leaves
+   them at the same distance from the base point. *Add feed hole* puts one at the base
+   point to edit; *Remove feed hole* deletes the selected one. **Cap diameter** closes the top of a shape whose
    gores or panels would otherwise meet in a point: their tops are sewn round a cap of
    that diameter instead, which is how points are made in practice. *Automatic* (the
    default) makes every gore's or panel's top at least 100 mm wide (a 20-panel shape gets
@@ -146,8 +206,22 @@ in the editor next to them, and you can move the selected shape on either:
      tiers are sewn edge to edge and the pieces are named with their tier letter, `A` at
      the rim: `Ear-G3A`, `Ear-G3B`, … A split must lie above the footprint all round (a
      leaning shape's footprint climbs up one side); the shape says so if it does not.
-     Splitting a large piece is the way to make it fit the print roll. Mesh shapes take
-     the seam turn and widths but cannot be split across.
+     Splitting a large piece is the way to make it fit the print roll. A **mesh shape**
+     is split across by planes square to its axis, in per cent of the height of its top
+     (where the axis leaves the mesh) above the base point (ADR-0069): the split must lie
+     above the footprint all round and below the cap, and the shape says between which
+     percentages if it does not.
+
+     Each split's **Line** (ADR-0070) is a **Circle** round the shape (as above),
+     **Follow the footprint** (the same share of every seam from the rim, so it runs
+     parallel to the rim: a leaning shape can be split low down, where a circle would cut
+     the rim) or **Custom**: a table under the splits gives the split's height at every
+     seam, in per cent of the seam from the rim (a mesh shape: of its height above the
+     rim), and the split runs smoothly round the shape between them. A custom split's
+     value in the splits table is the mean of its seam heights; dragging it in the
+     profile editor moves every seam height alike. Splits that are not circles are always
+     shown in per cent. A mirror twin gets the heights mirrored, and changing the number
+     of gores keeps the line's shape round the shape.
    * **Where the panels meet (crown)** sets where the pieces meet at the top.
 
      **Where the panels meet** is the point every gore runs to (the centre of the cap).
@@ -180,7 +254,14 @@ in the editor next to them, and you can move the selected shape on either:
        point must cross the outline once;
      * **Imported outline (DXF or SVG)**: **Import outline…** reads the largest closed
        outline of a drawing, centres it, scales its widest width to the cap diameter and
-       keeps it in the project (turn it with **Turn**).
+       keeps it in the project (turn it with **Turn**);
+     * **Anchors and handles**: the present outline turned into anchors and tangent
+       handles drawn the same (a circle or ellipse as exact arcs, a polygon by its
+       corners, anything else fitted within 1 mm), then shaped in the shared curve
+       editor under the list (drag anchors and handles, double-click to add an anchor,
+       right-click for kinds and spans). It is drawn to size in m from where the panels
+       meet and is not scaled to the cap diameter; a footprint outline needs the shape
+       placed first.
 
      The circle beside **Where the panels meet** draws the cap. The cap is cut from the
      skin inside the outline and flattened, and the gores end on its edge; the balloon,
@@ -462,7 +543,8 @@ partner on a skin piece's rim edge (`piece`, `piece_xy`).
 * *host panels*: the gores and rows the footprint crosses. Mark it on all of them.
 * *feed hole inside footprint*: every hole cut in the envelope to inflate the shape must
   lie inside the footprint. Besides the hole under the base point, a shape can have extra
-  holes anywhere under it (`feed_holes`; in a shape file, placed by gore and row). The
+  holes anywhere under it (`feed_holes`, placed from the base point; in a shape file,
+  from the base point or by gore and row). The
   build pack draws each on the panel it is cut in, and adds a marking sheet for a panel
   that only has a hole.
 * *feed hole clear of seams*: a hole's finished edge must stay clear of every seam of the

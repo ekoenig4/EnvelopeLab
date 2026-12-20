@@ -202,6 +202,38 @@ sweeps with a small outward push. With `method: reference_mesh` the guess is pro
 a user-supplied OBJ surface by closest-point projection [Ericson]. None of this is the
 inflated shape; the rest model says so explicitly.
 
+## Special shapes: checking the sewing steps
+
+A special shape's sewing guide (ADR-0068) lists every seam of its skin in order
+(`envelopelab.export.sewing.sewing_plan`): each tier's pieces into a ring (piece *k*'s
+right edge to piece *k + 1*'s left edge), each piece's top to the bottom of the piece
+above, the top tier's tops to the tip disc between its ticks, and the rim onto the
+footprint line. Each step names both edges and the end each starts from (bottom, top,
+left, right in the piece as printed, or a tick of the disc). A template printed side up
+shows its piece as seen from outside, so the steps sew with the outsides together.
+
+`verify_sewing` follows the steps on the pieces' edges and nothing else. Every piece is
+an instance with its named edges (chained round its outline, counter-clockwise); every
+step is one seam whose two sides run from the ends the step names
+(orientation `same`), and the rim is the only declared opening. The assembly is audited
+and sewn into one mesh as above. The steps work when every edge is sewn exactly once or
+is the rim, every seam's sides agree within 3 mm, and the sewn skin is one connected,
+manifold, consistently oriented surface whose only boundary loop is the rim, with
+
+\[
+\chi = V - E + F = 1,
+\]
+
+the Euler characteristic of a disc (a closed surface of genus 0 with one opening): a
+missing seam leaves an extra boundary, a seam sewn to the wrong piece leaves one edge
+unsewn and another sewn twice, and a seam started from the wrong end turns a piece over
+(an orientation conflict, \( \chi \ne 1 \)). The rim must also equal the footprint line
+plus the planned attachment ease. The build pack's QA repeats the check on the edges read
+from the pack's DXF files.
+
+This proves the steps sew the pieces into the skin's topology with matching seams; the
+shape the skin takes when inflated is the shape simulation's, made from the same pieces.
+
 ## Assumptions and valid range
 
 * Fabric is inextensible for the purpose of the rest geometry; seam allowances are folded

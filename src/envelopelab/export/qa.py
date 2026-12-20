@@ -3,6 +3,7 @@
 :func:`check_pack` reads a pack written by :mod:`envelopelab.export.build_pack` and checks:
 
 * every file in ``index.json`` exists and every file in the directory is listed;
+* format 5: every template is in ``print/`` and ``print/`` holds nothing else;
 * format 3: every piece is on one page of its own file (never split), listed with its
   sheet; the page has one side no longer than the roll, or says in red that the piece
   is larger than the roll both ways; it carries both calibration lines (across and
@@ -12,13 +13,22 @@
   says, measured from the drawn geometry, and the label was generated from the same
   value (its numbers match);
 * every PDF page is as wide as the roll;
+* a scale-model pack (``scale_model`` in the index): every template page is one sheet of
+  its paper (either way up) or says in red that its piece is larger than the paper, and
+  states the scale;
 * every sheet header (piece, cut count, fabric, finished size) matches the index, and the
   finished size matches the ``SEW`` outline drawn in the DXF;
 * panel colours (ADR-0055): a sheet's colours account for every piece it cuts (their
   counts add up to the cut count, each gore or piece once, the counts match the numbers
   listed), and the DXF label and every template page of the sheet print the colour line
-  generated from the index entry (``%COLOURS`` comment; a gore's marking page: that
+  generated from the index entry (``%COLOURS`` comment; a page drawn for one gore: that
   gore's colour);
+* format 7 (ADR-0073): a scale-model piece split across sheets is on numbered tiles 1 to
+  n, each naming its sheet (``%TILE`` comment), one sheet of the paper with its own
+  calibration lines;
+* format 6 (ADR-0066): a skin piece cut from another piece's template is that piece
+  moved and turned (or turned over, as the index says) within the pack's tolerance,
+  measured from both DXFs, and is on the same template file;
 * every sewn edge pair differs by its planned ease (``ease_mm``, 0 for edges cut to the
   same length) within its tolerance (default 3 mm), measured from the ``EDGE_*``
   polylines and, for a shape's footprint lines, the ``ATTACH`` polylines;
@@ -42,6 +52,7 @@ from typing import Any
 import numpy as np
 
 from envelopelab.export.build_pack import CAD_DIR, INDEX, PT_PER_M
+from envelopelab.solvers.membrane import FloatArray
 
 HEADER = re.compile(
     r"^(?P<piece>.+?) \| (?P<kind>.+?) \| cut (?P<cut>\d+) \| fabric (?P<fabric>.+?) \| "
@@ -76,6 +87,7 @@ def _read_dxf(path: Path) -> dict[str, Any]:
         "units": doc.header.get("$INSUNITS", 0),
         "edges": {},
         "sew": None,
+        "cut": None,
         "cal_lines": [],
         "cal_text": [],
         "label": [],
@@ -90,6 +102,8 @@ def _read_dxf(path: Path) -> dict[str, Any]:
                 pts.append(pts[0])
             if layer == "SEW":
                 out["sew"] = np.asarray(pts)
+            elif layer == "CUT" and out["cut"] is None:
+                out["cut"] = np.asarray(pts)
             elif layer.startswith("EDGE_"):
                 out["edges"][layer[5:].lower()] = pts
             elif layer == "ATTACH":
@@ -250,6 +264,8 @@ def check_pack(out_dir: str | Path) -> list[QAFinding]:
             )
 
     findings += _check_templates(root, index, present)
+    findings += _check_shared(index, dxfs)
+    findings += _check_sewing(index, dxfs)
     pdf = root / index.get("pdf", "")
     if "pdf" in index and pdf.is_file():
         roll_pt = index["roll_width_mm"] / 1000.0 * PT_PER_M
@@ -353,19 +369,129 @@ def _check_cal_vertical(name: str, page: int, content: str) -> list[QAFinding]:
     return []
 
 
+def _outline(points: Any) -> FloatArray:
+    """A closed DXF polyline (mm, first point repeated) as an outline in m."""
+    pts = np.asarray(points, dtype=np.float64) / 1000.0
+    return pts[:-1] if len(pts) > 1 and np.allclose(pts[0], pts[-1]) else pts
+
+
+def _check_shared(index: dict[str, Any], dxfs: dict[str, dict[str, Any]]) -> list[QAFinding]:
+    """Format 6 (ADR-0066): a piece cut from another piece's template is that piece moved
+    and turned (turned over when the index says so) within the pack's tolerance, measured
+    from both DXFs' sewn and cut outlines, and both are on the same template."""
+    from envelopelab.geometry.congruence import hausdorff, match_outline
+
+    findings: list[QAFinding] = []
+    tolerance = float(index.get("share_tolerance_mm", 1.0)) / 1000.0
+    by_file = {e["file"]: e for e in index["sheets"]}
+    for entry in index["sheets"]:
+        first = entry.get("shares_template_of")
+        if not first:
+            continue
+        name = entry["file"]
+        other = by_file.get(first)
+        if other is None:
+            findings.append(QAFinding(name, "shared template", f"{first} is not a sheet"))
+            continue
+        if other.get("template") != entry.get("template"):
+            findings.append(QAFinding(name, "shared template", f"not on {first}'s template file"))
+        mine, theirs = dxfs.get(name), dxfs.get(first)
+        if not mine or not theirs or mine["sew"] is None or theirs["sew"] is None:
+            continue
+        if entry.get("trim_to_own_rim"):
+            # Standardized (ADR-0067): its top and sides lie along the deeper piece's.
+            findings += _check_trimmed(name, first, entry, mine, theirs, tolerance)
+            continue
+        flip = np.diag([-1.0, 1.0])
+        sew = _outline(mine["sew"])
+        cut = _outline(mine["cut"]) if mine["cut"] is not None else None
+        if entry.get("turned_over"):
+            sew = (sew @ flip)[::-1]
+            cut = None if cut is None else (cut @ flip)[::-1]
+        motion = match_outline(_outline(theirs["sew"]), sew, tolerance, allow_mirror=False)
+        how = "turned over" if entry.get("turned_over") else "moved and turned"
+        if motion is None:
+            findings.append(
+                QAFinding(name, "shared template", f"not {first} {how} within tolerance")
+            )
+            continue
+        if cut is not None and theirs["cut"] is not None:
+            gap = hausdorff(_outline(theirs["cut"]), motion.apply(cut), tolerance / 4.0)
+            if gap > tolerance:
+                findings.append(
+                    QAFinding(name, "shared template", f"cut outline {gap * 1000:.1f} mm off")
+                )
+    return findings
+
+
+def _check_sewing(index: dict[str, Any], dxfs: dict[str, dict[str, Any]]) -> list[QAFinding]:
+    """Format 6 (ADR-0068): every special shape's sewing steps, followed on the pieces'
+    edges read from their DXFs, sew one skin whose only opening is the rim
+    (:func:`envelopelab.export.sewing.verify_sewing`)."""
+    from envelopelab.export.sewing import plan_from_dict, verify_sewing
+
+    findings: list[QAFinding] = []
+    for shape, data in (index.get("sewing") or {}).items():
+        plan = plan_from_dict(shape, data)
+        pieces = {s.piece for step in plan.steps for s in (*step.a, *step.b)}
+        edges = {}
+        for piece in sorted(pieces):
+            dxf = dxfs.get(f"{CAD_DIR}/{piece}.dxf")
+            if dxf is None:
+                findings.append(QAFinding(f"{CAD_DIR}/{piece}.dxf", "sewing", f"{shape}: no sheet"))
+                continue
+            edges[piece] = {
+                k: np.asarray(v, dtype=np.float64) / 1000.0 for k, v in dxf["edges"].items()
+            }
+        if len(edges) != len(pieces):
+            continue
+        check = verify_sewing(plan, edges)
+        if not check.passed:
+            findings += [QAFinding(shape, "sewing", problem) for problem in check.problems]
+    return findings
+
+
+def _check_trimmed(
+    name: str,
+    first: str,
+    entry: dict[str, Any],
+    mine: dict[str, Any],
+    theirs: dict[str, Any],
+    tolerance: float,
+) -> list[QAFinding]:
+    """A standardized piece (ADR-0067): its top and sides, from its DXF's edges, lie along
+    the template piece's within the tolerance, turned over as the index says."""
+    from envelopelab.export.build_pack import TRIM_EDGES, fit_trimmed
+
+    edges_m, edges_t = mine["edges"], theirs["edges"]
+    if not all(k in edges_m and k in edges_t for k in TRIM_EDGES):
+        return [QAFinding(name, "shared template", "standardized piece without its edges")]
+    data = [
+        {k: np.asarray(e[k], dtype=np.float64) / 1000.0 for k in TRIM_EDGES}  # mm to m
+        for e in (edges_t, edges_m)
+    ]
+    motion = fit_trimmed(data[0], data[1], tolerance, bool(entry.get("turned_over")))
+    if motion is None:
+        how = "turned over" if entry.get("turned_over") else "as it is"
+        return [QAFinding(name, "shared template", f"top and sides not along {first}'s ({how})")]
+    return []
+
+
 def _check_templates(root: Path, index: dict[str, Any], present: set[str]) -> list[QAFinding]:
     """Template files (formats 3 and 4): one page per piece, listed, no wider than the
     roll (format 4: the page width runs across the roll; format 3: one side within it)
     or marked as larger than the roll, both calibration lines measured, every sheet drawn
     once."""
-    from envelopelab.export.build_pack import PACK_FORMAT
+    from envelopelab.export.templates import PRINT_DIR
 
     findings: list[QAFinding] = []
     templates = index.get("templates", [])
     if not templates:
         return findings
     roll_pt = index["roll_width_mm"] / 1000.0 * PT_PER_M
+    model = index.get("scale_model") or {}
     drawn: set[str] = set()
+    tiles: dict[str, list[int]] = {}
     by_sheet = {Path(e["file"]).stem: e for e in index["sheets"]}
     for t in templates:
         name = t["file"]
@@ -381,7 +507,14 @@ def _check_templates(root: Path, index: dict[str, Any], present: set[str]) -> li
             if want not in content:
                 findings.append(QAFinding(name, "template", f"page {k}: not {entry['sheet']}"))
             marked = bool(entry.get("markings"))
-            if not marked and entry["sheet"] in drawn:
+            tile = entry.get("tile")
+            if tile is not None:
+                # A scale-model piece split across sheets (format 7, ADR-0073): every
+                # sheet says which it is, and the sheets are numbered 1 to n in order.
+                if f"%TILE {tile} {entry['tiles']} " not in content:
+                    findings.append(QAFinding(name, "template", f"page {k}: not sheet {tile}"))
+                tiles.setdefault(str(entry["sheet"]), []).append(int(tile))
+            elif not marked and entry["sheet"] in drawn:
                 findings.append(QAFinding(name, "template", f"{entry['sheet']} on more pages"))
             drawn.add(entry["sheet"])
             drawn.update(entry.get("markings", []))
@@ -390,8 +523,11 @@ def _check_templates(root: Path, index: dict[str, Any], present: set[str]) -> li
             # A piece larger than the roll stays whole on its page, which must then say so;
             # any other page is no wider than the roll (format 4: its width runs across
             # the roll; format 3: one side within it).
-            across = w if index.get("format") == PACK_FORMAT else min(w, h)
-            if across > roll_pt + 1.0 and "LARGER THAN THE" not in content:
+            if model:
+                findings += _check_paper_page(name, k, w, h, content, model)
+            elif (
+                w if index.get("format") in ROLL_FRAME_FORMATS else min(w, h)
+            ) > roll_pt + 1.0 and "LARGER THAN THE" not in content:
                 findings.append(
                     QAFinding(
                         name, "page size", f"page {k}: {w:.0f} x {h:.0f} pt, roll {roll_pt:.0f} pt"
@@ -402,10 +538,70 @@ def _check_templates(root: Path, index: dict[str, Any], present: set[str]) -> li
             sheet_entry = by_sheet.get(str(entry["sheet"]))
             if sheet_entry is not None and "colours" in sheet_entry:
                 findings += _page_colours(sheet_entry, entry, content)
+    for sheet, got in tiles.items():
+        if got != list(range(1, len(got) + 1)):
+            findings.append(QAFinding(sheet, "template", f"sheets {got} are not 1 to {len(got)}"))
     for entry in index["sheets"]:
         if Path(entry["file"]).stem not in drawn:
             findings.append(QAFinding(entry["file"], "template", "on no template page"))
+    if index.get("format") in PRINT_FOLDER_FORMATS:
+        # Formats 5 and 6: the print folder is the templates, all of them and nothing else.
+        listed = {t["file"] for t in templates}
+        for name in sorted(listed):
+            if not name.startswith(f"{PRINT_DIR}/"):
+                findings.append(QAFinding(name, "print folder", f"not in {PRINT_DIR}/"))
+        for name in sorted(present):
+            if name.startswith(f"{PRINT_DIR}/") and name not in listed:
+                findings.append(QAFinding(name, "print folder", "not a template"))
     return findings
+
+
+#: Pack formats whose template pages are drawn in the roll's frame (ADR-0042): the page
+#: width runs across the roll.
+ROLL_FRAME_FORMATS = (
+    "envelopelab-build-pack/4",
+    "envelopelab-build-pack/5",
+    "envelopelab-build-pack/6",
+    "envelopelab-build-pack/7",
+    "envelopelab-build-pack/8",
+)
+#: Pack formats with every template in the print folder (ADR-0064).
+PRINT_FOLDER_FORMATS = (
+    "envelopelab-build-pack/5",
+    "envelopelab-build-pack/6",
+    "envelopelab-build-pack/7",
+    "envelopelab-build-pack/8",
+)
+
+
+def _check_paper_page(
+    name: str, page: int, w: float, h: float, content: str, model: dict[str, Any]
+) -> list[QAFinding]:
+    """A scale-model page (pt) is one sheet of the pack's paper, portrait or landscape (a
+    print size with only a width: exactly that wide, any length), or is larger and says
+    in red that its piece is larger than the paper; it states the scale it was drawn
+    at."""
+    pw = model["paper_width_mm"] / 1000.0 * PT_PER_M
+    out = []
+    if model.get("paper_height_mm") is None:  # only a width: any length
+        ph = h
+        paper = abs(w - pw) <= 1.0
+    else:
+        ph = model["paper_height_mm"] / 1000.0 * PT_PER_M
+        paper = (abs(w - pw) <= 1.0 and abs(h - ph) <= 1.0) or (
+            abs(w - ph) <= 1.0 and abs(h - pw) <= 1.0
+        )
+    if not paper and "LARGER THAN THE" not in content:
+        out.append(
+            QAFinding(
+                name,
+                "page size",
+                f"page {page}: {w:.0f} x {h:.0f} pt, paper {pw:.0f} x {ph:.0f} pt",
+            )
+        )
+    if f"SCALE MODEL {model['scale']}" not in content:
+        out.append(QAFinding(name, "scale", f"page {page}: does not state {model['scale']}"))
+    return out
 
 
 #: A reference to a file or address outside the page (the 3D view must be self-contained).

@@ -10,13 +10,17 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
+    QContextMenuEvent,
     QDoubleValidator,
     QIntValidator,
+    QKeyEvent,
+    QMouseEvent,
     QPainter,
     QPainterPath,
     QPen,
     QShowEvent,
     QTransform,
+    QWheelEvent,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -28,6 +32,7 @@ from PySide6.QtWidgets import (
     QGraphicsEllipseItem,
     QGraphicsItem,
     QGraphicsPathItem,
+    QGraphicsRectItem,
     QGraphicsScene,
     QGraphicsSceneMouseEvent,
     QGraphicsSimpleTextItem,
@@ -37,6 +42,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMenu,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -47,11 +53,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from envelopelab.curves.bezier import move_handle
+from envelopelab.curves.meridian import anchor_path, path_handles
 from envelopelab.geometry.gore import MeridianProfile, loft_extra_width
 from envelopelab.geometry.profile_editing import FALLOFFS, Falloff, curvature, move_points
 from envelopelab.geometry.profile_segments import resolve_segments
 from envelopelab.project.gore_design import (
     DEFAULT_CREST_LOFT,
+    AnchorLayout,
     Interpolation,
     SegmentLayout,
     control_arrays,
@@ -96,6 +105,7 @@ from envelopelab_app.refresh import Refresher
 from envelopelab_app.result_view import design_banner
 from envelopelab_app.simulation import PREVIEW, SimulationManager
 from envelopelab_app.theme import StatusBanner, StatusChip, text_style
+from envelopelab_app.view_tools import ZoomPan
 
 HANDLE_RADIUS = 6.0  # px
 
@@ -175,15 +185,66 @@ class ControlPointHandle(QGraphicsEllipseItem):
         event.accept()
 
 
-class ProfileCanvas(QGraphicsView):
+#: Tangent handles of an anchor profile: square size (px) and colours.
+TANGENT_SIZE = 9.0
+TANGENT_COLOR = "#2ca02c"
+TANGENT_LINE_COLOR = "#7f7f7f"
+#: Labels of the anchor kinds, as in the shared curve editor.
+ANCHOR_KINDS = (("smooth", "Smooth"), ("symmetric", "Symmetric"), ("corner", "Corner"))
+SPAN_SHAPES = (("straight", "Make span straight"), ("curved", "Make span curved"))
+
+
+class TangentHandle(QGraphicsRectItem):
+    """A tangent handle of an anchor profile: drag it to shape the spans on its side
+    of the point (scene units m; the square keeps its size on screen)."""
+
+    def __init__(self, canvas: ProfileCanvas, index: int, side: str) -> None:
+        half = TANGENT_SIZE / 2.0
+        super().__init__(-half, -half, TANGENT_SIZE, TANGENT_SIZE)
+        self.canvas = canvas
+        self.index = index
+        self.side = side
+        self.setPen(QPen(QColor("white"), 1.0))
+        self.setBrush(QBrush(QColor(TANGENT_COLOR)))
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+        self.setCursor(Qt.CursorShape.CrossCursor)
+        self.setZValue(11)
+        towards = "previous" if side == "in" else "next"
+        self.setToolTip(
+            f"handle of point {index + 1} towards the {towards} point: drag to shape the "
+            "curve on this side (a smooth point turns its other handle with it)"
+        )
+
+    def mousePressEvent(self, event: QGraphicsSceneMouseEvent) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.canvas.begin_tangent(self)
+        event.accept()
+
+    def mouseMoveEvent(self, event: QGraphicsSceneMouseEvent) -> None:  # noqa: N802
+        self.canvas.tangent_to(event.scenePos())
+        event.accept()
+
+    def mouseReleaseEvent(self, event: QGraphicsSceneMouseEvent) -> None:  # noqa: N802
+        self.canvas.end_tangent()
+        event.accept()
+
+
+class ProfileCanvas(ZoomPan, QGraphicsView):
     """2D meridian profile (radius right, height up) with selectable control points.
 
     Click a point, Ctrl/Shift+click to add or remove points, or drag a box on empty space
-    to select several. Dragging any selected point moves the whole selection; with a soft
+    to select several. The wheel zooms about the pointer, a middle drag pans, F or the Fit
+    button shows the whole profile (:class:`~envelopelab_app.view_tools.ZoomPan`); edits do
+    not refit a zoomed view. Dragging any selected point moves the whole selection; with a soft
     radius (m, along the control polygon) the neighbours follow by the falloff
     (:mod:`envelopelab.geometry.profile_editing`). When a drag ends
     ``pointsDragged(indices, dr_m, dz_m)`` is emitted (``pointMoved(index, r_m, z_m)``
     for one point without soft selection); the editor turns it into one undoable command.
+
+    An anchor profile (:class:`~envelopelab.project.gore_design.AnchorLayout`) also shows
+    the tangent handles of the selected points and their neighbours; dragging one emits
+    ``handleMoved(index, side, dr_m, dz_m)`` when it is let go, and a right click offers
+    the point's kind (``anchorKindChosen``) or the span's shape (``spanChosen``).
     """
 
     pointMoved = Signal(int, float, float)  # noqa: N815
@@ -194,6 +255,12 @@ class ProfileCanvas(QGraphicsView):
     pointsDragging = Signal(object, object, int)  # noqa: N815
     dragEnded = Signal()  # noqa: N815
     pointsSelected = Signal()  # noqa: N815
+    #: An anchor profile's handle let go: point index, "in" or "out", handle (m).
+    handleMoved = Signal(int, str, float, float)  # noqa: N815
+    #: Kind chosen for points of an anchor profile: their indices and the kind.
+    anchorKindChosen = Signal(object, str)  # noqa: N815
+    #: Shape chosen for a span of an anchor profile: its index, "straight" or "curved".
+    spanChosen = Signal(int, str)  # noqa: N815
 
     def __init__(self) -> None:
         super().__init__()
@@ -203,6 +270,13 @@ class ProfileCanvas(QGraphicsView):
         self.setMinimumSize(320, 320)
         self.handles: list[ControlPointHandle] = []
         self.interpolation: Interpolation = "spline"
+        #: Tangent handles shown, by (point index, side); the lines to them.
+        self.tangents: dict[tuple[int, str], TangentHandle] = {}
+        self._tangent_lines = QGraphicsPathItem()
+        self._tangent_lines.setPen(QPen(QColor(TANGENT_LINE_COLOR), 0))
+        self._tangent_lines.setZValue(9)
+        self._tangent_drag: tuple[int, str] | None = None
+        self._tangent_base: AnchorLayout | None = None
         self.soft_radius = 0.0
         self.falloff: Falloff = "smooth"
         self.show_comb = False
@@ -213,6 +287,7 @@ class ProfileCanvas(QGraphicsView):
         self._drag_points: tuple[np.ndarray, np.ndarray] | None = None
         self._drag_delta = (0.0, 0.0)
         self._points_extent = (1.0, 0.0, 1.0)
+        self.setup_zoom(self._fit)
         self._curve = QGraphicsPathItem()
         self._curve.setPen(QPen(QColor(HANDLE_COLOR), 0))
         self._mirror = QGraphicsPathItem()
@@ -245,6 +320,7 @@ class ProfileCanvas(QGraphicsView):
             self.openings,
             self.parachute,
             self._curve,
+            self._tangent_lines,
         ):
             self.scene().addItem(item)
         #: Row seams as fractions of the tape length, row letters, highlighted row.
@@ -279,7 +355,116 @@ class ProfileCanvas(QGraphicsView):
         self.scene().selectionChanged.connect(self._scene_selection)
 
     def _scene_selection(self) -> None:
+        if self.handles and self._drag_points is None:
+            self._place_tangents(*self.current_points())
         self.pointsSelected.emit()
+
+    # -- tangent handles (anchor profiles) ----------------------------------------------
+
+    def _anchor_layout(self) -> AnchorLayout | None:
+        layout = self.interpolation
+        if isinstance(layout, AnchorLayout) and len(layout.handles) == len(self.handles):
+            return layout
+        return None
+
+    def _place_tangents(self, r: np.ndarray, z: np.ndarray) -> None:
+        """Show the handles of the selected points and their neighbours at points
+        (r, z), m; a handle of zero length is not shown (use "Curved span")."""
+        layout = self._anchor_layout()
+        wanted: dict[tuple[int, str], tuple[float, float]] = {}
+        if layout is not None:
+            n = len(layout.handles)
+            picked = set(self.selected_indices())
+            near = picked | {k + d for k in picked for d in (-1, 1) if 0 <= k + d < n}
+            for k in sorted(near):
+                h = layout.handles[k]
+                for side, vector in (("in", h.handle_in), ("out", h.handle_out)):
+                    if (side == "in" and k == 0) or (side == "out" and k == n - 1):
+                        continue
+                    if vector == (0.0, 0.0):
+                        continue
+                    wanted[(k, side)] = (float(r[k] + vector[0]), float(z[k] + vector[1]))
+        if set(wanted) != set(self.tangents):
+            if self._tangent_drag is not None:
+                return  # keep the item under the mouse
+            for item in self.tangents.values():
+                self.scene().removeItem(item)
+            self.tangents = {key: TangentHandle(self, *key) for key in wanted}
+            for item in self.tangents.values():
+                self.scene().addItem(item)
+        lines = QPainterPath()
+        for (k, side), (a, b) in wanted.items():
+            self.tangents[(k, side)].setPos(QPointF(a, -b))
+            lines.moveTo(float(r[k]), -float(z[k]))
+            lines.lineTo(a, -b)
+        self._tangent_lines.setPath(lines)
+
+    def begin_tangent(self, item: TangentHandle) -> None:
+        """Start dragging a tangent handle."""
+        self._tangent_drag = (item.index, item.side)
+        self._tangent_base = self._anchor_layout()
+
+    def tangent_to(self, pos: QPointF) -> None:
+        """Preview the dragged handle at scene position ``pos`` (no command yet)."""
+        if self._tangent_drag is None or self._tangent_base is None:
+            return
+        k, side = self._tangent_drag
+        r, z = self.current_points()
+        vector = (float(pos.x() - r[k]), float(-pos.y() - z[k]))
+        path = move_handle(
+            anchor_path(r, z, self._tangent_base.handles),
+            k,
+            "in" if side == "in" else "out",
+            vector,
+        )
+        self.interpolation = AnchorLayout(tuple(path_handles(path)[2]))
+        self._draw(r, z)
+        self._place_tangents(r, z)
+
+    def end_tangent(self) -> None:
+        """Let go of a tangent handle: emit its new value as one edit (after this event
+        returns, because the edit rebuilds the items)."""
+        drag, base = self._tangent_drag, self._tangent_base
+        self._tangent_drag, self._tangent_base = None, None
+        layout = self._anchor_layout()
+        if drag is None or layout is None or layout == base:
+            return
+        k, side = drag
+        h = layout.handles[k]
+        hr, hz = h.handle_in if side == "in" else h.handle_out
+        QTimer.singleShot(0, lambda: self.handleMoved.emit(k, side, hr, hz))
+
+    def contextMenuEvent(self, event: QContextMenuEvent) -> None:  # noqa: N802
+        """Right click on an anchor profile: the point's kind, or the span's shape."""
+        layout = self._anchor_layout()
+        if layout is None:
+            super().contextMenuEvent(event)
+            return
+        item = self.itemAt(event.pos())
+        menu = QMenu(self)
+        if isinstance(item, ControlPointHandle):
+            picked = self.selected_indices() if item.isSelected() else [item.index]
+            for kind, label in ANCHOR_KINDS:
+                action = menu.addAction(f"Make {label.lower()}")
+                action.triggered.connect(
+                    lambda _c=False, k=kind, p=picked: self.anchorKindChosen.emit(p, k)
+                )
+        else:
+            r, z = self.current_points()
+            at = self.mapToScene(event.pos())
+            span, _t, distance = anchor_path(r, z, layout.handles).nearest(
+                (float(at.x()), float(-at.y()))
+            )
+            pixels = distance * self.transform().m11()
+            if pixels > 3 * HANDLE_RADIUS:
+                super().contextMenuEvent(event)
+                return
+            for shape, label in SPAN_SHAPES:
+                action = menu.addAction(label)
+                action.triggered.connect(
+                    lambda _c=False, k=span, s=shape: self.spanChosen.emit(k, s)
+                )
+        menu.exec(event.globalPos())
 
     # -- points -------------------------------------------------------------------------
 
@@ -317,13 +502,15 @@ class ProfileCanvas(QGraphicsView):
                 handle.setPen(QPen(QColor("#222222"), 2.5))
                 handle.setToolTip(handle.toolTip() + " (corner: the joint is not smooth)")
         self.scene().blockSignals(blocker)
+        self._place_tangents(r, z)
         self.pointsSelected.emit()
         self._draw(r, z)
         # The view holds the design, every visible reference and the ghost lines.
         all_r = np.concatenate([r, *(ref[1] for ref in self.references)])
         all_z = np.concatenate([z, *(ref[2] for ref in self.references)])
         self._points_extent = (float(np.max(all_r)), float(np.min(all_z)), float(np.max(all_z)))
-        self._fit()
+        if not self.zoomed:  # a zoomed view stays where the builder put it
+            self._fit()
 
     def _fit(self) -> None:
         r_pts, z_lo, z_hi = self._points_extent
@@ -336,6 +523,7 @@ class ProfileCanvas(QGraphicsView):
         )
         self.scene().setSceneRect(rect)
         self.fitInView(rect, Qt.AspectRatioMode.KeepAspectRatio)
+        self.fitted()
 
     def set_ghosts(
         self, ghosts: dict[str, tuple[np.ndarray, np.ndarray, QPen]], group: str = "solved"
@@ -373,7 +561,7 @@ class ProfileCanvas(QGraphicsView):
             ]
         if self.ghosts:
             self._extent = (extent[0], extent[1], extent[2])
-        if self.handles:
+        if self.handles and not self.zoomed:
             self._fit()
 
     def set_stress_load(self, load: AxisymmetricLoad | None) -> None:
@@ -404,6 +592,10 @@ class ProfileCanvas(QGraphicsView):
         for handle in self.handles:
             self.scene().removeItem(handle)
         self.handles = []
+        for tangent in self.tangents.values():
+            self.scene().removeItem(tangent)
+        self.tangents = {}
+        self._tangent_lines.setPath(QPainterPath())
         for item in (
             self._curve,
             self._mirror,
@@ -441,7 +633,7 @@ class ProfileCanvas(QGraphicsView):
         for handle in self.handles:
             handle.setSelected(handle.index in wanted)
         self.scene().blockSignals(blocker)
-        self.pointsSelected.emit()
+        self._scene_selection()
 
     # -- dragging -----------------------------------------------------------------------
 
@@ -472,6 +664,7 @@ class ProfileCanvas(QGraphicsView):
         for handle, a, b in zip(self.handles, r, z, strict=True):
             handle.setPos(QPointF(float(a), float(-b)))
         self._draw(r, z)
+        self._place_tangents(r, z)
         if self.live:
             self.pointsDragging.emit(r, z, len(selected))
 
@@ -719,7 +912,36 @@ class ProfileCanvas(QGraphicsView):
 
     def resizeEvent(self, event: object) -> None:  # noqa: N802
         super().resizeEvent(event)  # type: ignore[arg-type]
-        self.fitInView(self.scene().sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+        self.keep_view_on_resize()
+
+    def wheelEvent(self, event: QWheelEvent) -> None:  # noqa: N802
+        self.zoom_event(event)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if not self.pan_press(event):
+            super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if not self.pan_move(event):
+            super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if not self.pan_release(event):
+            super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if self.itemAt(event.position().toPoint()) in (None, *self._background_items()):
+            self.fit_view()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def _background_items(self) -> tuple[QGraphicsItem, ...]:
+        """Drawn lines that a double click on "empty space" may land on."""
+        return (self._axis, self._mirror, self.comb, self.seam_ticks, self.equator)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+        if not self.zoom_key(event):
+            super().keyPressEvent(event)
 
 
 NATURAL_COLOUR = "#17becf"
@@ -1331,6 +1553,9 @@ class GoreEditor(QWidget):
         self.canvas.pointsDragging.connect(self._points_dragging)
         self.canvas.dragEnded.connect(self._drag_ended)
         self.canvas.pointsSelected.connect(self._canvas_selection)
+        self.canvas.handleMoved.connect(self._handle_moved)
+        self.canvas.anchorKindChosen.connect(self._anchor_kind_chosen)
+        self.canvas.spanChosen.connect(self._span_chosen)
 
         self.points_table = QTableWidget(0, 2)
         self.points_table.setHorizontalHeaderLabels(["radius r (m)", "height z (m)"])
@@ -1412,9 +1637,12 @@ class GoreEditor(QWidget):
         self.interpolation.addItem("Spline", "spline")
         self.interpolation.addItem("Straight segments", "linear")
         self.interpolation.addItem("Segments (lines, arcs, curves)", "segments")
+        self.interpolation.addItem("Anchors and handles", "anchors")
         self.interpolation.setToolTip(
-            "How the profile runs between control points: a smooth spline, or straight tape "
-            "segments (panel sides of a measured pattern)."
+            "How the profile runs between control points: a smooth spline, straight tape "
+            "segments (panel sides of a measured pattern), a line, arc or curve per span, "
+            "or anchors and handles: drag the green tangent handles of the selected points "
+            "to shape the curve, right-click a point or span for its kind."
         )
         self.interpolation.activated.connect(self._interpolation_chosen)
         construction_box = QGroupBox("Gore construction")
@@ -1868,11 +2096,16 @@ class GoreEditor(QWidget):
                 return
             r, z = control_arrays(design)
             layout = profile_layout(design.gores)
-            corners = (
-                frozenset(k for k, s in enumerate(layout.segments) if k > 0 and not s.smooth)
-                if isinstance(layout, SegmentLayout)
-                else frozenset()
-            )
+            corners: frozenset[int] = frozenset()
+            if isinstance(layout, SegmentLayout):
+                corners = frozenset(
+                    k for k, s in enumerate(layout.segments) if k > 0 and not s.smooth
+                )
+            elif isinstance(layout, AnchorLayout):
+                last = len(layout.handles) - 1
+                corners = frozenset(
+                    k for k, h in enumerate(layout.handles) if 0 < k < last and h.kind == "corner"
+                )
             self.canvas.seal_overlap = (
                 design.gores.seal_overlap if design.parachute is not None else None
             )
@@ -1969,6 +2202,8 @@ class GoreEditor(QWidget):
         headers = ["radius r (m)", "height z (m)"]
         if segmented:
             headers += ["span to next", "smooth joint", "arc bulge"]
+        elif isinstance(layout, AnchorLayout):
+            headers += ["point kind"]
         self.points_table.setColumnCount(len(headers))
         self.points_table.setHorizontalHeaderLabels(headers)
         self.points_table.setRowCount(len(r))
@@ -1978,6 +2213,22 @@ class GoreEditor(QWidget):
                 radius.setToolTip("locked: unlock the opening's diameter to change it")
             self.points_table.setItem(i, 0, radius)
             self.points_table.setItem(i, 1, _item(f"{b:.4f}"))
+        if isinstance(layout, AnchorLayout):
+            for i, h in enumerate(layout.handles):
+                combo = QComboBox()
+                combo.setObjectName(f"anchorKind{i}")
+                for kind, label in ANCHOR_KINDS:
+                    combo.addItem(label, kind)
+                combo.setCurrentIndex(combo.findData(h.kind))
+                combo.setToolTip(
+                    "Smooth: the handles stay in line (no kink). Symmetric: in line and as "
+                    "long. Corner: free (a kink)."
+                )
+                combo.activated.connect(
+                    lambda _x, k=i, c=combo: self._anchor_kind_chosen([k], c.currentData())
+                )
+                self.points_table.setCellWidget(i, 2, combo)
+            return
         if not isinstance(layout, SegmentLayout):
             return
         resolved = resolve_segments(r, z, layout.segments, samples=200)
@@ -2012,6 +2263,24 @@ class GoreEditor(QWidget):
             else:
                 bulge = _item("", editable=False)
             self.points_table.setItem(i, 4, bulge)
+
+    def _handle_moved(self, index: int, side: str, dr: float, dz: float) -> None:
+        if self.controller.edit("set_profile_handle", index, side, (dr, dz)) is None:
+            self.refresh()
+
+    def _anchor_kind_chosen(self, indices: list[int], kind: str) -> None:
+        if self._updating:
+            return
+        if self.controller.edit("set_anchor_kind", list(indices), kind) is None:
+            self.refresh()
+
+    def _span_chosen(self, index: int, shape: str) -> None:
+        if shape == "straight":
+            result = self.controller.edit("straighten_points", index, index + 1)
+        else:
+            result = self.controller.edit("curve_profile_span", index)
+        if result is None:
+            self.refresh()
 
     def _span_kind(self, index: int, combo: QComboBox) -> None:
         if self._updating:
@@ -2424,7 +2693,8 @@ class GoreEditor(QWidget):
         straighten.setObjectName("straightenPoints")
         straighten.setToolTip(
             "Make a straight section: the points between the first and last selected point "
-            "go onto the line joining them."
+            "go onto the line joining them (with anchors and handles, two neighbouring "
+            "points make their span straight)."
         )
         straighten.clicked.connect(self.straighten_selected)
         smooth = QPushButton("Smooth")

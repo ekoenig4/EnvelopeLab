@@ -318,3 +318,16 @@ def test_the_build_order_cuts_and_sews_the_overlays(session: ProjectSession) -> 
     assert order.index("SEW OVERLAYS") < order.index("BUILD GORES")
     assert order.index("SEW OVERLAYS ACROSS SEAMS") > order.index("JOIN GORES")
     assert {"tag", "sun"} <= {name for name, _text in features(ctx)}
+
+
+def test_a_corner_near_the_centre_snaps_onto_one_axis_only() -> None:
+    """A corner within AXIS_SNAP of both slice axes (next to the centre) moves onto the
+    nearer one only: snapping it onto both moved it further than AXIS_SNAP (found by the
+    symmetry property test with 6 axes)."""
+    from envelopelab.project.overlays import AXIS_SNAP, symmetric_polygon
+
+    corner = (0.0009028611524448671, 0.001953125)
+    outline, owners = symmetric_polygon([(0.0, 0.0), corner], 6)
+    for point, (g, t) in zip(outline, owners, strict=True):
+        source = np.asarray([(0.0, 0.0), corner][g], dtype=np.float64)
+        assert float(np.linalg.norm(source @ t - point)) <= AXIS_SNAP

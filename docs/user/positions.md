@@ -13,8 +13,9 @@ and no result changes when you switch.
 | Example | gore 3, +0.120 m from its centre, 4.250 m up the tape | gore 3 + 0.62, row F + 0.40 |
 
 In balloon coordinates, the placement form shows a row picker and a fraction box instead
-of the tape position, and the feed-hole table takes text such as `F + 0.4` in its *row +
-fraction up* column (a row alone means its bottom seam). A point on a row seam counts as
+of the tape position (a row alone means its bottom seam). Feed holes are always typed in
+metres from their shape's base point; their table shows where each lands as the panel row
+and fraction up it in balloon coordinates. A point on a row seam counts as
 the bottom of the row above it.
 
 Positions are converted when you type them. If you later make a row taller or shorter,

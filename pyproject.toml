@@ -26,6 +26,8 @@ dev = [
   "pre-commit>=3.8",
   "pytest>=8.3",
   "pytest-qt>=4.4",
+  # Runs the suite on every core (scripts/verify.py: pytest -n auto).
+  "pytest-xdist>=3.6",
   "ruff>=0.6",
   "types-PyYAML>=6.0",
   # The compiled solver kernel is tested against the NumPy one (tests/unit/test_solver_kernels.py).

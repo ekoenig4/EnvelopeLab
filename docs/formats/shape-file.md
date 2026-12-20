@@ -253,10 +253,15 @@ special_shapes:
     placement: {gore: 12, row: E, at: 0.5}
     panels: 8
     feed_holes:                # more holes anywhere inside the footprint
+      - {across: 300 mm, up: -250 mm, radius: 150 mm}   # from the base point
       - {gore: 12, row: E, above: 400 mm, across: 0.2, radius: 200 mm}
 ```
 
-Placement (and each feed hole) is given in one of three ways:
+A feed hole is given from the shape's base point (`across` round the envelope, + towards
+the next gore, and `up` the tape, lengths with units; ADR-0071) or on the envelope like the
+placement, then stored from the base point.
+
+Placement (and a feed hole on the envelope) is given in one of three ways:
 * `row` with `at`, a fraction of the row's tape length;
 * `row` with `above`, a length up the panel's **centreline** from its bottom seam, the
   way a builder measures on the cut panel (on a flat-chord row the centreline is longer

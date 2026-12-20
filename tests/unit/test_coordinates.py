@@ -151,7 +151,7 @@ def test_a_mesh_shape_has_no_split_length() -> None:
 
     ball = ellipsoid_mesh(0.3, 0.3, 0.3, 0.0, rings=8, segments=12)
     mesh = mesh_shape("B", ball.vertices, ball.triangles, ShapePlacement(gore=1, tape_position=3))
-    with pytest.raises(ValueError, match="cannot be split"):
+    with pytest.raises(ValueError, match="per cent of its height"):
         skin_length(mesh)
 
 

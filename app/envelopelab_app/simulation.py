@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from PySide6.QtCore import QObject, QThread, Signal
+from PySide6.QtCore import QObject, Signal
 
 from envelopelab.design.model import DesignDocument
 from envelopelab.project.model import PatternSet, RunRecord
@@ -53,6 +53,7 @@ from envelopelab_app.shapes_service import (
     ShapeSolveRequest,
     solve_shape,
 )
+from envelopelab_app.threads import WorkerThread
 
 PREVIEW = "envelopelab-preview"
 #: Share of the progress bar for building the model, and where a CalculiX run's own
@@ -90,7 +91,7 @@ class RunRequest:
     shapes: list[ShapeSolveRequest] = field(default_factory=list)
 
 
-class SolveWorker(QThread):
+class SolveWorker(WorkerThread):
     """Worker thread: build the model and run one solver."""
 
     progress = Signal(str, float)  # message, fraction in [0, 1]

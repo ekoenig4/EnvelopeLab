@@ -114,9 +114,14 @@ def test_every_piece_has_its_own_whole_page_pdf(pack: Path) -> None:
         for s in index["sheets"]
         if s["kind"] == "marking"
     }
-    # One file per piece, plus one per envelope panel that carries marks; one page per
-    # file, never split.
-    assert len(index["templates"]) == len(cut) + len(marked_panels)
+    # One file per piece, except identical skin pieces that share one (ADR-0066); the
+    # marks go on the row's own template (ADR-0074); one page per file, never split.
+    shared = [s for s in cut if s.get("shares_template_of")]
+    assert shared and all(s["kind"] == "skin piece" for s in shared) and marked_panels
+    assert len(index["templates"]) == len(cut) - len(shared)
+    for s in shared:
+        page = next(t for t in index["templates"] if t["file"] == s["template"])["pages"][0]
+        assert Path(s["file"]).stem in page["markings"]
     for t in index["templates"]:
         assert len(t["pages"]) == 1 and t["pages"][0]["bands"] == 1
         ((w, h, content),) = _page_boxes(pack / t["file"])
@@ -135,15 +140,21 @@ def test_every_piece_has_its_own_whole_page_pdf(pack: Path) -> None:
     row = next(s for s in index["sheets"] if s["file"] == "cad/envelope-row-C.dxf")
     assert max(w, h) / PT_PER_M * 1000 >= row["finished_height_mm"]
     assert max(w, h) / PT_PER_M * 1000 >= row["finished_width_mm"]
-    # The clean row panel, and one marked panel per gore that carries the ear's marks.
-    clean = next(t for t in index["templates"] if t["file"].endswith("-panel-D.pdf"))
-    assert clean["pages"][0]["markings"] == []
-    gore3 = next(t for t in index["templates"] if t["file"].endswith("-panel-D-gore-3.pdf"))
-    assert gore3["pages"][0]["markings"] == ["ear-mark-G3-D"]
-    assert any(t["file"].endswith("-panel-D-gore-4.pdf") for t in index["templates"])
-    # Every special-shape skin piece is a cutting sheet of its own.
+    # One template per row (ADR-0074): it carries the ear's marks of every gore it
+    # crosses, each labelled; no separate marked copies.
+    row_d = [t for t in index["templates"] if "-panel-D" in t["file"]]
+    assert [t["file"].rsplit("/", 1)[1] for t in row_d] == ["generic-panel-D.pdf"]
+    marks = row_d[0]["pages"][0]["markings"]
+    assert "ear-mark-G3-D" in marks and "ear-mark-G4-D" in marks
+    content = _page_boxes(pack / row_d[0]["file"])[0][2]
+    assert "EAR - GORE 3" in content and "EAR - GORE 4" in content
+    assert not any("-gore-" in t["file"] for t in index["templates"])
+    # Every special-shape skin piece is cut from a template: its own, or the first
+    # identical piece's.
     names = {t["file"].split("generic-", 1)[1] for t in index["templates"]}
-    assert {f"ear-G{k}.pdf" for k in range(1, 17)} <= names
+    skin = [s for s in cut if s["kind"] == "skin piece"]
+    assert {f"{Path(s['file']).stem}.pdf" for s in skin if s not in shared} <= names
+    assert all(s["template"] in {t["file"] for t in index["templates"]} for s in skin)
     assert {"horn-P1.pdf", "horn-TIP.pdf", "parachute-panel.pdf"} <= names
 
 
@@ -190,6 +201,20 @@ def test_qa_catches_missing_and_unlisted_files(pack: Path, tmp_path: Path) -> No
     (p / "notes.txt").write_text("x", encoding="utf-8")
     found = {(f.file, f.check) for f in check_pack(p)}
     assert ("cad/horn-P1.dxf", "index") in found and ("notes.txt", "index") in found
+
+
+def test_qa_keeps_the_print_folder_to_the_templates(pack: Path, tmp_path: Path) -> None:
+    p = _copy(pack, tmp_path)
+    (p / "print" / "readme.txt").write_text("x", encoding="utf-8")
+    index_path = p / "cad" / "index.json"
+    index = json.loads(index_path.read_text())
+    moved = index["templates"][0]["file"]
+    (p / moved).rename(p / Path(moved).name)
+    index["templates"][0]["file"] = Path(moved).name
+    index_path.write_text(json.dumps(index))
+    found = {(f.file, f.check) for f in check_pack(p)}
+    assert ("print/readme.txt", "print folder") in found
+    assert (Path(moved).name, "print folder") in found
 
 
 def test_qa_catches_wrong_units_and_calibration(pack: Path, tmp_path: Path) -> None:
@@ -466,5 +491,5 @@ def test_shape_names_with_spaces_export(tmp_path: Path) -> None:
     )
     export_build_pack(DESIGN, [shape], tmp_path / "spaces")
     assert check_pack(tmp_path / "spaces") == []
-    names = {p.name for p in (tmp_path / "spaces").iterdir()}
+    names = {p.name for p in (tmp_path / "spaces" / "print").iterdir()}
     assert "generic-eye-pod-left-G1.pdf" in names

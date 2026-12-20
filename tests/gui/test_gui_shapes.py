@@ -432,12 +432,7 @@ def test_move_feed_holes_clear_of_the_seams(gore_window: MainWindow) -> None:
     seam = next(b.s_top for b in placed.surface.rows if b.s_top > placed.base_s)
     spec = panel.spec()
     assert spec is not None
-    hole = {
-        "gore": spec.placement.gore,
-        "tape_position": seam - 0.01,
-        "across": 0.0,
-        "radius": 0.03,
-    }
+    hole = {"across": 0.0, "up": 0.04, "radius": 0.03}  # from the base point
     panel.set_value(("placement", "tape_position"), seam - 0.05)  # the dome over the seam
     panel.set_value(("feed_holes",), [hole])
     placed = _placed(w).placed("Dome")
@@ -1358,3 +1353,262 @@ def test_a_mesh_that_is_not_round_is_warned_before_converting(
     fit = panel.fit_mesh()
     assert fit is not None and not fit.round
     assert "WARNING: this mesh is not round" in panel.fit_summary(fit)
+
+
+def test_standardize_panels_is_a_shape_setting_the_twin_follows(
+    gore_window: MainWindow, tmp_path: Path
+) -> None:
+    """The Standardize tick box (ADR-0067): one undo step, saved with the shape, followed
+    by a mirror twin (whose box is greyed out), and it neither places the shape again nor
+    makes its simulation stale (its key is unchanged)."""
+    from envelopelab_app.shapes_service import shape_key
+
+    gore_window.show_panel("shapes")
+    gore_window.shapes.add_shape("dome")
+    panel = _placed(gore_window)
+    name = panel.selected
+    assert name is not None
+    box = panel.standardize_check
+    before = panel.spec(name)
+    assert before is not None and not box.isChecked() and box.isEnabled()
+    box.setChecked(True)
+    spec = panel.spec(name)
+    assert spec is not None and spec.standardize
+    assert shape_key(spec, "host") == shape_key(before, "host")
+    session = gore_window.controller.session
+    assert session is not None
+    assert gore_window.controller.edit("add_symmetry_axis", "Axis", 6.0)
+    twin = gore_window.controller.edit("mirror_shape", name, "Axis")
+    assert twin
+    twin_name = next(s.name for s in session.state.shapes if s.mirror is not None)
+    panel.select(twin_name)
+    assert panel.standardize_check.isChecked() and not panel.standardize_check.isEnabled()
+    panel.select(name)
+    panel.standardize_check.setChecked(False)
+    twin_spec = panel.spec(twin_name)
+    assert twin_spec is not None and not twin_spec.standardize
+    session.undo()
+    spec = panel.spec(name)
+    assert spec is not None and spec.standardize
+
+
+def test_a_mesh_shape_is_split_across_in_the_layout_tab(
+    gore_window: MainWindow, tmp_path: Path
+) -> None:
+    """Mesh shapes take horizontal splits (ADR-0069): the splits table is enabled, in per
+    cent of the height, and Add split cuts every panel into tiers A and B."""
+    from envelopelab.project.shapes import MeshShape
+
+    gore_window.show_panel("shapes")
+    mesh = ellipsoid_mesh(0.25, 0.2, 0.3, -0.05, rings=10, segments=16)
+    path = write_obj_scene(tmp_path / "pod.obj", [MeshObject("pod", mesh.vertices, mesh.triangles)])
+    panel = gore_window.shapes
+    assert panel.import_mesh(path) == "pod"
+    _placed(gore_window)
+    assert isinstance(panel.spec(), MeshShape)
+    assert panel.splits_table.isEnabled() and panel.add_split_button.isEnabled()
+    header = panel.splits_table.horizontalHeaderItem(0)
+    assert header is not None and "% of the height" in header.text()
+    assert panel.add_split()
+    spec = panel.spec()
+    assert spec is not None and spec.splits == [0.5]
+    design = _placed(gore_window).placed("pod")
+    assert design is not None
+    labels = [p.label for p in design.pieces]
+    assert "pod-P1A" in labels and "pod-P1B" in labels
+    assert "2 tiers" in panel.layout_note.text()
+
+
+def test_a_split_follows_a_circle_the_footprint_or_heights_set_per_seam(
+    gore_window: MainWindow,
+) -> None:
+    """Each split's line is chosen in the splits table (ADR-0070); a custom line shows a
+    table of heights, one per seam, that follows the gores when they change."""
+    from PySide6.QtWidgets import QComboBox
+
+    gore_window.show_panel("shapes")
+    panel = gore_window.shapes
+    panel.add_shape("dome")
+    assert panel.set_value(("gores",), 8)
+    assert panel.add_split()
+    _placed(gore_window)
+    session = gore_window.controller.session
+    assert session is not None
+    box = panel.splits_table.cellWidget(0, 1)
+    assert isinstance(box, QComboBox) and box.currentData() == "circle"
+    assert panel.split_seams_table.isHidden()
+
+    box.setCurrentIndex(box.findData("footprint"))
+    _placed(gore_window)
+    assert session.state.shapes[0].split_lines[0].kind == "footprint"
+    assert "split across" not in panel.layout_note.text()
+
+    assert panel.set_split_line(0, "custom")
+    _placed(gore_window)
+    line = session.state.shapes[0].split_lines[0]
+    assert line.kind == "custom" and line.seams == [0.5] * 8
+    assert not panel.split_seams_table.isHidden()
+    assert panel.split_seams_table.rowCount() == 8
+    item = panel.split_seams_table.item(2, 0)
+    assert item is not None
+    item.setText("60")
+    _placed(gore_window)
+    shape = session.state.shapes[0]
+    assert shape.split_lines[0].seams[2] == pytest.approx(0.6)
+    assert shape.splits[0] == pytest.approx(0.5125)  # the mean of the seam heights
+    value = panel.splits_table.item(0, 0)
+    assert value is not None and not (value.flags() & Qt.ItemFlag.ItemIsEditable)
+    design = _placed(gore_window).placed(shape.name)
+    assert design is not None and any(p.label.endswith("B") for p in design.pieces)
+
+    # More gores: the heights are read round the shape at the new seams.
+    assert panel.set_value(("gores",), 16)
+    _placed(gore_window)
+    assert len(session.state.shapes[0].split_lines[0].seams) == 16
+    assert panel.set_split_line(0, "circle")
+    _placed(gore_window)
+    assert session.state.shapes[0].split_lines == []
+    gore_window.undo()
+    _placed(gore_window)
+    kinds = [line.kind for line in session.state.shapes[0].split_lines]
+    assert kinds == ["custom"]
+
+
+def test_concave_parts_of_a_profile_are_listed_drawn_and_split_at(
+    gore_window: MainWindow,
+) -> None:
+    """The profile tab lists the concave parts of a revolved shape's outline (ADR-0075),
+    draws them, and puts a split exactly at a picked point."""
+    from envelopelab.project.shape_profile import concave_parts
+    from envelopelab.project.shapes import RevolvedShape
+
+    gore_window.show_panel("shapes")
+    panel = gore_window.shapes
+    panel.add_shape("revolved")
+    _placed(gore_window)
+    panel.editor_tabs.setCurrentIndex(1)
+    assert panel.concave_table.isHidden() and "No concave parts" in panel.concave_label.text()
+    neck = [(0.44, 0.0), (0.30, 1.2), (0.30, 1.55), (0.55, 1.85), (0.6, 2.15), (0.45, 2.5)]
+    assert panel.set_value(("profile",), [[r, z] for r, z in [*neck, (0.0, 2.7)]])
+    _placed(gore_window)
+    spec = panel.spec()
+    assert isinstance(spec, RevolvedShape)
+    (part,) = concave_parts(spec)
+    assert panel.concave_table.rowCount() == 3 and not panel.concave_table.isHidden()
+    item = panel.concave_table.item(1, 0)
+    assert item is not None and item.text() == "1 sharpest"
+    assert "bends" in panel.concave_label.text()
+    assert len(panel.profile_view.snap_points()) == 3
+    # No split yet: one is added at the sharpest point; then the start moves it there.
+    assert panel.split_at_concave(1)
+    spec = panel.spec()
+    assert spec is not None and spec.splits == [round(part.sharpest.fraction, 4)]
+    assert panel.split_at_concave(0)
+    spec = panel.spec()
+    assert spec is not None and spec.splits == [round(part.start.fraction, 4)]
+    # A split let go near the sharpest point snaps onto it.
+    near = panel.profile_view.snap_points()[1]
+    panel._split_dropped(0, near[0] + 0.004, near[1] + 0.004)
+    spec = panel.spec()
+    assert spec is not None and spec.splits[0] == pytest.approx(part.sharpest.fraction, abs=1e-9)
+
+
+def test_a_revolved_profile_is_converted_to_anchors_edited_and_back(
+    gore_window: MainWindow,
+) -> None:
+    """Convert to anchors (ADR-0077) shows the shared curve editor; an edit there moves
+    the profile in one undo step; Back to points returns to the point editor."""
+    from envelopelab.curves.bezier import move_anchors
+    from envelopelab.project.shapes import RevolvedShape
+
+    gore_window.show_panel("shapes")
+    panel = gore_window.shapes
+    panel.add_shape("revolved")
+    _placed(gore_window)
+    panel.editor_tabs.setCurrentIndex(1)
+    assert panel.profile_stack.currentIndex() == 0
+    session = gore_window.controller.session
+    assert session is not None
+    assert panel.convert_profile_to_curve()
+    spec = panel.spec()
+    assert isinstance(spec, RevolvedShape) and spec.curve is not None
+    assert panel.profile_stack.currentIndex() == 1
+    path = panel.curve_view.path
+    assert path is not None and len(path.anchors) == len(spec.curve.anchors)
+    # The tip stays on the axis whatever the drag (the shape's rule).
+    panel.curve_view.select([len(path.anchors) - 1])
+    held = panel.curve_view.moved_anchors(0.3, 0.0)
+    assert held.anchors[-1].point[0] == 0.0
+    depth = session.stack.index
+    panel.curve_view.commit(move_anchors(path, [0], 0.05, 0.0))  # the base, outwards
+    spec = panel.spec()
+    assert isinstance(spec, RevolvedShape) and session.stack.index == depth + 1
+    assert spec.profile[0][0] == pytest.approx(path.anchors[0].point[0] + 0.05)
+    _placed(gore_window)
+    gore_window.undo()
+    spec = panel.spec()
+    assert isinstance(spec, RevolvedShape)
+    assert spec.profile[0][0] == pytest.approx(path.anchors[0].point[0])
+    assert panel.profile_curve_to_points()
+    spec = panel.spec()
+    assert isinstance(spec, RevolvedShape) and spec.curve is None and spec.smooth
+    assert panel.profile_stack.currentIndex() == 0
+
+
+def test_a_revolved_profile_is_built_from_basic_shapes(gore_window: MainWindow) -> None:
+    """Start from a shape (a cone), put a ball on it from a selected anchor, make a span
+    an arc (ADR-0078); each is one undo step and leaves ordinary anchors."""
+    import math
+
+    from envelopelab.project.shapes import RevolvedShape
+    from envelopelab_app.profile_shape_dialog import ProfileShapeDialog
+
+    gore_window.show_panel("shapes")
+    panel = gore_window.shapes
+    panel.add_shape("revolved")
+    _placed(gore_window)
+    panel.editor_tabs.setCurrentIndex(1)
+    session = gore_window.controller.session
+    assert session is not None
+    # From the points page: a stalk (a cone 0.6 m wide at the base, 2 m tall).
+    assert panel.profile_from_shape("triangle", 0.6, 2.0)
+    spec = panel.spec()
+    assert isinstance(spec, RevolvedShape) and spec.curve is not None
+    assert panel.profile_stack.currentIndex() == 1
+    assert spec.profile == [(0.3, 0.0), (0.0, 2.0)]
+    # Insert an anchor a third of the way up, then a 1 m ball on it.
+    panel.curve_view.select([0])
+    k = panel.curve_view.add_anchor()
+    assert k == 1
+    panel.curve_view.select([1])
+    depth = session.stack.index
+    assert panel.shape_selection_top("ball", 1.0)
+    assert session.stack.index == depth + 1
+    spec = panel.spec()
+    assert isinstance(spec, RevolvedShape)
+    r0, z0 = spec.profile[1]
+    top = z0 + math.sqrt(0.25 - r0 * r0) + 0.5
+    assert spec.profile[-1] == pytest.approx((0.0, top), abs=1e-5)
+    # The span from the base to the ball: an arc of 2 m bulging in (a waist).
+    panel.curve_view.select([0, 1])
+    assert panel.shape_selection_span("arc", 2.0, outward=False)
+    path = panel.curve_view.path
+    assert path is not None and not path.is_straight(0)
+    # Too small a ball is refused, the profile kept.
+    panel.curve_view.select([1])
+    before = panel.spec()
+    assert not panel.shape_selection_top("ball", 0.1)
+    assert panel.spec() == before
+    gore_window.undo()
+    assert panel.spec() != before
+    # The dialog offers each mode's shapes and greys out the sizes a shape does not take.
+    dialog = ProfileShapeDialog(panel, "profile", {"width": 2.0})
+    dialog.shape.setCurrentIndex(dialog.shape.findData("triangle"))
+    assert dialog.width_box.isEnabled() and not dialog.opening_box.isEnabled()
+    assert dialog.values()["kind"] == "triangle" and dialog.values()["width"] == 2.0
+    top_dialog = ProfileShapeDialog(panel, "top")
+    kinds = [top_dialog.shape.itemData(i) for i in range(top_dialog.shape.count())]
+    assert kinds == ["ball", "ellipse", "cone", "flat"]
+    span_dialog = ProfileShapeDialog(panel, "span")
+    span_dialog.shape.setCurrentIndex(span_dialog.shape.findData("arc"))
+    assert span_dialog.radius_box.isEnabled() and span_dialog.outward.isEnabled()

@@ -115,7 +115,8 @@ def test_appendage_and_top_bottom_documents(pack: Path) -> None:
     text = "".join(c for _w, _h, c in spec)
     assert "SKIN CUT LIST" in text and "MATCH MARKS" in text
     build = "".join(c for _w, _h, c in _page_boxes(pack / "shop-sample-eye-build.pdf"))
-    assert "BUILD PROCEDURE" in build and "notes:" in build
+    assert "SEWING GUIDE" in build and "notes:" in build
+    assert "CUT TABLE" in build and "SEAM MAP" in build and "VERIFIED" in build
     steps = [s for s, _t in build_steps(_ctx(), SHAPES[0])]
     assert steps[0] == "PRINT & CHECK" and "SEW THE RIM" in steps and steps[-1] == "INSPECT"
     chute = "".join(c for _w, _h, c in _page_boxes(pack / "shop-sample-parachute.pdf"))
@@ -165,13 +166,17 @@ def test_picture_assembly_sheets_for_the_envelope_and_each_shape(pack: Path) -> 
     assert text.count(" Tj ET") > 20
 
 
-def test_marked_panels_have_their_own_sheets(pack: Path) -> None:
+def test_marked_panels_are_drawn_on_their_row_templates(pack: Path) -> None:
+    """Every marking sheet is drawn on its row's one template (ADR-0074)."""
     import json
 
     index = json.loads((pack / "cad" / "index.json").read_text(encoding="utf-8"))
-    marked = [t for t in index["templates"] if "-gore-" in t["file"]]
+    assert not any("-gore-" in t["file"] for t in index["templates"])
     sheets = {s["file"].removeprefix("cad/").removesuffix(".dxf") for s in index["sheets"]}
     markings = {s for s in sheets if "-mark-" in s}
-    assert marked and {m for t in marked for m in t["pages"][0]["markings"]} == markings
-    clean = [t for t in index["templates"] if t["file"].endswith(("-panel-H.pdf", "-panel-I.pdf"))]
-    assert clean and all(t["pages"][0]["markings"] == [] for t in clean)
+    rows = [t for t in index["templates"] if "-panel-" in t["file"]]
+    drawn = {m for t in rows for m in t["pages"][0]["markings"]}
+    assert markings and drawn == markings
+    for t in rows:  # each row's template carries its own row's markings only
+        letter = t["file"].rsplit("-panel-", 1)[1].split("-")[0].removesuffix(".pdf")
+        assert all(m.endswith(f"-{letter}") for m in t["pages"][0]["markings"])

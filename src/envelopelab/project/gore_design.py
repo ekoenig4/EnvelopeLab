@@ -75,6 +75,13 @@ import numpy.typing as npt
 from scipy.optimize import brentq
 
 from envelopelab.atmosphere import gas_density, gross_lift
+from envelopelab.curves.meridian import (
+    ProfileHandle,
+    anchor_kinks,
+    anchor_points,
+    scaled_handles,
+)
+from envelopelab.curves.spec import CurveSpec
 from envelopelab.design.model import (
     CrestLoftSpec,
     DesignDocument,
@@ -192,13 +199,27 @@ class SegmentLayout:
     segments: tuple[Segment, ...]
 
 
+@dataclass(frozen=True)
+class AnchorLayout:
+    """The tangent handles of a ``profile_interpolation: anchors`` design, one pair per
+    control point (:mod:`envelopelab.curves.meridian`). Frozen and hashable, like
+    :class:`SegmentLayout`."""
+
+    handles: tuple[ProfileHandle, ...]
+
+
 #: How a profile runs between its control points: a spline, straight segments, or the
-#: design's own segments.
-Interpolation = Literal["spline", "linear"] | SegmentLayout
+#: design's own segments or anchor handles.
+Interpolation = Literal["spline", "linear"] | SegmentLayout | AnchorLayout
 
 
 def profile_layout(gores: GoreSpec) -> Interpolation:
     """How a gore design's profile runs between its control points."""
+    if gores.profile_interpolation == "anchors":
+        assert gores.profile_handles is not None
+        return AnchorLayout(
+            tuple(ProfileHandle(h.handle_in, h.handle_out, h.kind) for h in gores.profile_handles)
+        )
     if gores.profile_interpolation != "segments":
         return gores.profile_interpolation
     assert gores.profile_segments is not None
@@ -209,7 +230,8 @@ def profile_from_arrays(
     r: FloatArray, z: FloatArray, interpolation: Interpolation = "spline"
 ) -> MeridianProfile:
     """Densely sampled profile through control points (m): a spline, straight segments,
-    or lines, arcs and curves (:class:`SegmentLayout`).
+    lines, arcs and curves (:class:`SegmentLayout`), or Bézier spans
+    (:class:`AnchorLayout`).
 
     The profile is a pure function of the control points, and every live output of the
     editor asks for it, so the most recent profiles are memoized by their control-point
@@ -233,6 +255,10 @@ def profile_from_arrays(
     if isinstance(interpolation, SegmentLayout):
         profile = MeridianProfile.from_points(
             *segment_points(r_arr, z_arr, interpolation.segments, PROFILE_SAMPLES)
+        )
+    elif isinstance(interpolation, AnchorLayout):
+        profile = MeridianProfile.from_points(
+            *anchor_points(r_arr, z_arr, interpolation.handles, PROFILE_SAMPLES)
         )
     else:
         profile = MeridianProfile.from_control_points(
@@ -948,6 +974,19 @@ def design_findings(design: DesignDocument, patterns: PatternSet) -> list[Design
                     "profile",
                 )
             )
+    if isinstance(layout, AnchorLayout):
+        z_points = control_arrays(design)[1]
+        for k, turn in anchor_kinks(r, z_points, layout.handles):
+            out.append(
+                DesignFinding(
+                    "profile_kink",
+                    "warning",
+                    f"control point {k + 1}: the anchor is set smooth but the profile turns "
+                    f"{math.degrees(turn):.1f} degrees there (give it handles on both sides, "
+                    "or make it a corner)",
+                    "profile",
+                )
+            )
     if abs(2.0 * r[0] - g.mouth_diameter) > LENGTH_TOLERANCE:
         out.append(
             DesignFinding(
@@ -1027,6 +1066,37 @@ def _fuller(r: FloatArray, z: FloatArray, k: float) -> tuple[FloatArray, FloatAr
     return r_max * np.power(np.clip(r / r_max, 0.0, 1.0), 1.0 / k), z
 
 
+#: Bounds of the radius stretch applied to a handle by the "fuller" lock correction
+#: (dimensionless; source: assumed, keeps a handle at a near-zero radius finite).
+_FULLER_STRETCH = (0.2, 5.0)
+
+Transform = Literal["height", "diameter", "fuller"]
+
+
+def _mapped(
+    r: FloatArray, z: FloatArray, layout: Interpolation, how: Transform, k: float
+) -> tuple[FloatArray, FloatArray, Interpolation]:
+    """Points mapped by one lock correction with factor ``k``; an anchor layout's handles
+    are mapped by its Jacobian at each anchor (:mod:`envelopelab.curves.meridian`)."""
+    jr: FloatArray | float = 1.0
+    jz = 1.0
+    if how == "height":
+        r2, z2 = _scaled_z(r, z, k)
+        jz = k
+    elif how == "diameter":
+        r2, z2 = _scaled_r(r, z, k)
+        jr = k
+    else:
+        r2, z2 = _fuller(r, z, k)
+        x = np.clip(r / float(r.max()), 0.0, 1.0)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            stretch = np.where(x > 1e-9, np.power(x, 1.0 / k - 1.0) / k, 1.0)
+        jr = np.clip(stretch, *_FULLER_STRETCH)
+    if isinstance(layout, AnchorLayout):
+        layout = AnchorLayout(tuple(scaled_handles(layout.handles, jr, jz)))
+    return r2, z2, layout
+
+
 def _volume(
     r: FloatArray, z: FloatArray, width_model: GoreWidthModel | None, interpolation: Interpolation
 ) -> float:
@@ -1040,16 +1110,15 @@ def _hold(
     target: float,
     which: Literal["height", "diameter"],
     interpolation: Interpolation,
-) -> tuple[FloatArray, FloatArray]:
+) -> tuple[FloatArray, FloatArray, Interpolation]:
     for _ in range(20):
         profile = profile_from_arrays(r, z, interpolation)
         value = profile.height if which == "height" else profile.max_width
         if value <= 0.0:
             raise LockError(f"the profile has no {which}; it cannot hold the lock")
         if abs(value - target) <= 0.1 * LENGTH_TOLERANCE:
-            return r, z
-        k = target / value
-        r, z = _scaled_z(r, z, k) if which == "height" else _scaled_r(r, z, k)
+            return r, z, interpolation
+        r, z, interpolation = _mapped(r, z, interpolation, which, target / value)
     raise LockError(f"could not hold the locked {which} of {target:.4f} m")
 
 
@@ -1065,16 +1134,16 @@ def _pin_openings(r: FloatArray, locks: ConstraintLocks) -> FloatArray:
     return r
 
 
-def _hold_lengths(
+def _hold_shape(
     r: FloatArray, z: FloatArray, locks: ConstraintLocks, interpolation: Interpolation
-) -> tuple[FloatArray, FloatArray]:
+) -> tuple[FloatArray, FloatArray, Interpolation]:
     # The maximum-diameter hold scales every radius, the end radii too; alternate it with
     # pinning the ends (the maximum lies inside the profile, so this converges).
     for _ in range(20):
         if locks.height is not None:
-            r, z = _hold(r, z, locks.height, "height", interpolation)
+            r, z, interpolation = _hold(r, z, locks.height, "height", interpolation)
         if locks.max_diameter is not None:
-            r, z = _hold(r, z, locks.max_diameter, "diameter", interpolation)
+            r, z, interpolation = _hold(r, z, locks.max_diameter, "diameter", interpolation)
         r = _pin_openings(r, locks)
         profile = profile_from_arrays(r, z, interpolation)
         ok_h = locks.height is None or abs(profile.height - locks.height) <= LENGTH_TOLERANCE
@@ -1083,8 +1152,15 @@ def _hold_lengths(
             or abs(profile.max_width - locks.max_diameter) <= LENGTH_TOLERANCE
         )
         if ok_h and ok_d:
-            return r, z
+            return r, z, interpolation
     raise LockError("the height, diameter and opening locks could not all be held")
+
+
+def _hold_lengths(
+    r: FloatArray, z: FloatArray, locks: ConstraintLocks, interpolation: Interpolation
+) -> tuple[FloatArray, FloatArray]:
+    r, z, _layout = _hold_shape(r, z, locks, interpolation)
+    return r, z
 
 
 def apply_locks(
@@ -1094,6 +1170,20 @@ def apply_locks(
     width_model: GoreWidthModel | None = None,
     interpolation: Interpolation = "spline",
 ) -> tuple[FloatArray, FloatArray]:
+    """Correct edited control points so every locked quantity keeps its value
+    (:func:`apply_locks_layout`, without the corrected layout: use that one for an
+    anchor profile, whose handles are corrected too)."""
+    r, z, _layout = apply_locks_layout(r, z, locks, width_model, interpolation)
+    return r, z
+
+
+def apply_locks_layout(
+    r: FloatArray,
+    z: FloatArray,
+    locks: ConstraintLocks,
+    width_model: GoreWidthModel | None = None,
+    interpolation: Interpolation = "spline",
+) -> tuple[FloatArray, FloatArray, Interpolation]:
     """Correct edited control points so every locked quantity keeps its value.
 
     Parameters
@@ -1107,14 +1197,16 @@ def apply_locks(
         Gore count and loft of the design: the locked volume is the lofted volume
         (:func:`~envelopelab.geometry.gore.lofted_volume`); default the surface of
         revolution through the tapes.
-    interpolation : {"spline", "linear"} or SegmentLayout
+    interpolation : {"spline", "linear"}, SegmentLayout or AnchorLayout
         How the profile runs between control points (:func:`profile_layout`);
         the locked lengths and volume are those of this profile.
 
     Returns
     -------
-    (ndarray, ndarray)
-        Corrected radii and heights, m.
+    (ndarray, ndarray, Interpolation)
+        Corrected radii and heights, m, and the layout: an anchor layout's handles are
+        scaled with the points (:mod:`envelopelab.curves.meridian`), any other layout is
+        returned as it is.
 
     Raises
     ------
@@ -1125,20 +1217,25 @@ def apply_locks(
     z = np.asarray(z, dtype=np.float64).copy()
     if np.any(r < 0.0):
         raise LockError("control-point radii must be non-negative")
-    r, z = _hold_lengths(r, z, locks, interpolation)
+    r, z, layout = _hold_shape(r, z, locks, interpolation)
     if locks.volume is None:
-        return r, z
+        return r, z, layout
     target = locks.volume
+    how: Transform
     if locks.max_diameter is None:
-        transform = _scaled_r
+        how = "diameter"
     elif locks.height is None:
-        transform = _scaled_z
+        how = "height"
     else:
-        transform = _fuller
+        how = "fuller"
+
+    def corrected(k: float) -> tuple[FloatArray, FloatArray, Interpolation]:
+        rr, zz, mapped = _mapped(r, z, layout, how, k)
+        return _hold_shape(rr, zz, locks, mapped)
 
     def residual(k: float) -> float:
-        rr, zz = _hold_lengths(*transform(r, z, k), locks, interpolation)
-        return _volume(rr, zz, width_model, interpolation) / target - 1.0
+        rr, zz, mapped = corrected(k)
+        return _volume(rr, zz, width_model, mapped) / target - 1.0
 
     lo, hi = 0.8, 1.25
     f_lo, f_hi = residual(lo), residual(hi)
@@ -1150,11 +1247,11 @@ def apply_locks(
     else:
         raise LockError(f"no profile with the locked volume {target:.2f} m^3 near this edit")
     k = float(brentq(residual, lo, hi, xtol=1e-10, rtol=1e-12))
-    r, z = _hold_lengths(*transform(r, z, k), locks, interpolation)
-    volume = _volume(r, z, width_model, interpolation)
+    r, z, layout = corrected(k)
+    volume = _volume(r, z, width_model, layout)
     if abs(volume / target - 1.0) > VOLUME_TOLERANCE:
         raise LockError(f"volume lock missed: {volume:.2f} vs {target:.2f} m^3")
-    return r, z
+    return r, z, layout
 
 
 def check_locks(design: DesignDocument, locks: ConstraintLocks) -> list[str]:
@@ -1239,6 +1336,53 @@ def editable_outline(row: PanelRow, per_side: int = 9) -> list[tuple[float, floa
     right = np.column_stack((np.interp(t, s, edge[:, 0]), np.interp(t, s, edge[:, 1])))
     left = right[::-1] * np.array([-1.0, 1.0])
     return [(float(x), float(y)) for x, y in np.vstack((right, left))]
+
+
+#: Points per span when a manual outline's side curve is drawn (source: assumed, as
+#: overlay curves: chords within 0.054 % of a quarter circle's radius).
+SIDE_SAMPLES = 24
+#: Fit tolerance when a generated side becomes anchors, m (source: assumed, half the
+#: 1 mm geometry tolerance).
+SIDE_FIT_TOLERANCE = 5e-4
+
+
+def side_outline(side: CurveSpec) -> list[tuple[float, float]]:
+    """A manual outline drawn from its right side (ADR-0081), in the editable layout of
+    :func:`outline_edges` (m): the side curve sampled from the bottom-right corner up,
+    then its mirror image across the panel centreline (x = 0) from the top-left corner
+    down, so both gore seams have the same length by construction.
+
+    Raises
+    ------
+    ValueError
+        For a side that is closed, does not rise from its first anchor to its last, or
+        crosses the centreline.
+    """
+    if side.closed:
+        raise ValueError("a panel side is an open curve, bottom to top")
+    right = np.asarray(side.path().sample(SIDE_SAMPLES), dtype=np.float64)
+    if not right[-1, 1] > right[0, 1]:
+        raise ValueError("a panel side runs up: its last anchor must be above its first")
+    if float(right[:, 0].min()) < -1e-9:
+        raise ValueError("a panel side must stay on its side of the centreline")
+    right[:, 0] = np.maximum(right[:, 0], 0.0)
+    left = right[::-1] * np.array([-1.0, 1.0])
+    return [(float(x), float(y)) for x, y in np.vstack((right, left))]
+
+
+def side_curve(row: PanelRow, points: Sequence[Sequence[float]] | None = None) -> CurveSpec:
+    """The right side of a row as anchors and handles (m): the side of a manual outline
+    ``points`` (editable layout) through its points as corner anchors, or the generated
+    side fitted within :data:`SIDE_FIT_TOLERANCE`, its corners kept."""
+    from envelopelab.curves.bezier import from_points
+    from envelopelab.curves.fit import fit_polyline
+
+    if points is not None:
+        pts = np.asarray(points, dtype=np.float64)
+        path = from_points(pts[: len(pts) // 2], closed=False)
+    else:
+        path = fit_polyline(row.right_edge, tolerance=SIDE_FIT_TOLERANCE)
+    return CurveSpec.of(path, digits=6)
 
 
 def generated_edges(row: PanelRow) -> dict[str, float]:

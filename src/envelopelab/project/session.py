@@ -143,6 +143,18 @@ def _axes_data(state: DesignState) -> list[dict[str, Any]]:
     return [a.model_dump(mode="json") for a in state.symmetry_axes]
 
 
+def _envelope_frame(design: DesignDocument) -> tuple[int, float] | None:
+    """Gore count and load-tape length (m) of a standard-gore design (None otherwise)."""
+    if design.gores is None or not design.gores.count:
+        return None
+    from envelopelab.project.gore_design import design_profile
+
+    try:
+        return int(design.gores.count), float(design_profile(design).meridian_length)
+    except ValueError:
+        return None
+
+
 def _state_from(
     design: dict[str, Any],
     patterns: dict[str, Any],
@@ -453,7 +465,18 @@ class ProjectSession:
         sync_taper_anchors(design)
         shapes = _shapes_data(self.project.state)
         axes = _axes_data(self.project.state)
+        overlays = _overlays_data(self.project.state)
         gores = design.get("gores") or {}
+        old_frame = _envelope_frame(self.project.state.design)
+        if old_frame is not None and (shapes or overlays or axes):
+            # Shapes, overlays and axes keep their place on the balloon (ADR-0072).
+            from envelopelab.project.shape_groups import follow_envelope
+
+            new_frame = _envelope_frame(DesignDocument.model_validate(design))
+            if new_frame is not None:
+                moved = copy.deepcopy((shapes, overlays, axes))
+                if follow_envelope([*moved[0], *moved[1]], moved[2], old_frame, new_frame):
+                    shapes, overlays, axes = moved
         if axes and gores.get("count"):
             # A gore count change moves the axes' azimuths: mirror the twins again.
             from envelopelab.project.symmetry import sync_twins
@@ -462,7 +485,6 @@ class ProjectSession:
             sync_twins(shapes, shapes, axes, int(gores["count"]))
         # A renamed row keeps its panel colours.
         colours = renamed(self.project.state.colours, letters, _row_letters(design), shapes=False)
-        overlays = _overlays_data(self.project.state)
         return self.apply_state(
             _state_from(
                 design, patterns, shapes, axes, colours, overlays, self.project.state.lift_chart
@@ -758,6 +780,30 @@ class ProjectSession:
             state=self.state.model_copy(deep=True),
         )
         self.project.versions.append(version)
+        self._aux_dirty = True
+        self._emit(EVENT_SNAPSHOTS)
+        return version
+
+    def delete_version(self, version_id: str) -> DesignVersion:
+        """Remove committed version ``version_id`` from the project (not undoable; the
+        removal is logged in the provenance). The current state is not changed, and a
+        version committed from it keeps its ``parent_id`` (the lineage still names it).
+
+        Returns
+        -------
+        DesignVersion
+            The version removed.
+
+        Raises
+        ------
+        KeyError
+            For an unknown version.
+        """
+        version = next((v for v in self.project.versions if v.version_id == version_id), None)
+        if version is None:
+            raise KeyError(f"no version {version_id!r}")
+        self.project.versions = [v for v in self.project.versions if v is not version]
+        self.log("delete version", version_id, version.message)
         self._aux_dirty = True
         self._emit(EVENT_SNAPSHOTS)
         return version

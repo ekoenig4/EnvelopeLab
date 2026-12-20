@@ -23,6 +23,8 @@
 | VTK (via PyVista) | 3D rendering | BSD-3-Clause |
 | scooby (via PyVista) | environment report | MIT |
 | pytest-qt (dev) | headless GUI tests | MIT |
+| pytest-xdist (dev) | runs the test suite on every core | MIT |
+| execnet (via pytest-xdist) | worker processes for pytest-xdist | MIT |
 | pymdown-extensions (via mkdocs-material) | `arithmatex` math in docs | MIT |
 | MathJax (loaded from jsDelivr by the docs site) | equation rendering | Apache-2.0 |
 

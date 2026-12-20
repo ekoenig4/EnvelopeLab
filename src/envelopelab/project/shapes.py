@@ -12,11 +12,20 @@ from __future__ import annotations
 
 import dataclasses
 import math
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
+from envelopelab.curves.spec import CurveSpec
 from envelopelab.project.symmetry import MirrorLink, SymmetryAxis
 
 if TYPE_CHECKING:
@@ -40,6 +49,9 @@ CAP_PANEL_TOP_WIDTH = 0.10
 CAP_MAX_FRACTION = 0.5
 #: Most horizontal splits of a shape (one tier letter each, A to Z).
 MAX_SPLITS = 25
+#: Range of a custom split line's seam heights, fractions (source: assumed; the
+#: primitive's least split gap from the rim and the top, ADR-0070).
+SPLIT_SEAM_RANGE = (0.03, 0.97)
 
 
 class ShapePlacement(BaseModel):
@@ -69,26 +81,58 @@ class ShapePlacement(BaseModel):
 
 
 class FeedHole(BaseModel):
-    """A feed hole cut in the envelope inside a shape's footprint.
+    """A feed hole cut in the envelope inside a shape's footprint, placed from the shape's
+    base point so it moves with the shape (project format 14, ADR-0071).
 
     Attributes
     ----------
-    gore : int
-        Gore number of the hole's centre, from 1.
-    tape_position : float
-        Tape arc length of the centre from the mouth, m.
     across : float
-        Fraction of the gore width from its centreline, in [-0.5, 0.5].
+        Distance of the centre round the envelope from the base point, along the parallel
+        at the hole's tape position, m; positive towards the next gore.
+    up : float
+        Distance of the centre up the tape from the base point, m (negative: down).
     radius : float
         Finished radius, m.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    gore: int = Field(ge=1)
-    tape_position: float = Field(gt=0.0)
-    across: float = Field(default=0.0, ge=-0.5, le=0.5)
+    across: float = 0.0
+    up: float = 0.0
     radius: float = Field(gt=0.0)
+
+
+class SplitLineSpec(BaseModel):
+    """The line a horizontal split follows round the shape (ADR-0070).
+
+    Attributes
+    ----------
+    kind : {"circle", "footprint", "custom"}
+        ``circle``: at the split's fraction of the profile from the base circle (a mesh
+        shape: a plane square to its axis), as without a line; ``footprint``: at that
+        fraction of every seam's length from the rim (a mesh shape: of the height above
+        the rim), parallel to the rim; ``custom``: at its own fraction at every seam.
+    seams : list of float
+        For ``custom``: the split's fraction at every seam from the rim, seam 1 (the left
+        of piece 1) first, each in (0, 1); the split runs smoothly round between them.
+        Empty otherwise.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["circle", "footprint", "custom"] = "circle"
+    seams: list[float] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _seams_for_custom(self) -> SplitLineSpec:
+        if self.kind == "custom":
+            if not self.seams:
+                raise ValueError("seams: a custom split line needs a height at every seam")
+            if any(not 0.0 < f < 1.0 for f in self.seams):
+                raise ValueError("seams: every height must lie within (0, 1)")
+        elif self.seams:
+            raise ValueError("seams: only a custom split line has seam heights")
+        return self
 
 
 class _ShapeBase(BaseModel):
@@ -106,7 +150,8 @@ class _ShapeBase(BaseModel):
         Radius of the hole cut in the envelope under the base point to fill the shape, m
         (None: no centred hole).
     feed_holes : list of FeedHole
-        More feed holes anywhere inside the footprint. A shape without any feed hole
+        More feed holes anywhere inside the footprint, placed from the base point (they
+        move with the shape, ADR-0071). A shape without any feed hole
         cannot be simulated as a fed chamber.
     seam_allowance : float
         Seam allowance round the skin pieces, m.
@@ -127,9 +172,14 @@ class _ShapeBase(BaseModel):
         first (empty: all equal). ``[2, 1, 1]`` makes piece 1 half the shape.
     splits : list of float
         Horizontal splits: where every gore or panel is cut across, as fractions of the
-        profile's length from the base circle to the tip, increasing in (0, 1). The tiers
-        are sewn edge to edge; their pieces are labelled ``A`` (at the rim), ``B``, ...
-        Not for mesh shapes.
+        profile's length from the base circle to the tip (a mesh shape: of the height of
+        its top above the base point along its axis, ADR-0069), increasing in (0, 1). The
+        tiers are sewn edge to edge; their pieces are labelled ``A`` (at the rim), ``B``,
+        ...
+    split_lines : list of SplitLineSpec
+        The line every split follows round the shape, one per split (ADR-0070; empty:
+        all circles). A custom line's split fraction is the mean of its seam heights.
+        Left out of the data while empty.
     crown_seam_offset_deg : float or None
         Where the seams meet the cap (or the tip) round the axis: the seam turn there, deg,
         as ``seam_offset_deg`` at the rim (None: the same as at the rim). The seams turn
@@ -161,6 +211,12 @@ class _ShapeBase(BaseModel):
         For a mirror twin: the shape it mirrors and the symmetry axis it is mirrored
         across (:mod:`envelopelab.project.symmetry`); the twin is kept the mirror image
         of that shape after every edit. None: an ordinary shape.
+    standardize : bool
+        Standardize the panels in the build pack (ADR-0067): the rim-tier gores or panels
+        that differ only where the rim meets the envelope are cut from one template, the
+        deepest, with every other piece's own rim line drawn on it to trim to. A mirror
+        twin follows its shape. It changes only the build pack (not the shape or its
+        simulation), and is left out of the data while off.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -176,6 +232,7 @@ class _ShapeBase(BaseModel):
     seam_offset_deg: float = Field(default=0.0, ge=-180.0, le=180.0)
     panel_widths: list[float] = Field(default_factory=list)
     splits: list[float] = Field(default_factory=list, max_length=MAX_SPLITS)
+    split_lines: list[SplitLineSpec] = Field(default_factory=list, max_length=MAX_SPLITS)
     crown_seam_offset_deg: float | None = Field(default=None, ge=-180.0, le=180.0)
     crown_panel_widths: list[float] = Field(default_factory=list)
     cap_shift: float = Field(default=0.0, ge=0.0)
@@ -187,6 +244,20 @@ class _ShapeBase(BaseModel):
         default=None, min_length=1, max_length=40, pattern=r"^[A-Za-z0-9_\- ]+$"
     )
     mirror: MirrorLink | None = None
+    standardize: bool = False
+
+    @model_serializer(mode="wrap")
+    def _without_defaults(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # Off, the setting is left out, so files, shape keys and fingerprints of shapes
+        # that do not use it are as they were before it existed (ADR-0067).
+        data: dict[str, Any] = handler(self)
+        if not data.get("standardize", True):
+            data.pop("standardize")
+        if not data.get("split_lines", True):  # all circles (ADR-0070)
+            data.pop("split_lines")
+        if "curve" in data and data["curve"] is None:  # a point profile (ADR-0077)
+            data.pop("curve")
+        return data
 
     @model_validator(mode="after")
     def _layout(self) -> _ShapeBase:
@@ -201,8 +272,16 @@ class _ShapeBase(BaseModel):
             b <= a for a, b in zip(self.splits, self.splits[1:], strict=False)
         ):
             raise ValueError("splits: fractions must increase within (0, 1)")
-        if self.splits and getattr(self, "kind", None) == "mesh":
-            raise ValueError("splits: a mesh shape's panels cannot be split across")
+        if self.split_lines and len(self.split_lines) != len(self.splits):
+            raise ValueError(
+                f"split_lines: {len(self.split_lines)} lines for {len(self.splits)} splits"
+            )
+        for k, line in enumerate(self.split_lines):
+            if line.kind == "custom" and len(line.seams) != count:
+                raise ValueError(
+                    f"split_lines: split {k + 1} has {len(line.seams)} seam heights for "
+                    f"{count} seams"
+                )
         if self.crown_panel_widths and len(self.crown_panel_widths) != count:
             raise ValueError(
                 f"crown_panel_widths: {len(self.crown_panel_widths)} widths for {count} gores "
@@ -241,9 +320,10 @@ class CrownShapeSpec(BaseModel):
 
     Attributes
     ----------
-    kind : {"footprint", "ellipse", "polygon", "outline"}
+    kind : {"footprint", "ellipse", "polygon", "outline", "curve"}
         The shape's footprint scaled to the cap's size; an ellipse; a polygon through
-        corner points; or an outline imported from a DXF or SVG file (its points kept here).
+        corner points; an outline imported from a DXF or SVG file (its points kept here);
+        or a closed curve of anchors and handles (``curve``, ADR-0080).
     width, length : float
         An ellipse's width across the gores and length up the tape, m.
     turn_deg : float
@@ -256,20 +336,33 @@ class CrownShapeSpec(BaseModel):
         A polygon's edges are a smooth curve through its corners.
     source : str
         The file an imported outline was read from (for information).
+    curve : CurveSpec or None
+        A curve outline: closed, m across and up from where the panels meet.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["footprint", "ellipse", "polygon", "outline"]
+    kind: Literal["footprint", "ellipse", "polygon", "outline", "curve"]
     width: float = Field(default=0.0, ge=0.0)
     length: float = Field(default=0.0, ge=0.0)
     turn_deg: float = Field(default=0.0, ge=-180.0, le=180.0)
     points: list[tuple[float, float]] = Field(default_factory=list)
     smooth: bool = False
     source: str = ""
+    curve: CurveSpec | None = None
+
+    @model_serializer(mode="wrap")
+    def _without_curve(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # Left out while unset, so other outlines are stored as before (ADR-0080).
+        data: dict[str, Any] = handler(self)
+        if data.get("curve", 0) is None:
+            data.pop("curve")
+        return data
 
     @model_validator(mode="after")
     def _complete(self) -> CrownShapeSpec:
+        if self.kind == "curve" and (self.curve is None or not self.curve.closed):
+            raise ValueError("crown_shape: a curve outline needs a closed curve of anchors")
         if self.kind == "ellipse" and not (self.width > 0.0 and self.length > 0.0):
             raise ValueError("crown_shape: an ellipse needs a positive width and length")
         if self.kind in ("polygon", "outline") and len(self.points) < 3:
@@ -297,12 +390,32 @@ class TubeShape(_ShapeBase):
 
 
 class RevolvedShape(_ShapeBase):
-    """Profile ``(rho, zeta)`` points (m) revolved about the axis; number of skin gores."""
+    """Profile ``(rho, zeta)`` points (m) revolved about the axis; number of skin gores.
+
+    ``curve`` (project format 15, ADR-0077): the profile as anchors and tangent handles
+    (:class:`envelopelab.curves.CurveSpec`, open, base first); when set, ``profile`` is
+    kept equal to its anchor points and ``smooth`` is ignored; left out of the data while
+    unset."""
 
     kind: Literal["revolved"] = "revolved"
     profile: list[tuple[float, float]] = Field(min_length=2)
     gores: int = Field(default=12, ge=3, le=64)
     smooth: bool = True
+    curve: CurveSpec | None = None
+
+    @model_validator(mode="after")
+    def _curve_profile(self) -> RevolvedShape:
+        if self.curve is None:
+            return self
+        if self.curve.closed:
+            raise ValueError("curve: a revolved profile is an open curve, base first")
+        pts = [(float(a.point[0]), float(a.point[1])) for a in self.curve.anchors]
+        if abs(pts[0][1]) > 1e-9 or pts[0][0] <= 0.0:
+            raise ValueError("curve: the first anchor lies on the base circle (zeta = 0, rho > 0)")
+        if any(r <= 0.0 for r, _z in pts[:-1]) or pts[-1][0] < 0.0:
+            raise ValueError("curve: only the last anchor may lie on the axis")
+        self.profile = pts
+        return self
 
 
 class MeshShape(_ShapeBase):
@@ -379,6 +492,16 @@ def crown_of(spec: ShapeSpec) -> Any:
     c = spec.crown_shape
     if c is None:
         return None
+    if c.kind == "curve":
+        # A curve is the polygon of its densely drawn points (no further smoothing).
+        assert c.curve is not None
+        from envelopelab.project.overlays import curve_points
+
+        return CrownShape(
+            "polygon",
+            size=cap_diameter(spec),
+            points=tuple((float(a), float(b)) for a, b in curve_points(c.curve)),
+        )
     return CrownShape(
         c.kind,
         size=cap_diameter(spec),
@@ -388,6 +511,34 @@ def crown_of(spec: ShapeSpec) -> Any:
         points=tuple((float(a), float(b)) for a, b in c.points),
         smooth=c.smooth,
     )
+
+
+def crown_curve(spec: ShapeSpec, placed: Any = None) -> CurveSpec | None:
+    """The cap's present outline as a closed curve of anchors and handles (m, across and
+    up from where the panels meet; ADR-0080), drawn as before: a circle or ellipse as
+    exact arcs, a polygon by its corners, any other outline fitted within 1 mm. None:
+    the shape has no cap, or its footprint outline is not known yet (``placed``, as for
+    :func:`crown_view`)."""
+    from envelopelab.curves.bezier import rotation_matrix, transform
+    from envelopelab.project.overlays import ellipse_curve, points_curve
+
+    d = cap_diameter(spec)
+    c = spec.crown_shape
+    if not d > 0.0 or isinstance(spec, TubeShape):
+        return None
+    if c is not None and c.kind == "curve":
+        return c.curve
+    if c is None:
+        return ellipse_curve(d, d)
+    if c.kind == "ellipse":
+        turned = transform(ellipse_curve(c.width, c.length).path(), rotation_matrix(c.turn_deg))
+        return CurveSpec.of(turned, digits=6)
+    if c.kind == "polygon" and not c.smooth:
+        return points_curve(c.points, closed=True, fit=False)
+    view = crown_view(spec, placed)
+    if view is None:
+        return None
+    return points_curve(view * widest_radius(spec), closed=True, fit=True)
 
 
 def _meeting_point(spec: ShapeSpec, prim: Any) -> Primitive:
@@ -434,6 +585,7 @@ def to_primitive(spec: ShapeSpec) -> Primitive:
         FreeformShape,
         Placement,
         Revolved,
+        SplitLine,
         Tube,
     )
     from envelopelab.io.reference_mesh import ReferenceMesh
@@ -458,6 +610,9 @@ def to_primitive(spec: ShapeSpec) -> Primitive:
         "cap_direction": math.radians(spec.cap_direction_deg),
     }
     splits = tuple(float(f) for f in spec.splits)
+    split_lines = tuple(
+        SplitLine(line.kind, tuple(float(f) for f in line.seams)) for line in spec.split_lines
+    )
     if isinstance(spec, DomeShape):
         return _meeting_point(
             spec,
@@ -470,6 +625,7 @@ def to_primitive(spec: ShapeSpec) -> Primitive:
                 marks,
                 rc,
                 splits=splits,
+                split_lines=split_lines,
                 **layout,  # type: ignore[arg-type]
                 **crown,  # type: ignore[arg-type]
                 **cap,
@@ -487,6 +643,7 @@ def to_primitive(spec: ShapeSpec) -> Primitive:
                 spec.panels,
                 marks,
                 splits=splits,
+                split_lines=split_lines,
                 **layout,  # type: ignore[arg-type]
                 **crown,  # type: ignore[arg-type]
             )
@@ -499,6 +656,7 @@ def to_primitive(spec: ShapeSpec) -> Primitive:
             spec.panels,
             marks,
             splits=splits,
+            split_lines=split_lines,
             **layout,  # type: ignore[arg-type]
             **crown,  # type: ignore[arg-type]
         )
@@ -514,9 +672,11 @@ def to_primitive(spec: ShapeSpec) -> Primitive:
                 marks,
                 rc,
                 splits=splits,
+                split_lines=split_lines,
                 **layout,  # type: ignore[arg-type]
                 **crown,  # type: ignore[arg-type]
                 **cap,
+                curve=None if spec.curve is None else spec.curve.path(),
             ),
         )
     mesh = ReferenceMesh(
@@ -524,7 +684,17 @@ def to_primitive(spec: ShapeSpec) -> Primitive:
         np.asarray(spec.triangles, dtype=np.int64),
         spec.source,
     )
-    shape = FreeformShape(spec.name, placement, mesh, spec.panels, marks, rc, **layout)  # type: ignore[arg-type]
+    shape = FreeformShape(
+        spec.name,
+        placement,
+        mesh,
+        spec.panels,
+        marks,
+        rc,
+        splits=splits,
+        split_lines=split_lines,
+        **layout,  # type: ignore[arg-type]
+    )
     if spec.crown_shape is not None:
         shape = dataclasses.replace(shape, crown=crown_of(spec))
     if spec.cap_across or spec.cap_up:
@@ -593,10 +763,81 @@ def split_piece(spec: ShapeSpec, index: int) -> dict[str, Any]:
         values["seam_offset_deg"] = round(turned(spec.seam_offset_deg, rim), 9)
     if spec.crown_panel_widths:
         values["crown_panel_widths"] = halved(list(spec.crown_panel_widths))
+    if any(line.kind == "custom" for line in spec.split_lines):
+        # The new seam (in the middle of the piece) at the mean of its neighbours' heights.
+        lines = [line.model_dump(mode="json") for line in spec.split_lines]
+        for line in lines:
+            seams = line["seams"]
+            if seams:
+                mid = 0.5 * (seams[index] + seams[(index + 1) % count])
+                line["seams"] = [*seams[: index + 1], round(mid, 4), *seams[index + 1 :]]
+        values["split_lines"] = lines
     if spec.crown_seam_offset_deg is not None and index == 0:
         crown = list(spec.crown_panel_widths) or rim
         values["crown_seam_offset_deg"] = round(turned(spec.crown_seam_offset_deg, crown), 9)
     return values
+
+
+def split_values(
+    splits: Sequence[float], lines: Sequence[SplitLineSpec | dict[str, Any]] = ()
+) -> dict[str, Any]:
+    """Field values for a shape's horizontal splits and the lines they follow (ADR-0070):
+    sorted by height together, a custom line's split at the mean of its seam heights, and
+    ``split_lines`` empty when every line is a circle.
+
+    Parameters
+    ----------
+    splits : sequence of float
+        Split fractions (of the profile, or of a mesh shape's height).
+    lines : sequence of SplitLineSpec or dict
+        One line per split (empty or short: circles for the rest).
+
+    Returns
+    -------
+    dict
+        ``{"splits": [...], "split_lines": [...]}``.
+    """
+    pairs = []
+    for i, f in enumerate(splits):
+        raw = lines[i] if i < len(lines) else {}
+        line = SplitLineSpec.model_validate(raw)
+        frac = (
+            sum(line.seams) / len(line.seams) if line.kind == "custom" and line.seams else float(f)
+        )
+        pairs.append((round(frac, 4), line.model_dump(mode="json")))
+    pairs.sort(key=lambda p: p[0])
+    out_lines = [line for _f, line in pairs]
+    if all(line["kind"] == "circle" for line in out_lines):
+        out_lines = []
+    return {"splits": [f for f, _l in pairs], "split_lines": out_lines}
+
+
+def moved_split_values(spec: ShapeSpec, index: int, splits: Sequence[float]) -> dict[str, Any]:
+    """Field values after split ``index`` moved to ``splits[index]`` (the others as
+    given): a custom line's seam heights move with it by the same share, within
+    :data:`SPLIT_SEAM_RANGE` (ADR-0070)."""
+    lines = [line.model_dump(mode="json") for line in spec.split_lines]
+    if index < len(lines) and lines[index]["kind"] == "custom":
+        delta = float(splits[index]) - float(spec.splits[index])
+        lo, hi = SPLIT_SEAM_RANGE
+        lines[index]["seams"] = [
+            round(min(max(f + delta, lo), hi), 4) for f in lines[index]["seams"]
+        ]
+    return split_values(splits, lines)
+
+
+def resample_seams(seams: Sequence[float], count: int) -> list[float]:
+    """A custom split line's seam heights for ``count`` seams (fractions): the heights
+    read round the shape as a periodic function of the seam's share of the turn and
+    sampled at the new seams, so a line keeps its shape when gores or panels are added or
+    removed."""
+    vals = np.asarray(seams, dtype=np.float64)
+    n = len(vals)
+    if n == count or n == 0:
+        return [float(v) for v in vals]
+    x = np.arange(count) * n / count
+    out = np.interp(x, np.arange(n + 1), np.concatenate([vals, vals[:1]]))
+    return [round(float(v), 4) for v in out]
 
 
 def piece_count(spec: ShapeSpec) -> int:
@@ -660,16 +901,28 @@ def shape_design(
     PrimitiveError
         When the shape does not fit (the message says why).
     """
-    from envelopelab.features.primitives import FEED_HOLE_SEAM_CLEARANCE, design_primitive
+    from envelopelab.features.primitives import (
+        FEED_HOLE_SEAM_CLEARANCE,
+        PrimitiveError,
+        design_primitive,
+    )
 
+    holes = []
+    length = surface.profile.meridian_length
+    for i, h in enumerate(spec.feed_holes):
+        s, theta = hole_position(spec.placement, h, surface)
+        if not 0.0 < s < length:
+            raise PrimitiveError(
+                f"{spec.name}: feed hole {i + 1} ({h.up:+.3f} m up the tape from the base "
+                "point) is off the envelope"
+            )
+        holes.append((s, theta, h.radius))
     return design_primitive(
         to_primitive(spec),
         surface,
         seam_allowance=spec.seam_allowance,
         feed_hole_radius=spec.feed_hole_radius,
-        feed_holes=[
-            (h.tape_position, surface.theta_at(h.gore, h.across), h.radius) for h in spec.feed_holes
-        ],
+        feed_holes=holes,
         seam_clearance=FEED_HOLE_SEAM_CLEARANCE if seam_clearance is None else seam_clearance,
     )
 
@@ -686,6 +939,40 @@ def shape_preview(spec: ShapeSpec, surface: EnvelopeSurface) -> PrimitiveDesign:
     from envelopelab.features.primitives import preview_primitive
 
     return preview_primitive(to_primitive(spec), surface)
+
+
+def hole_position(
+    placement: ShapePlacement, hole: FeedHole, surface: EnvelopeSurface
+) -> tuple[float, float]:
+    r"""Envelope position of a feed hole's centre: tape position (m) and azimuth (rad).
+
+    .. math:: s = s_0 + \Delta_{up}, \qquad \theta = \theta_0 + \Delta_{across} / r(s)
+
+    with :math:`(s_0, \theta_0)` the base point and :math:`r(s)` the tape's radius at
+    the hole, so ``across`` is a distance along the parallel through the hole (ADR-0071).
+    """
+    s = float(placement.tape_position) + float(hole.up)
+    theta0 = surface.theta_at(placement.gore, placement.across)
+    r = float(surface.radius_height(np.array([s]))[0][0])
+    return s, theta0 + (float(hole.across) / r if r > 1e-9 else 0.0)
+
+
+def relative_hole(
+    placement: ShapePlacement,
+    surface: EnvelopeSurface,
+    tape_position: float,
+    theta: float,
+    radius: float,
+) -> FeedHole:
+    """The feed hole whose centre is at tape position ``tape_position`` (m) and azimuth
+    ``theta`` (rad), placed from the base point (the inverse of :func:`hole_position`)."""
+    s = float(tape_position)
+    theta0 = surface.theta_at(placement.gore, placement.across)
+    turn = (float(theta) - theta0 + math.pi) % (2.0 * math.pi) - math.pi
+    r = float(surface.radius_height(np.array([s]))[0][0])
+    return FeedHole(
+        across=round(r * turn, 6), up=round(s - placement.tape_position, 6), radius=radius
+    )
 
 
 def feed_hole_clearance(design: DesignDocument, patterns: PatternSet) -> float:
@@ -732,22 +1019,18 @@ def clear_feed_holes(
     for i, (hole, mark) in enumerate(zip(spec.feed_holes, placed.extra_feed_holes, strict=True)):
         if feed_hole_seam_clearance(surface, mark.row, mark.centre_xy, mark.radius) >= clearance:
             continue
-        theta = surface.theta_at(hole.gore, hole.across)
-        found = clear_feed_hole(placed, hole.tape_position, theta, hole.radius, clearance)
+        s0, theta = hole_position(spec.placement, hole, surface)
+        found = clear_feed_hole(placed, s0, theta, hole.radius, clearance)
         where = f"{spec.name}: feed hole in gore {mark.gore} row {mark.row}"
         if found is None:
             notes.append(f"{where} cannot be moved clear of the seams inside its panel")
             continue
         s, th = found
-        g = float(surface.gore_position(np.array([th]))[0])
-        gore = int(math.floor(g)) % surface.gore_count + 1
-        across = round(g - math.floor(g) - 0.5, 4)
-        holes[i] = hole.model_copy(
-            update={"gore": gore, "tape_position": round(s, 4), "across": across}
-        )
+        new = relative_hole(spec.placement, surface, s, th, hole.radius)
+        holes[i] = new
         notes.append(
-            f"{where} moved clear of the seams (tape position {hole.tape_position:.3f} "
-            f"-> {s:.3f} m, across {hole.across:+.3f} -> {across:+.3f})"
+            f"{where} moved clear of the seams (from the base point: up {hole.up:+.3f} -> "
+            f"{new.up:+.3f} m, across {hole.across:+.3f} -> {new.across:+.3f} m)"
         )
     if spec.feed_hole_radius is not None and placed.feed_hole is not None:
         centre = placed.feed_hole
