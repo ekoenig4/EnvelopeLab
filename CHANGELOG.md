@@ -3,6 +3,8 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Fixed: nesting a piece whose label area lies left of its outline could place a
+  neighbour on the piece (the outline's skyline profile slid to the area's left edge).
 - Changed: template and nested-sheet **labels are placed so they never overlap and stay
   legible** (ADR-0063): every label inside its piece, clear of every drawn line and other
   label, at least 8 pt; text that cannot fit goes into a label band under the piece; the

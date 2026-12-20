@@ -249,7 +249,15 @@ def _shape(
     turned = turn_points(cut, angle)
     lines = [np.asarray(ln, dtype=np.float64) for ln in extra]
     corner = np.vstack([turned, *lines]).min(axis=0)
+    # column_profile counts columns from the outline's own left edge: start the frame a
+    # whole number of columns left of it, so lines further left (a label block hanging
+    # off that side) keep the outline's columns where the outline is.
+    left = float(turned[:, 0].min())
+    before = int(math.ceil((left - float(corner[0])) / column - 1e-9))
+    corner = np.array([left - before * column, float(corner[1])])
     lo, hi = column_profile(turned - corner, column)
+    lo = np.concatenate([np.full(before, np.inf), lo])
+    hi = np.concatenate([np.full(before, -np.inf), hi])
     lo, hi = _with_lines(lo, hi, [ln - corner for ln in lines], column)
     g = int(math.ceil(gap / column - 1e-9))
     # Column j of ``wide`` is the piece's column j - g; it sees the piece's columns within

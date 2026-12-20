@@ -149,6 +149,25 @@ def test_extra_lines_stay_clear_of_other_pieces() -> None:
     assert seg[:, 1].min() >= MARGIN - 1e-9  # the band is on the sheet too
 
 
+def test_a_block_left_of_the_outline_keeps_the_outline_in_place() -> None:
+    # A label block hanging off a piece's left side (ADR-0064): the outline's own profile
+    # must stay where the outline is, not slide to the block's left edge.
+    tall = _rect(0.3, 0.8)
+    pieces = [("tall", tall), *[(f"r{k}", _rect(0.25, 0.25)) for k in range(12)]]
+
+    def block(name: str, angle: float) -> list[FloatArray]:
+        if name != "tall":
+            return []
+        turned = turn_points(tall, angle)
+        lo, hi = turned.min(axis=0), turned.max(axis=0)
+        x0, x1 = lo[0] - 0.17, lo[0] + 0.03  # straddles the left edge
+        y0, y1 = hi[1] - 0.15, hi[1] - 0.05
+        return [np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]])]
+
+    kept = nest(pieces, ROLL, extra=block)
+    _check_layout(kept, pieces, kept.settings.gap)
+
+
 @settings(max_examples=25, deadline=None)
 @given(
     st.lists(
