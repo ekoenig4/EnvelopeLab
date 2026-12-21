@@ -3,6 +3,9 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Added: a **progress window while a build pack is exported**, saying what is being
+  written (pieces, each template, the nesting, each document), with a *Cancel* button
+  that stops the export at its next step.
 - Changed: **build-pack export is about 3 times faster** (the sample with three shapes and
   every document: 78 s to 27 s; a 1:3 model of a 2,600 m³ special shape: 72 s to 49 s).
   The label placement's free-room scan and the CAD preview images are computed in bulk.

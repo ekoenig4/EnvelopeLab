@@ -270,6 +270,34 @@ def test_the_print_summary_counts_the_pages_written(nested_pack: Path) -> None:
     assert summary.saved == summary.pages - nested.pages > 0
 
 
+def test_an_export_reports_its_progress_and_can_be_cancelled(tmp_path: Path) -> None:
+    from envelopelab.export.build_pack import ExportCancelledError, PackExtras
+
+    calls: list[tuple[str, float]] = []
+    extras = PackExtras(include=frozenset({"spec", "index"}))
+    export_build_pack(
+        DESIGN,
+        [],
+        tmp_path / "pack",
+        extras=extras,
+        nest=NestSettings(),
+        progress=lambda text, done: calls.append((text, done)),
+    )
+    done = [d for _t, d in calls]
+    assert done == sorted(done) and 0.0 <= done[0] and done[-1] >= 0.99
+    texts = " | ".join(t for t, _d in calls)
+    for step in ("Making the pieces", "Writing Spec summary", "Nesting:", "Writing template"):
+        assert step in texts
+
+    def cancel(text: str, _done: float) -> None:
+        if text.startswith("Writing template"):
+            raise ExportCancelledError(text)
+
+    with pytest.raises(ExportCancelledError):
+        export_build_pack(DESIGN, [], tmp_path / "stopped", progress=cancel)
+    assert not (tmp_path / "stopped" / "cad" / "index.json").exists()
+
+
 def test_pack_without_nesting_has_no_nested_sheets(tmp_path: Path) -> None:
     export_build_pack(DESIGN, [], tmp_path)
     assert "nested" not in _index(tmp_path)

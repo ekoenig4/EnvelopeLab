@@ -37,6 +37,11 @@ panel); the pack format is described in [Build pack](../formats/build-pack.md).
 The pack is not written while a special shape is being placed or cannot be placed, so
 it never leaves a shape out without saying so.
 
+While the pack is written, a progress window says what is being written (each piece's
+template, the nesting, each document). **Cancel** stops the export at its next step; the
+files already written stay in the folder, but without `cad/index.json` the pack is
+incomplete: export it again.
+
 When the pack is written, a message (and the status bar) says what it takes to print:
 
 * the pages (or sheets of paper) of the templates in `print/`, how many pieces they hold

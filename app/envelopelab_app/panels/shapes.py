@@ -74,7 +74,12 @@ from PySide6.QtWidgets import (
 )
 
 from envelopelab.curves import CurveSpec
-from envelopelab.export.build_pack import DEFAULT_ROLL_WIDTH, PackExtras
+from envelopelab.export.build_pack import (
+    DEFAULT_ROLL_WIDTH,
+    ExportCancelledError,
+    PackExtras,
+    Progress,
+)
 from envelopelab.export.print_summary import pack_print_lines
 from envelopelab.export.scale_model import ScaleModel
 from envelopelab.export.templates import MARGIN, roll_fit, turn_points
@@ -1782,6 +1787,7 @@ class ShapesPanel(QWidget):
         roll_width: float = DEFAULT_ROLL_WIDTH,
         scale_model: ScaleModel | None = None,
         nest: Any = None,
+        progress: Progress | None = None,
     ) -> Path | None:
         """Write the build pack of the envelope and every placed shape; returns the index.
 
@@ -1792,7 +1798,9 @@ class ShapesPanel(QWidget):
         model on paper instead (:mod:`envelopelab.export.scale_model`; no documents);
         ``nest`` (:class:`envelopelab.export.nesting.NestSettings`) also nests the
         templates on shared sheets: roll-wide, or of a scale model's paper (ADR-0082,
-        ADR-0085).
+        ADR-0085). ``progress(text, done)`` is called as the export goes on; when it
+        raises :class:`~envelopelab.export.build_pack.ExportCancelledError` the export
+        stops (None, with a message).
         """
         from envelopelab.export.build_pack import export_build_pack
 
@@ -1801,22 +1809,29 @@ class ShapesPanel(QWidget):
         if session is None or inputs is None:
             return None
         placed, fabrics, groups, standardize = inputs
-        index = self.controller.attempt(
-            export_build_pack,
-            session.design,
-            placed,
-            out_dir,
-            session.patterns,
-            fabrics,
-            roll_width=roll_width,
-            extras=extras,
-            groups=groups,
-            colours=session.state.colours,
-            overlays=session.state.overlays,
-            nest=nest,
-            scale_model=scale_model,
-            standardize=standardize,
-        )
+        try:
+            index = self.controller.attempt(
+                export_build_pack,
+                session.design,
+                placed,
+                out_dir,
+                session.patterns,
+                fabrics,
+                roll_width=roll_width,
+                extras=extras,
+                groups=groups,
+                colours=session.state.colours,
+                overlays=session.state.overlays,
+                nest=nest,
+                scale_model=scale_model,
+                standardize=standardize,
+                progress=progress,
+            )
+        except ExportCancelledError:
+            self.controller.message.emit(
+                f"Export cancelled: {out_dir} holds the files written before it stopped"
+            )
+            return None
         if index is not None:
             what = "Build pack" if scale_model is None else f"Scale model {scale_model.label()}"
             summary = pack_print_lines(index)

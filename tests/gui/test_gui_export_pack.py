@@ -376,3 +376,33 @@ def test_large_model_pieces_can_be_split_across_sheets(
     assert index is not None and check_pack(tmp_path / "model") == []
     data = json.loads(index.read_text())
     assert any("tile" in p for t in data["templates"] for p in t["pages"])
+
+
+def test_a_cancelled_export_says_so(gore_window: MainWindow, tmp_path: Path) -> None:
+    from envelopelab.export.build_pack import ExportCancelledError
+
+    seen: list[float] = []
+
+    def cancel(text: str, done: float) -> None:
+        seen.append(done)
+        if text.startswith("Writing template"):
+            raise ExportCancelledError(text)
+
+    assert gore_window.export_build_pack(tmp_path, frozenset(), progress=cancel) is None
+    assert seen and "Export cancelled" in gore_window.statusBar().currentMessage()
+
+
+def test_the_export_progress_dialog_follows_and_cancels(gore_window: MainWindow) -> None:
+    import pytest
+
+    from envelopelab.export.build_pack import ExportCancelledError
+
+    dialog, report = gore_window._export_progress()
+    try:
+        report("Writing template 3 of 10", 0.5)
+        assert dialog.value() == 500 and dialog.labelText() == "Writing template 3 of 10"
+        dialog.cancel()
+        with pytest.raises(ExportCancelledError):
+            report("Writing template 4 of 10", 0.6)
+    finally:
+        dialog.close()

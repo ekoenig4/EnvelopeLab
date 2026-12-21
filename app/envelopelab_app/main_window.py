@@ -10,6 +10,7 @@ from typing import Any
 from PySide6.QtCore import QByteArray, QSettings, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QCloseEvent, QKeySequence
 from PySide6.QtWidgets import (
+    QApplication,
     QFileDialog,
     QFrame,
     QInputDialog,
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QProgressBar,
+    QProgressDialog,
     QScrollArea,
     QSplitter,
     QStackedWidget,
@@ -953,16 +955,50 @@ class MainWindow(QMainWindow):
             self.settings.setValue("export/nest", "true" if nest_on else "false")
             self.settings.setValue("export/nest_length", str(dialog.nest_length.value()))
             model = dialog.scale_model()
-            if model is not None:
-                index = self.export_scale_model(
-                    dialog.path(), model, dialog.include(), dialog.nest()
-                )
-            else:
-                index = self.export_build_pack(
-                    dialog.path(), dialog.include(), dialog.roll_width(), nest=dialog.nest()
-                )
+            progress, report = self._export_progress()
+            try:
+                if model is not None:
+                    index = self.export_scale_model(
+                        dialog.path(), model, dialog.include(), dialog.nest(), report
+                    )
+                else:
+                    index = self.export_build_pack(
+                        dialog.path(),
+                        dialog.include(),
+                        dialog.roll_width(),
+                        nest=dialog.nest(),
+                        progress=report,
+                    )
+            finally:
+                progress.close()
             if index is not None and self.interactive:
                 self._report_pack(dialog.path(), index)
+
+    def _export_progress(self) -> tuple[QProgressDialog, Callable[[str, float], None]]:
+        """A progress dialog for a build-pack export and the ``progress(text, done)``
+        callback that updates it (:data:`envelopelab.export.build_pack.Progress`). Its
+        *Cancel* button stops the export at its next step."""
+        from envelopelab.export.build_pack import ExportCancelledError
+
+        steps = 1000
+        dialog = QProgressDialog("Preparing the build pack...", "Cancel", 0, steps, self)
+        dialog.setWindowTitle("Exporting build pack")
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        dialog.setMinimumDuration(0)
+        dialog.setAutoClose(False)
+        dialog.setAutoReset(False)
+        dialog.setMinimumWidth(460)
+        dialog.setValue(0)
+        QApplication.processEvents()
+
+        def report(text: str, done: float) -> None:
+            dialog.setLabelText(text)
+            dialog.setValue(min(steps, max(0, round(done * steps))))
+            QApplication.processEvents()
+            if dialog.wasCanceled():
+                raise ExportCancelledError("export cancelled")
+
+        return dialog, report
 
     def _report_pack(self, folder: Path, index: Path) -> None:
         """Say where the pack went and what it takes to print (pages, and the saving and
@@ -982,6 +1018,7 @@ class MainWindow(QMainWindow):
         model: ScaleModel,
         include: frozenset[str] | None = None,
         nest: Any = None,
+        progress: Any = None,
     ) -> Path | None:
         """Write a 1:n scale model of the design and its shapes: every piece and document
         at model size, each piece printed on one sheet of the model's paper
@@ -1010,7 +1047,12 @@ class MainWindow(QMainWindow):
             ),
         )
         return self.shapes.export_pack(
-            out_dir, extras, self.prefs.print_roll_width, scale_model=model, nest=nest
+            out_dir,
+            extras,
+            self.prefs.print_roll_width,
+            scale_model=model,
+            nest=nest,
+            progress=progress,
         )
 
     def _view_scenes(self, chosen: frozenset[str]) -> tuple[Any, dict[str, Any]] | None:
@@ -1035,6 +1077,7 @@ class MainWindow(QMainWindow):
         include: frozenset[str] | None = None,
         roll_width: float | None = None,
         nest: Any = None,
+        progress: Any = None,
     ) -> Path | None:
         """Write the build pack: the cutting sheets and the documents of ``include``
         (default all of :data:`envelopelab.export.documents.DOCUMENTS`), the 3D view
@@ -1079,6 +1122,7 @@ class MainWindow(QMainWindow):
             extras,
             self.prefs.print_roll_width if roll_width is None else roll_width,
             nest=nest,
+            progress=progress,
         )
 
     def lift_chart_dialog(self) -> bool:

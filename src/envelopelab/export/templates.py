@@ -1679,6 +1679,7 @@ def nest_templates(
     roll_width: float,
     settings: NestSettings | None = None,
     model: ScaleModel | None = None,
+    progress: Callable[[str, float], None] | None = None,
 ) -> NestLayout:
     """Nest every template page's piece on shared sheets
     (:func:`envelopelab.export.nesting.nest`); each piece is keyed by its template file.
@@ -1704,6 +1705,9 @@ def nest_templates(
         Gap and longest sheet.
     model : ScaleModel, optional
         Nest on the model's paper instead of the roll.
+    progress : callable, optional
+        ``progress(text, done)`` (done 0 to 1), called as each piece is laid out to be
+        nested (:data:`envelopelab.export.build_pack.Progress`).
     """
     from envelopelab.export.nesting import NEST_COLUMN, NestSettings, nest
     from envelopelab.export.piece_art import piece_art
@@ -1712,8 +1716,15 @@ def nest_templates(
     pages = {t.name: t.pages[0] for t in files}
     pieces = [(t.name, t.pages[0].sheet.cut) for t in files]
 
+    seen: dict[str, int] = {}
+    tries = 1 if model is None or model.paper.height is None else 2
+
     def extra_for(width: float, calibrate: bool) -> Callable[[str, float], list[FloatArray]]:
         def extra(name: str, angle: float) -> list[FloatArray]:
+            if progress is not None and f"{width}:{name}" not in seen:
+                seen[f"{width}:{name}"] = len(seen)
+                done = len(seen) / (len(pieces) * tries)
+                progress(f"Nesting: laying out piece {name}", min(done, 1.0))
             band = piece_art(pages[name], angle, width, calibrate).band_outline()
             return [] if band is None else [band]
 

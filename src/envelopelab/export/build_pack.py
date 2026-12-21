@@ -53,7 +53,7 @@ generated from the same values that draw the geometry, never typed.
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -102,6 +102,33 @@ RIM_PAGE_MARGIN = 0.1
 
 class BuildPackError(ValueError):
     """An export that cannot be written as asked."""
+
+
+class ExportCancelledError(Exception):
+    """Raised by a progress callback to stop an export; the files written so far stay."""
+
+
+#: ``progress(text, done)``: what the export is doing and how much of it is done (0 to 1).
+#: It may raise :class:`ExportCancelledError` to stop the export.
+Progress = Callable[[str, float], None]
+
+
+@dataclass(frozen=True)
+class _Stage:
+    """A share ``lo`` to ``hi`` of an export's progress (:data:`Progress`)."""
+
+    report: Progress | None
+    lo: float = 0.0
+    hi: float = 1.0
+
+    def __call__(self, text: str, done: float = 0.0) -> None:
+        if self.report is not None:
+            self.report(text, self.lo + (self.hi - self.lo) * min(max(done, 0.0), 1.0))
+
+    def part(self, lo: float, hi: float) -> _Stage:
+        """The share ``lo`` to ``hi`` (of 0 to 1) of this stage."""
+        span = self.hi - self.lo
+        return _Stage(self.report, self.lo + span * lo, self.lo + span * hi)
 
 
 @dataclass
@@ -1498,6 +1525,7 @@ def write_pack(
     nest: NestSettings | None = None,
     scale_model: ScaleModel | None = None,
     sewing: dict[str, dict[str, Any]] | None = None,
+    progress: Progress | None = None,
 ) -> Path:
     """Write a build pack: the 1:1 template PDFs at the top of ``out_dir``
     (:mod:`envelopelab.export.templates`), the nested sheets when ``nest`` is given
@@ -1535,6 +1563,8 @@ def write_pack(
         Every special shape's sewing steps by shape name
         (:meth:`envelopelab.export.sewing.SewingPlan.as_dict`, ADR-0068), listed in the
         index and followed again by the QA.
+    progress : callable, optional
+        ``progress(text, done)`` (:data:`Progress`).
 
     Returns
     -------
@@ -1548,6 +1578,8 @@ def write_pack(
         write_nested_pdf,
         write_template_pdf,
     )
+
+    stage = _Stage(progress)
 
     names = [s.name for s in sheets]
     if len(set(names)) != len(names):
@@ -1573,7 +1605,9 @@ def write_pack(
             for name in [tpage.sheet.name, *sources]:
                 drawn_on.setdefault(name, tfile.name)
     entries: list[dict[str, Any]] = []
-    for sheet in sheets:
+    dxf_stage = stage.part(0.0, 0.1)
+    for k, sheet in enumerate(sheets):
+        dxf_stage(f"Writing the DXF of {sheet.name} ({k + 1} of {len(sheets)})", k / len(sheets))
         write_dxf(sheet, cad / f"{sheet.name}.dxf")
         w, h = sheet.finished_size
         entries.append(
@@ -1603,7 +1637,11 @@ def write_pack(
             ]
     templates = []
     written: list[list[dict[str, object]]] = []
-    for tfile in files:
+    pdf_stage = stage.part(0.1, 0.6 if nest is not None else 0.98)
+    for k, tfile in enumerate(files):
+        pdf_stage(
+            f"Writing template {k + 1} of {len(files)}: {Path(tfile.name).name}", k / len(files)
+        )
         (out / tfile.name).parent.mkdir(parents=True, exist_ok=True)
         pages = write_template_pdf(tfile, out / tfile.name, roll_width, scale_model)
         written.append(pages)
@@ -1616,7 +1654,7 @@ def write_pack(
         )
     nested: dict[str, Any] | None = None
     if nest is not None:
-        lay = nest_templates(files, roll_width, nest, scale_model)
+        lay = nest_templates(files, roll_width, nest, scale_model, stage.part(0.6, 0.85))
         placed = [p.name for s in lay.sheets for p in s.placements]
         name = nested_file_name(title, scale_model)
         nested = {
@@ -1639,6 +1677,7 @@ def write_pack(
             nested["paper"] = scale_model.paper.name
             nested["template_pages"] = sum(sheets_alone[n] for n in placed)
         if lay.sheets:
+            stage(f"Writing the nested sheets ({len(lay.sheets)})", 0.85)
             nested["pages"] = write_nested_pdf(files, lay, out / name, scale_model)
     index = {
         "format": PACK_FORMAT,
@@ -1665,6 +1704,7 @@ def write_pack(
         ],
     }
     path = cad / INDEX
+    stage("Writing the index", 0.99)
     path.write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
     return path
 
@@ -1707,6 +1747,7 @@ def export_build_pack(
     nest: NestSettings | None = None,
     scale_model: ScaleModel | None = None,
     standardize: Collection[str] = (),
+    progress: Progress | None = None,
 ) -> Path:
     """Export the envelope rows, the parachute, and every primitive's pieces and marking
     sheets, and the documents chosen in ``extras``.
@@ -1759,13 +1800,18 @@ def export_build_pack(
         Names of the special shapes whose rim pieces are standardized (ADR-0067,
         :func:`standardize_pieces`): cut from the deepest piece's template and trimmed to
         their own rim lines.
+    progress : callable, optional
+        ``progress(text, done)`` (:data:`Progress`), called as the export goes on; it
+        may raise :class:`ExportCancelledError` to stop it.
 
     Returns
     -------
     Path
         ``index.json``.
     """
+    stage = _Stage(progress)
     if scale_model is not None:
+        stage("Scaling the design to the model")
         design, primitives, patterns, overlays, marking_allowance, hole_hem, extras = _model_inputs(
             scale_model,
             design,
@@ -1776,6 +1822,7 @@ def export_build_pack(
             hole_hem,
             extras,
         )
+    stage("Making the pieces", 0.05)
     sheets, pairs, layouts = pack_sheets(
         design,
         primitives,
@@ -1810,6 +1857,7 @@ def export_build_pack(
             layouts,
             scale_model=scale_model,
             nest=nest,
+            progress=stage.part(0.15, 0.55),
         )
     return write_pack(
         sheets,
@@ -1823,6 +1871,7 @@ def export_build_pack(
         nest=nest,
         scale_model=scale_model,
         sewing=_sewing(primitives),
+        progress=stage.part(0.55 if extras is not None and extras.include else 0.15, 1.0),
     )
 
 
@@ -2048,12 +2097,13 @@ def write_documents(
     overlays: Sequence[Any] = (),
     nest: NestSettings | None = None,
     scale_model: ScaleModel | None = None,
+    progress: Progress | None = None,
 ) -> tuple[list[dict[str, str]], Any]:
     """Write the documents of ``extras`` into ``out``; returns their index entries and the
     provenance used. The build-pack index is written last: it lists every file (the
     nested sheets too, when ``nest`` is given). With panel ``colours`` the 3D view draws
     them (when it is the default design scene) and the planning documents add the colour
-    plan."""
+    plan. ``progress(text, done)`` (:data:`Progress`) is called before each document."""
     from envelopelab.export import documents as docs
     from envelopelab.export.shop import (
         FileEntry,
@@ -2068,6 +2118,16 @@ def write_documents(
     unknown = set(extras.include) - set(docs.DOCUMENTS)
     if unknown:
         raise BuildPackError(f"unknown build-pack documents: {sorted(unknown)}")
+    # The build-pack index is written last (it lists every file, the nested sheets too).
+    chosen = [k for k in docs.DOCUMENTS if k in extras.include and k != "index"]
+    chosen += ["index"] if "index" in extras.include else []
+    stage = _Stage(progress)
+
+    def step(key: str) -> None:
+        title = docs.DOCUMENTS[key].title.split(":")[0].split(" (")[0]
+        text = f"Writing {title}" + (" (nesting the pieces)" if key == "index" and nest else "")
+        stage(text, chosen.index(key) / len(chosen))
+
     out.mkdir(parents=True, exist_ok=True)
     outputs = extras.outputs
     if outputs is None:
@@ -2105,6 +2165,7 @@ def write_documents(
             written.append((path, kind, group, tag, what))
 
     if "viewer" in extras.include:
+        step("viewer")
         scene = extras.scene
         if scene is None:
             scene = design_scene(
@@ -2129,8 +2190,10 @@ def write_documents(
                 )
             )
     if "spec" in extras.include:
+        step("spec")
         add("spec", write_spec_summary(ctx, out / docs.document_files(stem, "spec")[0]))
     if "planning" in extras.include:
+        step("planning")
         from envelopelab.export import planning
 
         add(
@@ -2146,6 +2209,7 @@ def write_documents(
             for path, what in write_colour_plan(ctx, out):
                 written.append((path, "planning", "LAYOUT & PLANNING", "REF", what))
     if "lift_chart" in extras.include:
+        step("lift_chart")
         from envelopelab.export.lift_chart import write_lift_chart
 
         pdf_name, csv_name = docs.document_files(stem, "lift_chart")
@@ -2156,12 +2220,15 @@ def write_documents(
             ),
         )
     if "sewing" in extras.include:
+        step("sewing")
         from envelopelab.export.planning import write_sewing_schedule
 
         add("sewing", write_sewing_schedule(ctx, out / docs.document_files(stem, "sewing")[0]))
     if "build_log" in extras.include:
+        step("build_log")
         add("build_log", write_build_log(ctx, out / docs.document_files(stem, "build_log")[0]))
     if "assembly" in extras.include:
+        step("assembly")
         from envelopelab.export import assembly
         from envelopelab.export.templates import piece_name
 
@@ -2187,6 +2254,7 @@ def write_documents(
                 )
             )
     if "appendages" in extras.include:
+        step("appendages")
         from envelopelab.export import appendages as app
 
         for prim in primitives:
@@ -2219,6 +2287,7 @@ def write_documents(
                 (vent_panels, "appendages", "APPENDAGES", "REF", "which panels carry the vents")
             )
     if "top_bottom" in extras.include:
+        step("top_bottom")
         from envelopelab.export import appendages as app
 
         add(
@@ -2227,6 +2296,7 @@ def write_documents(
             app.write_scoop(ctx, out / ctx.file("scoop.pdf")),
         )
     if "cad" in extras.include:
+        step("cad")
         from envelopelab.export.cad import write_cad
 
         for path, what in write_cad(ctx, out):
@@ -2236,6 +2306,7 @@ def write_documents(
         for path, kind, _group, _tag, what in written
     ]
     if "index" in extras.include:
+        step("index")
         index_name = docs.document_files(stem, "index")[0]
         files = [FileEntry(index_name, *docs.document_description(index_name, stem)[1:])]
         files += [FileEntry(path.name, group, tag, what) for path, _k, group, tag, what in written]
