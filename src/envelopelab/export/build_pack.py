@@ -55,7 +55,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Callable, Collection, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -82,6 +82,9 @@ PACK_FORMAT = "envelopelab-build-pack/9"
 CAD_DIR = "cad"
 INDEX = "index.json"
 DEFAULT_ROLL_WIDTH = 60 * 0.0254  # m (60 in roll, AGENTS.md example)
+#: Longest page of the print roll the application starts from, m (ADR-0087): PDF readers
+#: show pages up to 200 in (5.08 m; ISO 32000-1 Annex C; source: datasheet), rounded down.
+DEFAULT_ROLL_LENGTH = 5.0
 SEWN_EDGE_TOLERANCE = 0.003  # m (AGENTS.md §6.6 default; source: assumed)
 PDF_MARGIN = 0.02  # m round each page's content
 CALIBRATION_LENGTHS = (0.5, 0.2, 0.1)  # m, longest that fits is used
@@ -1527,7 +1530,7 @@ def write_pack(
     scale_model: ScaleModel | None = None,
     sewing: dict[str, dict[str, Any]] | None = None,
     progress: Progress | None = None,
-    max_page_length: float | None = None,
+    roll_length: float | None = None,
 ) -> Path:
     """Write a build pack: the 1:1 template PDFs at the top of ``out_dir``
     (:mod:`envelopelab.export.templates`), the nested sheets when ``nest`` is given
@@ -1567,11 +1570,12 @@ def write_pack(
         index and followed again by the QA.
     progress : callable, optional
         ``progress(text, done)`` (:data:`Progress`).
-    max_page_length : float, optional
-        Longest template page on stock of any length, m (ADR-0087): the roll full size,
-        or a ``scale_model``'s paper with only a width; a piece whose page would be
-        longer is printed on consecutive overlapping pages. None (default): every page
-        as long as its piece. Recorded in the index (``max_page_length_mm``).
+    roll_length : float, optional
+        Longest page of the print roll, m (ADR-0087): a piece whose page would be longer
+        is printed on consecutive overlapping pages, and nested sheets are no longer.
+        None (default): every page as long as its piece. A ``scale_model`` uses its
+        paper's instead (:attr:`envelopelab.export.scale_model.PaperSize.max_length`).
+        The limit used is recorded in the index (``max_page_length_mm``).
 
     Returns
     -------
@@ -1595,10 +1599,7 @@ def write_pack(
         raise BuildPackError("roll width must exceed the page margins")
     if not sheets:
         raise BuildPackError("no sheets to write")
-    if max_page_length is not None and not (
-        max_page_length > 0.0 and math.isfinite(max_page_length)
-    ):
-        raise BuildPackError("the longest page must be a positive length")
+    max_page_length, nest = stock_length(roll_length, scale_model, nest)
     out = Path(out_dir)
     cad = out / CAD_DIR
     cad.mkdir(parents=True, exist_ok=True)
@@ -1724,6 +1725,27 @@ def write_pack(
     return path
 
 
+def stock_length(
+    roll_length: float | None, model: ScaleModel | None, nest: NestSettings | None = None
+) -> tuple[float | None, NestSettings | None]:
+    """The longest page of the stock a pack prints on (ADR-0087), m: the print roll's
+    ``roll_length``, or a scale ``model``'s paper's (None: no limit; a fixed paper size
+    has none, its pages are the paper); and the nesting settings ``nest`` with nested
+    sheets no longer than it.
+
+    Raises
+    ------
+    BuildPackError
+        When ``roll_length`` is not a positive length.
+    """
+    if roll_length is not None and not (roll_length > 0.0 and math.isfinite(roll_length)):
+        raise BuildPackError("the roll's longest page must be a positive length")
+    limit = roll_length if model is None else model.paper.max_length
+    if nest is not None and limit is not None and limit < nest.max_length:
+        nest = replace(nest, max_length=limit)
+    return limit, nest
+
+
 def _scale_entry(model: ScaleModel) -> dict[str, Any]:
     """The ``scale_model`` record of the index: the scale, the paper (mm) and whether
     pieces larger than the paper are split across sheets (format 7)."""
@@ -1739,6 +1761,9 @@ def _scale_entry(model: ScaleModel) -> dict[str, Any]:
         "paper_height_mm": None
         if model.paper.height is None
         else round(model.paper.height * MM, 3),
+        "paper_max_length_mm": None
+        if model.paper.max_length is None
+        else round(model.paper.max_length * MM, 3),
         "margin_mm": round(model.margin * MM, 3),
         "seam_allowance_mm": None if allowance is None else round(allowance * MM, 3),
         "tile": model.tile,
@@ -1763,7 +1788,7 @@ def export_build_pack(
     scale_model: ScaleModel | None = None,
     standardize: Collection[str] = (),
     progress: Progress | None = None,
-    max_page_length: float | None = None,
+    roll_length: float | None = None,
 ) -> Path:
     """Export the envelope rows, the parachute, and every primitive's pieces and marking
     sheets, and the documents chosen in ``extras``.
@@ -1803,8 +1828,9 @@ def export_build_pack(
         the row under its centre.
     nest : NestSettings, optional
         Also nest the template pieces on shared sheets (ADR-0082, :func:`write_pack`):
-        roll-wide sheets up to ``nest.max_length`` long, or for a ``scale_model`` sheets
-        of its paper (ADR-0085); None (default): one page per piece only.
+        roll-wide sheets up to ``nest.max_length`` long (and no longer than
+        ``roll_length``), or for a ``scale_model`` sheets of its paper (ADR-0085);
+        None (default): one page per piece only.
     scale_model : ScaleModel, optional
         Write a 1:n scale model instead (:mod:`envelopelab.export.scale_model`,
         ADR-0063): the design, shapes, row annotations and overlays scaled first, so every
@@ -1819,9 +1845,11 @@ def export_build_pack(
     progress : callable, optional
         ``progress(text, done)`` (:data:`Progress`), called as the export goes on; it
         may raise :class:`ExportCancelledError` to stop it.
-    max_page_length : float, optional
-        Longest template page on the roll, or on a model's paper with only a width, m
-        (ADR-0087, :func:`write_pack`); None (default): no limit.
+    roll_length : float, optional
+        Longest page of the print roll, m (ADR-0087, :func:`write_pack`): longer pieces
+        are printed on several pages along their length and nested sheets are no longer;
+        None (default): no limit. A scale model uses its paper's
+        (:attr:`envelopelab.export.scale_model.PaperSize.max_length`).
 
     Returns
     -------
@@ -1829,6 +1857,7 @@ def export_build_pack(
         ``index.json``.
     """
     stage = _Stage(progress)
+    nest = stock_length(roll_length, scale_model, nest)[1]
     if scale_model is not None:
         stage("Scaling the design to the model")
         design, primitives, patterns, overlays, marking_allowance, hole_hem, extras = _model_inputs(
@@ -1890,7 +1919,7 @@ def export_build_pack(
         nest=nest,
         scale_model=scale_model,
         sewing=_sewing(primitives),
-        max_page_length=max_page_length,
+        roll_length=roll_length,
         progress=stage.part(0.55 if extras is not None and extras.include else 0.15, 1.0),
     )
 

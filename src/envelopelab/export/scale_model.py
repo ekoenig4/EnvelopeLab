@@ -82,17 +82,27 @@ class PaperSize:
     height : float or None
         Height, m; None: any length (a roll or a strip of paper only ``width`` wide,
         each page as long as its piece).
+    max_length : float or None
+        Longest page of paper with only a width, m (ADR-0087): a piece whose page would
+        be longer is printed on consecutive overlapping pages, and nested sheets are no
+        longer; None: no limit. Only with ``height`` None.
     """
 
     name: str
     width: float
     height: float | None
+    max_length: float | None = None
 
     def __post_init__(self) -> None:
         if not (self.width > 0.0 and math.isfinite(self.width)):
             raise BuildPackError("the print width must be a positive length")
         if self.height is not None and not (self.height > 0.0 and math.isfinite(self.height)):
             raise BuildPackError("the print height must be a positive length")
+        if self.max_length is not None:
+            if self.height is not None:
+                raise BuildPackError("only paper with only a width has a longest page")
+            if not (self.max_length > 0.0 and math.isfinite(self.max_length)):
+                raise BuildPackError("the longest page must be a positive length")
 
     @property
     def unbounded(self) -> bool:
@@ -100,11 +110,17 @@ class PaperSize:
         return self.height is None
 
     @classmethod
-    def custom(cls, width: float, height: float | None = None) -> PaperSize:
+    def custom(
+        cls, width: float, height: float | None = None, max_length: float | None = None
+    ) -> PaperSize:
         """A print size set by the builder: ``width`` by ``height`` m, or only a maximum
-        ``width`` (m) when ``height`` is None."""
+        ``width`` (m) when ``height`` is None, with pages up to ``max_length`` m long
+        (None: any length)."""
         if height is None:
-            return cls(f"max width {width * 1000:.0f} mm, any length", width, None)
+            length = (
+                "any length" if max_length is None else f"pages up to {max_length * 1000:.0f} mm"
+            )
+            return cls(f"max width {width * 1000:.0f} mm, {length}", width, None, max_length)
         return cls(f"custom {width * 1000:.0f} x {height * 1000:.0f} mm", width, height)
 
 
@@ -398,17 +414,18 @@ def _count(span: float, room: float) -> int:
     return int(math.ceil((span - TILE_OVERLAP) / (room - TILE_OVERLAP) - 1e-9))
 
 
-def tiling(cut: FloatArray, model: ScaleModel, length: float | None = None) -> Tiling:
+def tiling(cut: FloatArray, model: ScaleModel) -> Tiling:
     """The turn and sheet orientation that split cut outline ``cut`` (m, at model size)
     across the fewest sheets of the model's paper (fewest, then the least paper area
     printed on; a piece that fits takes one sheet). Every turn :func:`paper_fit` tries is
     tried, portrait and landscape.
 
     A print size with only a width has pages of any length, so a piece is split across
-    it only when it is wider; with a longest page ``length`` (m, ADR-0087) it is also
-    split along its length into pages no longer than that, never turned landscape (the
-    width runs across the printer). Without :attr:`ScaleModel.tile` a piece is only split
-    along its length (one column), at a turn where it fits the width when there is one.
+    it only when it is wider; with a longest page (:attr:`PaperSize.max_length`,
+    ADR-0087) it is also split along its length into pages no longer than that, never
+    turned landscape (the width runs across the printer). Without
+    :attr:`ScaleModel.tile` a piece is only split along its length (one column), at a
+    turn where it fits the width when there is one.
 
     Raises
     ------
@@ -416,8 +433,8 @@ def tiling(cut: FloatArray, model: ScaleModel, length: float | None = None) -> T
         When the printable area is no longer than the overlap.
     """
     pw, ph = model.printable
-    if length is not None and model.paper.height is None:
-        ph = length - 2.0 * model.margin
+    if model.paper.max_length is not None:
+        ph = model.paper.max_length - 2.0 * model.margin
     if min(pw, ph) <= 2.0 * TILE_OVERLAP:
         raise BuildPackError("the printable area is too small to split pieces across sheets")
     turns, ws, hs = _spans(_hull(cut))

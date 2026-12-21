@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from envelopelab.export.build_pack import BuildPackError, export_build_pack
+from envelopelab.export.nesting import NestSettings
 from envelopelab.export.qa import _page_boxes, _stroke_segments, check_pack
 from envelopelab.export.scale_model import TILE_OVERLAP, PaperSize, ScaleModel, tiling
 from envelopelab.export.templates import PT_PER_M, _split_cuts
@@ -29,7 +30,7 @@ def test_a_long_full_size_piece_is_split_into_pages_no_longer_than_the_limit(
     tmp_path: Path,
 ) -> None:
     out = tmp_path / "pack"
-    export_build_pack(DESIGN, [], out, max_page_length=1.5)
+    export_build_pack(DESIGN, [], out, roll_length=1.5)
     assert check_pack(out) == []
     index = _index(out)
     assert index["format"] == "envelopelab-build-pack/9"
@@ -94,11 +95,17 @@ def test_a_split_page_counts_only_the_lines_it_prints() -> None:
 def test_a_long_model_piece_on_width_only_paper_is_split_along_its_length(
     tmp_path: Path,
 ) -> None:
-    model = ScaleModel(3.0, PaperSize.custom(1.0668), margin=0.0127, seam_allowance=0.0254)
+    paper = PaperSize.custom(1.0668, None, 0.6)
+    assert paper.name == "max width 1067 mm, pages up to 600 mm"
+    model = ScaleModel(3.0, paper, margin=0.0127, seam_allowance=0.0254)
     out = tmp_path / "model"
-    export_build_pack(DESIGN, [], out, scale_model=model, max_page_length=0.6)
+    # The paper's own longest page counts, not the roll's.
+    export_build_pack(DESIGN, [], out, scale_model=model, roll_length=5.0, nest=NestSettings())
     assert check_pack(out) == []
     index = _index(out)
+    assert index["max_page_length_mm"] == pytest.approx(600.0)
+    assert index["scale_model"]["paper_max_length_mm"] == pytest.approx(600.0)  # type: ignore[index]
+    assert index["nested"]["max_length_mm"] == pytest.approx(600.0)  # type: ignore[index]
     split = 0
     for t in index["templates"]:  # type: ignore[attr-defined]
         for (_w, h, content), page in zip(_page_boxes(out / t["file"]), t["pages"], strict=True):
@@ -113,14 +120,27 @@ def test_a_long_model_piece_on_width_only_paper_is_split_along_its_length(
 
 
 def test_a_long_page_limit_never_turns_width_only_paper() -> None:
-    model = ScaleModel(1.0, PaperSize.custom(0.3), margin=0.01)
+    model = ScaleModel(1.0, PaperSize.custom(0.3, None, 0.4), margin=0.01)
     cut = np.array([[0.0, 0.0], [0.2, 0.0], [0.2, 1.0], [0.0, 1.0]])
-    tl = tiling(cut, model, 0.4)
+    tl = tiling(cut, model)
     assert not tl.landscape and tl.columns == 1
     assert tl.window[1] == pytest.approx(0.38)
     assert (tl.rows - 1) * (tl.window[1] - TILE_OVERLAP) + tl.window[1] >= tl.height
 
 
-def test_a_page_too_short_for_its_frame_is_refused(tmp_path: Path) -> None:
+def test_a_longest_page_must_be_a_length(tmp_path: Path) -> None:
     with pytest.raises(BuildPackError):
-        export_build_pack(DESIGN, [], tmp_path / "x", max_page_length=-1.0)
+        export_build_pack(DESIGN, [], tmp_path / "x", roll_length=-1.0)
+    with pytest.raises(BuildPackError):
+        PaperSize.custom(0.3, None, 0.0)
+    with pytest.raises(BuildPackError):
+        PaperSize("A4 with a length", 0.21, 0.297, 1.0)
+
+
+def test_nested_roll_sheets_are_no_longer_than_the_roll(tmp_path: Path) -> None:
+    out = tmp_path / "nest"
+    export_build_pack(DESIGN, [], out, roll_length=1.2, nest=NestSettings())
+    assert check_pack(out) == []
+    nested = _index(out)["nested"]
+    assert nested["max_length_mm"] == pytest.approx(1200.0)  # type: ignore[index]
+    assert all(p["along_roll_mm"] <= 1200.1 for p in nested["pages"])  # type: ignore[index]

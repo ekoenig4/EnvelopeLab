@@ -3,9 +3,11 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
-- Added: **Longest page** in *Export build pack* (default 5 m, ADR-0087) now limits
-  every page on the roll, or on a scale model's paper with only a width, not only the
-  nested sheets. A piece longer than it is printed on consecutive pages along its length,
+- Added: a **longest page for the print roll** (default 5 m, ADR-0087), set beside the
+  roll width in *Export build pack* and in Preferences (*Print roll longest page*), and
+  for a scale model's *Maximum width only* paper, beside its width. It replaces the
+  nesting's *Longest sheet*: nested sheets follow the stock's longest page, and so do
+  the per-piece templates. A piece longer than it is printed on consecutive pages along its length,
   overlapping 10 mm, with a join line and crosses, and a calibration pair on every page.
   Page breaks fall between labels. The output QA checks the limit. Build-pack format 9
   (`max_page_length_mm` in the index). With the default 5 m, a piece longer than 5.08 m,

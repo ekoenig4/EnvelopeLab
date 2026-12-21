@@ -25,16 +25,16 @@ panel); the pack format is described in [Build pack](../formats/build-pack.md).
   The dialog starts from the **Print roll width** in **Preferences**; with that width
   the Special shapes panel and **Validation / Warnings** already warn about every panel
   larger than the roll before you export.
+  Beside it, **longest page** (default 5 m, the most a PDF reader shows) is the longest
+  page your roll printer or print shop takes, along the roll. No page is longer, the
+  nested sheets included; a longer piece is printed on several pages along its length
+  (see *Long pieces* below). It starts from **Print roll longest page** in
+  **Preferences**.
 * **Printing - Nest pieces on shared sheets** (off by default; remembered): also
   writes `<name>-nested-roll.pdf`, every 1:1 template nested several to a page across the
   full roll width, so far fewer sheets need printing (see *Nested roll sheets* below). The
   one-page-per-piece templates are still written. For a scale model the pieces are
   nested on sheets of its paper instead (see *Nesting a scale model* below).
-* **Longest page** (default 5 m, the most a PDF reader shows; remembered): the longest
-  page your plotter or print shop takes, on the roll or on a scale model's print size
-  with only a width. No page is longer, the nested sheets included. A piece longer than
-  this is printed on several pages along its length (see *Long pieces* below). With a
-  fixed paper size the pages are the paper and this is greyed out.
 * **Include**: the documents (all ticked by default). The cutting sheets are always
   written.
 
@@ -92,8 +92,9 @@ fit.
   top of each other and tape it, then cut the piece out.
 * **Paper**: US Letter (8.5 x 11 in), US Legal, Tabloid (11 x 17 in), A4, A3,
   **Custom width x height** (type both under *Print size*), or **Maximum width only**
-  (type the width: for a roll or a strip, each page is that wide and as long as its
-  piece).
+  (for a roll or a strip: type the width and the **longest page** under *Print size*,
+  default 5000 mm; each page is that wide and as long as its piece, up to the longest
+  page; a longer piece is printed on several pages along its length).
 * **Margin**: the blank border your printer needs on every side (default 12.7 mm,
   0.5 in).
 * **Seam allowance**: ticked (*Set at model size*, the default), every piece gets the
@@ -109,8 +110,8 @@ Print it **instead of** the `print/` folder, then print from `print/` only the p
 the cover index lists as not nested (those too large to share a sheet).
 
 * Every page is a sheet of your paper, set portrait or landscape (whichever needs fewer
-  sheets). With *Maximum width only*, the page is that wide and no longer than *Longest
-  sheet*.
+  sheets). With *Maximum width only*, the page is that wide and no longer than the
+  paper's longest page.
 * Every piece, label and line stays inside your margin, and the pieces are at least
   10 mm apart.
 * Each sheet has **one pair of calibration lines** for all its pieces: along the bottom,
@@ -188,18 +189,19 @@ swatch per colour), and every special
 shape's skin piece names its colour. The DXFs carry the same line under their header and
 `cad/index.json` lists the colours of every sheet. The 3D view shows the colours.
 
-**Long pieces.** A piece longer than *Longest page* is printed on consecutive pages
+**Long pieces.** A piece longer than the roll's longest page is printed on consecutive pages
 of its PDF in `print/`, page 1 at the piece's foot. Each page says `<piece> - PAGE k OF n
 ALONG THE PIECE` in its footer and has its own pair of calibration lines (across, above
 the footer, and up the left margin): measure them on every page. Neighbouring pages
 overlap by 10 mm, with a dashed join line and crosses across the overlap. Trim one page
 on the dashed line, lay it on the next so the crosses match, and tape. Page breaks are
-placed between labels, so no label is cut in half. On a scale model's paper with only a
-width the pieces are split the same way (sheet k of n).
+placed between labels, so no label is cut in half. On a scale model's *Maximum width
+only* paper the pieces are split the same way at the paper's longest page (sheet k of
+n).
 
 **Nested roll sheets.** With *Nest pieces on shared sheets* ticked, print
 `<name>-nested-roll.pdf` **instead of** the PDFs in `print/`. Every page is
-exactly the width of your roll and no longer than *Longest page* (default 5 m); it holds several templates at 1:1,
+exactly the width of your roll and no longer than its longest page (default 5 m); it holds several templates at 1:1,
 each with its own header, marks, colours and UP / warp arrow, at least 10 mm apart.
 Each page has **one pair of calibration lines** for all its pieces: along the bottom,
 above the footer, and up the left side. Measure both before you cut anything out: once

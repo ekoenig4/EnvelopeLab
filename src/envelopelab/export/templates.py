@@ -1037,10 +1037,11 @@ def write_template_pdf(
     page). Sheet names are free text (a shape called "left ear"), so the records are kept
     as data, never parsed back from the page.
 
-    ``max_length`` (m; None: no limit) is the longest page on stock of any length: the
-    full-size roll, or a model's paper with only a width. A piece whose page would be
-    longer is printed on consecutive overlapping pages no longer than that (ADR-0087,
-    :func:`_write_roll_split`; on paper, :func:`_write_tiles`).
+    ``max_length`` (m; None: no limit) is the print roll's longest page (ADR-0087); a
+    scale model's paper with only a width has its own
+    (:attr:`envelopelab.export.scale_model.PaperSize.max_length`). A piece whose page
+    would be longer is printed on consecutive overlapping pages no longer than that
+    (:func:`_write_roll_split`; on paper, :func:`_write_tiles`).
 
     A roll page is the piece's drawing (:func:`envelopelab.export.piece_art.piece_art`,
     every label placed legibly, its label block included) plus :data:`MARGIN` round it,
@@ -1058,13 +1059,13 @@ def write_template_pdf(
             continue
         sheet = tpage.sheet
         lay = paper_layout(sheet, model)
-        length = max_length if model.paper.height is None else None
+        length = model.paper.max_length
         if (model.tile and not lay.fits) or (
             lay.fits and length is not None and lay.height > length + 1e-9
         ):
             # A piece larger than the paper, split across overlapping sheets (ADR-0073),
             # or longer than the longest page of paper with only a width (ADR-0087).
-            canvas = _write_tiles(canvas, tpage, model, written, length)
+            canvas = _write_tiles(canvas, tpage, model, written)
             continue
         size = (lay.width * PT_PER_M, lay.height * PT_PER_M)
         if canvas is None:
@@ -1323,20 +1324,19 @@ def _write_tiles(
     tpage: TemplatePage,
     model: ScaleModel,
     written: list[dict[str, object]],
-    length: float | None = None,
 ) -> PdfCanvas:
     """Write a scale-model piece larger than the paper as overlapping sheets (ADR-0073,
     :func:`envelopelab.export.scale_model.tiling`): the piece is laid out once with the
     margin round it, and each sheet prints one printable-area window of that layout with
     its own header, calibration lines and legend, the join lines and crosses where it
     overlaps its neighbours, and which sheet it is. Appends a record per sheet. On paper
-    with only a width, ``length`` (m) is the longest sheet (ADR-0087); the last row's
-    sheets are only as long as what is left of the piece."""
+    with only a width and a longest page (ADR-0087) the last row's sheets are only as
+    long as what is left of the piece."""
     from envelopelab.export.scale_model import TILE_OVERLAP, tiling
     from envelopelab.report.pdf import PdfCanvas
 
     sheet = tpage.sheet
-    tl = tiling(sheet.cut, model, length)
+    tl = tiling(sheet.cut, model)
     m = model.margin
     lo = turn_points(sheet.cut, tl.angle).min(axis=0)
     whole = PageLayout(

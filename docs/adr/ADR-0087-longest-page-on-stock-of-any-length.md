@@ -16,11 +16,18 @@ limited only the nested sheets (ADR-0082, ADR-0085), so a builder had no way to 
 per-piece templates within what their printer takes.
 
 ## Decision
-- One setting, **Longest page** (0.2 m to 5 m, default 5 m), limits every page on stock
-  of any length: the 1:1 templates on the roll, a scale model's templates on paper with
-  only a width, and the nested sheets on both. It is not used for a fixed paper size,
-  whose pages are the paper. `export_build_pack(..., max_page_length=...)` and
-  `write_pack` take it (None, the library default: no limit, the output of format 8).
+- The longest page is a property of the print stock, not of the nesting:
+  - the **print roll** has one beside its width (`export_build_pack(..., roll_length=...)`
+    and `write_pack`; the dialog's *Roll width ... longest page* and the *Print roll
+    longest page* preference, 0.2 m to 5 m, default `DEFAULT_ROLL_LENGTH` = 5 m);
+  - a scale model's **paper with only a width** has its own
+    (`PaperSize.max_length`, the dialog's *Print size ... longest page*, default
+    5000 mm);
+  - a fixed paper size has none: its pages are the paper.
+  It limits the per-piece templates and the nested sheets on that stock alike
+  (`build_pack.stock_length` caps `NestSettings.max_length` at it); nesting has no
+  length setting of its own in the application. None, the library default, is no limit
+  (the output of format 8).
 - A full-size piece whose page would be longer is **split along its length**
   (`templates._write_roll_split`): the piece is drawn once, without its own calibration
   lines, and each page prints a window of the drawing (a clipped window,
@@ -33,13 +40,13 @@ per-piece templates within what their printer takes.
   how the page lies on the roll, and how to join the pages. The page is as wide as the
   piece's own page (widened only when the calibration labels do not fit); the last page
   is only as long as what is left of the piece.
-- On a model's paper with only a width, `tiling(cut, model, length)` takes the longest
+- On a model's paper with only a width, `tiling(cut, model)` takes the paper's longest
   page as the sheet length; the paper is never turned landscape (its width runs across
   the printer). Without *Split pieces larger than the paper* a piece is split along its
   length only (one column); a piece wider than the paper then stays whole and in red,
   as before. The last row of sheets is only as long as what is left of the piece.
-- Pack format 9 (`envelopelab-build-pack/9`): the index records `max_page_length_mm`
-  (null: no limit). Every split page's record has `tile`, `tiles`, `tile_row` and
+- Pack format 9 (`envelopelab-build-pack/9`): the index records `max_page_length_mm`,
+  the limit used (null: no limit), and a scale model's `paper_max_length_mm`. Every split page's record has `tile`, `tiles`, `tile_row` and
   `tile_column` and its stream a `%TILE k n row column` comment, as a model's tiles
   (ADR-0073); a full-size split page also records `origin_mm`, so its labels are
   checked.

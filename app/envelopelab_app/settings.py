@@ -8,7 +8,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QSettings, QStandardPaths
 
-from envelopelab.export.build_pack import DEFAULT_ROLL_WIDTH
+from envelopelab.export.build_pack import DEFAULT_ROLL_LENGTH, DEFAULT_ROLL_WIDTH
 
 MAX_RECENT = 10
 
@@ -44,6 +44,10 @@ class Preferences:
         Width of the roll the 1:1 templates are printed on and the cloth is cut from, m
         (default 60 in). Every piece whose page is wider than it both ways gets a
         warning, and the build-pack export starts from it.
+    print_roll_length : float
+        Longest page the roll printer takes, m (default 5 m, ADR-0087): a longer piece is
+        printed on several pages along its length, and nested sheets are no longer; the
+        build-pack export starts from it.
     position_units : str
         How positions on the balloon are shown and typed: ``metres`` (default) or
         ``balloon`` (gore and panel row with fractions;
@@ -60,6 +64,7 @@ class Preferences:
     recovery_dir: str = ""
     material_library: str = ""
     print_roll_width: float = DEFAULT_ROLL_WIDTH
+    print_roll_length: float = DEFAULT_ROLL_LENGTH
     position_units: str = "metres"
 
     def resolved_recovery_dir(self) -> Path:

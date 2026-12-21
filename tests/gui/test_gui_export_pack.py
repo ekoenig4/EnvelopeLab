@@ -151,29 +151,42 @@ def test_export_dialog_nests_on_request(
 
     record = json.loads(index.read_text(encoding="utf-8"))["nested"]
     assert nested == bool(record["pages"])
-    # The longest sheet is the roll's; a scale model nests on its paper (ADR-0085), whose
-    # length only a print size with only a width leaves open.
-    assert dialog.nest_length.isEnabled()
-    dialog.nest_length.setValue(2.5)
-    assert dialog.nest() == NestSettings(max_length=2.5)
+    # The longest page belongs to the roll (ADR-0087), set beside its width, and to a
+    # print size with only a width; the nesting has no length of its own.
+    assert dialog.roll_length.isEnabled() and dialog.roll_max_length() == pytest.approx(5.0)
+    dialog.roll_length.setValue(2.5)
+    assert dialog.roll_max_length() == pytest.approx(2.5)
     dialog.model_box.setChecked(True)
-    assert dialog.nest_box.isEnabled() and dialog.nest() == NestSettings(max_length=2.5)
-    assert not dialog.nest_length.isEnabled()  # US Letter: the sheet is the paper
-    assert dialog.max_page_length() is None
+    assert not dialog.roll_length.isEnabled()
+    assert dialog.nest_box.isEnabled() and dialog.nest() == NestSettings()
+    model = dialog.scale_model()
+    assert model is not None and model.paper.max_length is None  # US Letter
+    assert dialog.print_length.isHidden()
     dialog.paper.setCurrentIndex(dialog.paper.findData("width"))
-    assert dialog.nest_length.isEnabled()
-    # The longest page applies with nesting off too (ADR-0087).
+    assert not dialog.print_length.isHidden() and dialog.print_height.isHidden()
+    dialog.print_length.setValue(1500.0)
+    model = dialog.scale_model()
+    assert model is not None and model.paper.max_length == pytest.approx(1.5)
+    assert dialog.model_state()["print_length_mm"] == pytest.approx(1500.0)
     dialog.nest_box.setChecked(False)
-    assert dialog.nest() is None and dialog.nest_length.isEnabled()
-    assert dialog.max_page_length() == pytest.approx(2.5)
-    dialog.model_box.setChecked(False)
-    assert dialog.max_page_length() == pytest.approx(2.5)
+    assert dialog.nest() is None
+
+
+def test_preferences_hold_the_roll_longest_page(qtbot: QtBot) -> None:
+    from envelopelab_app.dialogs import PreferencesDialog
+    from envelopelab_app.settings import Preferences
+
+    dialog = PreferencesDialog(Preferences(print_roll_length=3.0))
+    qtbot.addWidget(dialog)
+    assert dialog.result_preferences().print_roll_length == pytest.approx(3.0)
+    dialog.print_roll_length.setValue(2.0)
+    assert dialog.result_preferences().print_roll_length == pytest.approx(2.0)
 
 
 def test_the_longest_page_splits_long_pieces(gore_window: MainWindow, tmp_path: Path) -> None:
     import json
 
-    index = gore_window.export_build_pack(tmp_path / "pack", frozenset(), max_page_length=1.0)
+    index = gore_window.export_build_pack(tmp_path / "pack", frozenset(), roll_length=1.0)
     assert index is not None and check_pack(tmp_path / "pack") == []
     record = json.loads(index.read_text(encoding="utf-8"))
     assert record["max_page_length_mm"] == pytest.approx(1000.0)

@@ -14,9 +14,10 @@ From format 8 (`envelopelab-build-pack/8`, ADR-0074) each envelope row is printe
 special shapes' and overlays' markings of every gore are drawn on the row's template,
 labelled with their shape and gore, and every template reads in black and white (each
 marking in its own dash pattern and match-mark symbol, the legend by pattern).
-From format 9 (`envelopelab-build-pack/9`, ADR-0087) the export may set a **longest
-page** (`max_page_length_mm` in the index; null: none): a page on the roll, or on a
-scale model's paper with only a width, is never longer. A piece whose page would be is
+From format 9 (`envelopelab-build-pack/9`, ADR-0087) the print roll, or a scale model's
+paper with only a width, may have a **longest page** (`max_page_length_mm` in the index,
+the limit used; null: none; a model's paper also records `paper_max_length_mm`): no page
+on it is longer, nested sheets included. A piece whose page would be is
 printed on consecutive pages along its length (*Pieces split along their length*,
 below).
 
@@ -330,6 +331,7 @@ special shapes and overlays with every length divided by n, and records:
 "scale_model": {"scale": "1:20", "denominator": 20.0, "factor": 0.05,
                 "paper": "US Letter (8.5 x 11 in)", "paper_width_mm": 215.9,
                 "paper_height_mm": 279.4, "margin_mm": 12.7, "seam_allowance_mm": 5.0,
+                "paper_max_length_mm": null,
                 "tile": false, "tile_overlap_mm": 10.0}
 ```
 
