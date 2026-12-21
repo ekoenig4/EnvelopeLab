@@ -82,9 +82,14 @@ PACK_FORMAT = "envelopelab-build-pack/9"
 CAD_DIR = "cad"
 INDEX = "index.json"
 DEFAULT_ROLL_WIDTH = 60 * 0.0254  # m (60 in roll, AGENTS.md example)
-#: Longest page of the print roll the application starts from, m (ADR-0087): PDF readers
-#: show pages up to 200 in (5.08 m; ISO 32000-1 Annex C; source: datasheet), rounded down.
+#: Longest page of the print roll the application starts from, m (ADR-0087): every PDF
+#: reader shows pages up to 200 in (5.08 m; ISO 32000-1 Annex C; source: datasheet),
+#: rounded down. A longer page is written with a larger user unit (ADR-0088), which not
+#: every reader honours.
 DEFAULT_ROLL_LENGTH = 5.0
+#: Longest page of a print roll offered, m (ADR-0088; a 100 m roll of plotter paper;
+#: source: assumed).
+MAX_ROLL_LENGTH = 100.0
 SEWN_EDGE_TOLERANCE = 0.003  # m (AGENTS.md §6.6 default; source: assumed)
 PDF_MARGIN = 0.02  # m round each page's content
 CALIBRATION_LENGTHS = (0.5, 0.2, 0.1)  # m, longest that fits is used
@@ -1731,7 +1736,7 @@ def stock_length(
     """The longest page of the stock a pack prints on (ADR-0087), m: the print roll's
     ``roll_length``, or a scale ``model``'s paper's (None: no limit; a fixed paper size
     has none, its pages are the paper); and the nesting settings ``nest`` with nested
-    sheets no longer than it.
+    sheets up to that long (ADR-0088; without one, as ``nest`` says).
 
     Raises
     ------
@@ -1741,7 +1746,7 @@ def stock_length(
     if roll_length is not None and not (roll_length > 0.0 and math.isfinite(roll_length)):
         raise BuildPackError("the roll's longest page must be a positive length")
     limit = roll_length if model is None else model.paper.max_length
-    if nest is not None and limit is not None and limit < nest.max_length:
+    if nest is not None and limit is not None:
         nest = replace(nest, max_length=limit)
     return limit, nest
 

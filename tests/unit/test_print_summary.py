@@ -136,3 +136,21 @@ def test_pieces_split_along_the_roll_are_counted() -> None:
     assert (summary.pieces, summary.pages, summary.split) == (2, 3, 1)
     assert summary.length_mm == 2500.0
     assert "1 split over several pages" in describe_printing(summary)[0]
+
+
+def test_pages_past_the_pdf_page_limit_are_flagged() -> None:
+    index = {
+        "templates": [
+            {"file": "print/a.pdf", "pages": [{"along_roll_mm": 20000.0}]},
+            {"file": "print/b.pdf", "pages": [{"along_roll_mm": 5080.0}]},
+        ],
+        "nested": {"pages": [{"along_roll_mm": 30000.0, "placements": []}], "not_nested": []},
+    }
+    summary = print_summary(index)
+    assert summary.long_pages == 2
+    assert "2 pages longer than 5.08 m (200 in) use the PDF 1.6 page unit" in " ".join(
+        describe_printing(summary)
+    )
+    short = print_summary({"templates": [index["templates"][1]]})  # type: ignore[index]
+    assert short.long_pages == 0
+    assert not any("5.08 m" in line for line in describe_printing(short))

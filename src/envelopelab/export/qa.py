@@ -157,6 +157,7 @@ def _pdf_pages(path: Path) -> list[tuple[float, str]]:
         if b"/Type /Page " not in body:
             continue
         width = float(re.search(rb"/MediaBox \[0 0 ([\d.]+) [\d.]+\]", body).group(1))  # type: ignore[union-attr]
+        width *= _user_unit(body)
         content = int(re.search(rb"/Contents (\d+) 0 R", body).group(1))  # type: ignore[union-attr]
         raw = re.search(rb"stream\n(.*)\nendstream", objects[content], re.S).group(1)  # type: ignore[union-attr]
         pages.append((width, zlib.decompress(raw).decode("latin-1")))
@@ -375,8 +376,16 @@ def _page_boxes(path: Path) -> list[tuple[float, float, str]]:
             continue
         raw = re.search(rb"stream\n(.*)\nendstream", objects[int(content.group(1))], re.S)
         text = zlib.decompress(raw.group(1)).decode("latin-1") if raw else ""
-        pages.append((float(box.group(1)), float(box.group(2)), text))
+        unit = _user_unit(body)
+        pages.append((float(box.group(1)) * unit, float(box.group(2)) * unit, text))
     return pages
+
+
+def _user_unit(page: bytes) -> float:
+    """A page object's user unit, in multiples of 1/72 in (1 when it sets none; ADR-0088):
+    its media box times this is its size in pt."""
+    m = re.search(rb"/UserUnit ([\d.]+)", page)
+    return 1.0 if m is None else float(m.group(1))
 
 
 CALV = re.compile(r"%CALV (\d+) (\d+)\n[^\n]*?([\d.]+) ([\d.]+) m ([\d.]+) ([\d.]+) l S")

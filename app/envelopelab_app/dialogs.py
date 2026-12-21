@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from envelopelab.export.nesting import NEST_MAX_LENGTH
+from envelopelab.export.build_pack import MAX_ROLL_LENGTH
 from envelopelab.materials.repository import (
     SOURCE_TAGS,
     Fabric,
@@ -89,14 +89,15 @@ class PreferencesDialog(QDialog):
         )
         self.print_roll_length = QDoubleSpinBox()
         self.print_roll_length.setObjectName("printRollLength")
-        self.print_roll_length.setRange(0.2, NEST_MAX_LENGTH)
+        self.print_roll_length.setRange(0.2, MAX_ROLL_LENGTH)
         self.print_roll_length.setDecimals(2)
         self.print_roll_length.setSingleStep(0.1)
         self.print_roll_length.setSuffix(" m")
-        self.print_roll_length.setValue(min(max(prefs.print_roll_length, 0.2), NEST_MAX_LENGTH))
+        self.print_roll_length.setValue(min(max(prefs.print_roll_length, 0.2), MAX_ROLL_LENGTH))
         self.print_roll_length.setToolTip(
             "Longest page the roll printer takes: a longer piece is printed on several "
-            "overlapping pages along its length, and nested sheets are no longer"
+            "overlapping pages along its length, and nested sheets are up to this long "
+            "(up to 100 m; pages over 5.08 m need a PDF reader that honours UserUnit)"
         )
         self.position_units = QComboBox()
         self.position_units.setObjectName("positionUnits")

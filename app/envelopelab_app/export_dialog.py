@@ -23,9 +23,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from envelopelab.export.build_pack import DEFAULT_ROLL_LENGTH, DEFAULT_ROLL_WIDTH
+from envelopelab.export.build_pack import (
+    DEFAULT_ROLL_LENGTH,
+    DEFAULT_ROLL_WIDTH,
+    MAX_ROLL_LENGTH,
+)
 from envelopelab.export.documents import DOCUMENTS
-from envelopelab.export.nesting import NEST_MAX_LENGTH, NestSettings
+from envelopelab.export.nesting import NestSettings
 from envelopelab.export.scale_model import (
     DEFAULT_PAPER_MARGIN,
     PAPER_SIZES,
@@ -112,16 +116,17 @@ class ExportPackDialog(QDialog):
         self.roll.setToolTip("Fabric roll width: one side of every 1:1 page is no longer")
         self.roll_length = QDoubleSpinBox()
         self.roll_length.setObjectName("rollLength")
-        self.roll_length.setRange(0.2, NEST_MAX_LENGTH)
+        self.roll_length.setRange(0.2, MAX_ROLL_LENGTH)
         self.roll_length.setDecimals(2)
         self.roll_length.setSingleStep(0.1)
         self.roll_length.setSuffix(" m")
-        self.roll_length.setValue(min(max(roll_length, 0.2), NEST_MAX_LENGTH))
+        self.roll_length.setValue(min(max(roll_length, 0.2), MAX_ROLL_LENGTH))
         self.roll_length.setToolTip(
-            "Longest page the roll printer (or print shop) takes, along the roll; at most "
-            "5 m, about the most a PDF reader shows. A piece longer than this is printed "
-            "on consecutive pages that overlap by 10 mm, with a join line and crosses to "
-            "match and a calibration pair on every page; nested sheets are no longer."
+            "Longest page the roll printer (or print shop) takes, along the roll, up to "
+            "100 m. A piece longer than this is printed on consecutive pages that overlap "
+            "by 10 mm, with a join line and crosses to match and a calibration pair on "
+            "every page; nested sheets are up to this long. Pages over 5.08 m use a PDF "
+            "1.6 page unit that some readers ignore: check the calibration lines."
         )
         roll_row = QHBoxLayout()
         roll_row.addWidget(self.roll, 1)
@@ -231,7 +236,7 @@ class ExportPackDialog(QDialog):
         self.print_height.setToolTip("Height of the custom paper")
         self.print_length = QDoubleSpinBox()
         self.print_length.setObjectName("modelPrintLength")
-        self.print_length.setRange(200.0, NEST_MAX_LENGTH / MM)
+        self.print_length.setRange(200.0, MAX_ROLL_LENGTH / MM)
         self.print_length.setDecimals(0)
         self.print_length.setSingleStep(100.0)
         self.print_length.setSuffix(" mm")
@@ -239,7 +244,8 @@ class ExportPackDialog(QDialog):
         self.print_length.setToolTip(
             "Longest page the printer takes on this roll or strip; a piece longer than "
             "this is printed on consecutive pages that overlap by 10 mm, each with its "
-            "own calibration lines; nested sheets are no longer"
+            "own calibration lines; nested sheets are up to this long. Pages over 5.08 m "
+            "use a PDF 1.6 page unit that some readers ignore: check the calibration lines"
         )
         self.size_x = QLabel("x")
         self.size_length = QLabel("longest page")

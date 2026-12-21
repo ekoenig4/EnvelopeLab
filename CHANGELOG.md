@@ -3,6 +3,11 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Changed: the **longest page** of the print roll and of width-only paper now goes up to
+  **100 m** (was 5 m), and nested sheets are up to that long (ADR-0088). Pages over
+  5.08 m (200 in) are written with the PDF 1.6 page unit (*UserUnit*); the export says so,
+  since some viewers ignore it and show those pages too short. Pages up to 5.08 m are
+  unchanged.
 - Added: a **longest page for the print roll** (default 5 m, ADR-0087), set beside the
   roll width in *Export build pack* and in Preferences (*Print roll longest page*), and
   for a scale model's *Maximum width only* paper, beside its width. It replaces the

@@ -88,6 +88,9 @@ class PrintSummary:
         model's width-only print size); None for sheets of a fixed size.
     nested : NestedPrint or None
         The nested sheets (None: exported without nesting).
+    long_pages : int
+        Pages, templates and nested sheets, longer than :data:`PDF_LIMIT_MM` either way:
+        written with a larger PDF user unit (ADR-0088) that some readers ignore.
     """
 
     pieces: int
@@ -97,11 +100,23 @@ class PrintSummary:
     paper: str | None
     nested: NestedPrint | None
     stock: str | None = None
+    long_pages: int = 0
 
     @property
     def saved(self) -> int:
         """Pages saved by printing the nested file instead (0 without nesting)."""
         return 0 if self.nested is None else self.pages - self.nested.pages
+
+
+#: The 200 in page side every PDF reader shows, mm (ISO 32000-1:2008, Annex C.2; source:
+#: datasheet); a longer page needs one that honours ``/UserUnit`` (ADR-0088).
+PDF_LIMIT_MM = 5080.0
+#: Page-size keys of the index's page records, mm.
+_SIZE_KEYS = ("along_roll_mm", "across_roll_mm", "page_width_mm", "page_height_mm")
+
+
+def _long(page: Mapping[str, Any]) -> bool:
+    return any(float(page.get(k) or 0.0) > PDF_LIMIT_MM + 0.05 for k in _SIZE_KEYS)
 
 
 def _pages(template: Mapping[str, Any]) -> Sequence[Mapping[str, Any]]:
@@ -161,6 +176,8 @@ def print_summary(index: Mapping[str, Any]) -> PrintSummary:
             name = name.get("name", "paper")
         scale = model.get("scale", "")
         paper = f"{name}; {scale}" if stock else f"{name} at {scale}"
+    every = [p for records in pages.values() for p in records]
+    every += list((record or {}).get("pages", []))
     return PrintSummary(
         len(templates),
         sum(len(p) for p in pages.values()),
@@ -169,6 +186,7 @@ def print_summary(index: Mapping[str, Any]) -> PrintSummary:
         paper,
         nested,
         stock,
+        sum(1 for p in every if _long(p)),
     )
 
 
@@ -184,7 +202,21 @@ def describe_printing(summary: PrintSummary) -> list[str]:
     """The print summary as short lines for the builder (pages, and the saving from
     nesting with where the nested file is and why pieces were left out). On the roll or
     width-only paper the pages are of any length, so the length is given with them and
-    the saving is reported as length first."""
+    the saving is reported as length first. Pages longer than 200 in get a warning
+    (ADR-0088)."""
+    lines = _describe(summary)
+    if summary.long_pages:
+        lines.append(
+            f"{_n(summary.long_pages, 'page')} longer than 5.08 m (200 in) "
+            f"{'use' if summary.long_pages > 1 else 'uses'} the PDF 1.6 page unit "
+            "(UserUnit): print from a reader that honours it, such as Adobe Acrobat. "
+            "Some viewers ignore it and show such a page shorter; check the calibration "
+            "lines before cutting."
+        )
+    return lines
+
+
+def _describe(summary: PrintSummary) -> list[str]:
     stock = summary.stock
     what = "sheets" if stock is None else "pages"
     on = f" of {summary.paper}" if summary.paper else ""

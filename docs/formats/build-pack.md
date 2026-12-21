@@ -17,7 +17,11 @@ marking in its own dash pattern and match-mark symbol, the legend by pattern).
 From format 9 (`envelopelab-build-pack/9`, ADR-0087) the print roll, or a scale model's
 paper with only a width, may have a **longest page** (`max_page_length_mm` in the index,
 the limit used; null: none; a model's paper also records `paper_max_length_mm`): no page
-on it is longer, nested sheets included. A piece whose page would be is
+on it is longer, and nested sheets are up to that long. A page longer than 200 in
+(5.08 m) either way is written with a larger user unit (ADR-0088): `/UserUnit u` on the
+page, its `MediaBox` the size in pt divided by `u`, its stream starting
+`1/u 0 0 1/u 0 0 cm`, and the file `%PDF-1.6`; everything in the stream is in pt as on
+any other page. A piece whose page would be is
 printed on consecutive pages along its length (*Pieces split along their length*,
 below).
 

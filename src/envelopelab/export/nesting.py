@@ -70,8 +70,9 @@ from envelopelab.solvers.membrane import FloatArray
 #: Clear space between the cut outlines of two nested pieces, m (room to cut the paper
 #: templates apart; source: assumed).
 NEST_GAP = 0.01
-#: Longest nested sheet along the roll, m: under the 200 in (14 400 user units) page
-#: size limit of PDF readers (ISO 32000-1:2008, Annex C.2; source: datasheet).
+#: Longest nested sheet along the roll by default, m: under the 200 in (14 400 user
+#: units) page size every PDF reader shows (ISO 32000-1:2008, Annex C.2; source:
+#: datasheet). A pack with a longest page nests up to it instead (ADR-0088).
 NEST_MAX_LENGTH = 5.0
 #: Column width of the skyline, m: the layout is exact within a column and conservative
 #: across it (source: assumed; 5 mm keeps a 60 in roll at about 300 columns).

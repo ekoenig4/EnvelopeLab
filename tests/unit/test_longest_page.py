@@ -144,3 +144,20 @@ def test_nested_roll_sheets_are_no_longer_than_the_roll(tmp_path: Path) -> None:
     nested = _index(out)["nested"]
     assert nested["max_length_mm"] == pytest.approx(1200.0)  # type: ignore[index]
     assert all(p["along_roll_mm"] <= 1200.1 for p in nested["pages"])  # type: ignore[index]
+
+
+def test_a_50_m_roll_nests_past_the_pdf_page_limit(tmp_path: Path) -> None:
+    # ADR-0088: the roll's longest page may pass 200 in; such a page is written with a
+    # larger user unit and still measures true.
+    out = tmp_path / "long"
+    export_build_pack(DESIGN, [], out, roll_width=4.0, roll_length=50.0, nest=NestSettings())
+    assert check_pack(out) == []
+    index = _index(out)
+    nested = index["nested"]
+    assert nested["max_length_mm"] == pytest.approx(50000.0)  # type: ignore[index]
+    longest = max(p["along_roll_mm"] for p in nested["pages"])  # type: ignore[index]
+    assert 5080.0 < longest <= 50000.0
+    data = (out / nested["file"]).read_bytes()  # type: ignore[index]
+    assert data.startswith(b"%PDF-1.6") and b"/UserUnit" in data
+    pages = _page_boxes(out / nested["file"])  # type: ignore[index]
+    assert max(h for _w, h, _c in pages) / PT_PER_M * 1000.0 == pytest.approx(longest, abs=1.0)

@@ -1,7 +1,10 @@
 """Minimal vector PDF writer for reports (text, lines, filled polygons).
 
 Writes PDF 1.4 with the standard Helvetica fonts (no embedding) and FlateDecode page
-streams (``zlib`` from the standard library), so reports need no extra dependency. Only
+streams (``zlib`` from the standard library), so reports need no extra dependency. A page
+longer than :data:`PDF_MAX_UNITS` either way is written with a larger user unit
+(``/UserUnit``, PDF 1.6; the file is then PDF 1.6): its media box is divided by the unit
+and its content scaled to match, so it prints at its full size (ADR-0088). Only
 what the Reality Check report uses is supported: pages of a fixed size, text lines,
 filled and stroked polygons and rectangles in RGB. Coordinates are points (1/72 in) with
 the origin at the bottom left of the page.
@@ -12,12 +15,26 @@ ch. 4 (graphics), ch. 5 (text, standard 14 fonts).
 
 from __future__ import annotations
 
+import math
 import zlib
 from collections.abc import Sequence
 from pathlib import Path
 
 #: A4 landscape, points.
 A4_LANDSCAPE = (842.0, 595.0)
+#: Largest page side in default user units (1/72 in), the 200 in page limit of PDF
+#: readers (ISO 32000-1:2008, Annex C.2; source: datasheet).
+PDF_MAX_UNITS = 14400.0
+
+
+def user_unit(width: float, height: float) -> int:
+    """The user unit (whole multiple of 1/72 in) a page ``width`` x ``height`` pt is
+    written in: 1 within :data:`PDF_MAX_UNITS`, else the smallest that brings both sides
+    within it (ISO 32000-1:2008, 14.11.2.1, ``UserUnit``)."""
+    side = max(width, height)
+    return 1 if side <= PDF_MAX_UNITS else math.ceil(side / PDF_MAX_UNITS)
+
+
 RGB = tuple[float, float, float]
 
 
@@ -210,7 +227,16 @@ class PdfCanvas:
         )
         pages_id = len(objects) + 1 + 2 * len(self.pages)
         page_ids = []
+        version = "1.4"
         for ops, (width, height) in zip(self.pages, self.sizes, strict=True):
+            unit = user_unit(width, height)
+            extra = ""
+            if unit > 1:
+                # Drawn in pt as ever, scaled into the larger unit (ADR-0088).
+                ops = [f"{1 / unit:.10g} 0 0 {1 / unit:.10g} 0 0 cm", *ops]
+                width, height = width / unit, height / unit
+                extra = f" /UserUnit {unit}"
+                version = "1.6"
             stream = zlib.compress("\n".join(ops).encode("latin-1", errors="replace"))
             content = add(
                 f"<< /Length {len(stream)} /Filter /FlateDecode >>\nstream\n".encode()
@@ -221,7 +247,7 @@ class PdfCanvas:
                 add(
                     (
                         f"<< /Type /Page /Parent {pages_id} 0 R /MediaBox [0 0 {width:.2f} "
-                        f"{height:.2f}] /Resources << /Font << /F1 {font1} 0 R "
+                        f"{height:.2f}]{extra} /Resources << /Font << /F1 {font1} 0 R "
                         f"/F2 {font2} 0 R >> "
                         f">> /Contents {content} 0 R >>"
                     ).encode()
@@ -230,7 +256,7 @@ class PdfCanvas:
         kids = " ".join(f"{p} 0 R" for p in page_ids)
         assert add(f"<< /Type /Pages /Kids [{kids}] /Count {len(page_ids)} >>".encode()) == pages_id
         catalog = add(f"<< /Type /Catalog /Pages {pages_id} 0 R >>".encode())
-        out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+        out = bytearray(f"%PDF-{version}\n".encode() + b"%\xe2\xe3\xcf\xd3\n")
         offsets = []
         for k, body in enumerate(objects, start=1):
             offsets.append(len(out))

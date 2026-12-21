@@ -25,11 +25,14 @@ panel); the pack format is described in [Build pack](../formats/build-pack.md).
   The dialog starts from the **Print roll width** in **Preferences**; with that width
   the Special shapes panel and **Validation / Warnings** already warn about every panel
   larger than the roll before you export.
-  Beside it, **longest page** (default 5 m, the most a PDF reader shows) is the longest
-  page your roll printer or print shop takes, along the roll. No page is longer, the
-  nested sheets included; a longer piece is printed on several pages along its length
+  Beside it, **longest page** (0.2 m to 100 m, default 5 m) is the longest page your
+  roll printer or print shop takes, along the roll. No page is longer; nested sheets
+  are up to that long; a longer piece is printed on several pages along its length
   (see *Long pieces* below). It starts from **Print roll longest page** in
-  **Preferences**.
+  **Preferences**. Pages longer than 5.08 m (200 in) use the PDF 1.6 page unit
+  (*UserUnit*): print them from a reader that honours it, such as Adobe Acrobat. Some
+  viewers ignore it and show such a page several times too short, so the export says
+  when a pack has such pages; measure the calibration lines before cutting.
 * **Printing - Nest pieces on shared sheets** (off by default; remembered): also
   writes `<name>-nested-roll.pdf`, every 1:1 template nested several to a page across the
   full roll width, so far fewer sheets need printing (see *Nested roll sheets* below). The
@@ -93,8 +96,8 @@ fit.
 * **Paper**: US Letter (8.5 x 11 in), US Legal, Tabloid (11 x 17 in), A4, A3,
   **Custom width x height** (type both under *Print size*), or **Maximum width only**
   (for a roll or a strip: type the width and the **longest page** under *Print size*,
-  default 5000 mm; each page is that wide and as long as its piece, up to the longest
-  page; a longer piece is printed on several pages along its length).
+  default 5000 mm, up to 100 000 mm; each page is that wide and as long as its piece,
+  up to the longest page; a longer piece is printed on several pages along its length).
 * **Margin**: the blank border your printer needs on every side (default 12.7 mm,
   0.5 in).
 * **Seam allowance**: ticked (*Set at model size*, the default), every piece gets the
@@ -201,7 +204,7 @@ n).
 
 **Nested roll sheets.** With *Nest pieces on shared sheets* ticked, print
 `<name>-nested-roll.pdf` **instead of** the PDFs in `print/`. Every page is
-exactly the width of your roll and no longer than its longest page (default 5 m); it holds several templates at 1:1,
+exactly the width of your roll and up to its longest page (default 5 m); it holds several templates at 1:1,
 each with its own header, marks, colours and UP / warp arrow, at least 10 mm apart.
 Each page has **one pair of calibration lines** for all its pieces: along the bottom,
 above the footer, and up the left side. Measure both before you cut anything out: once

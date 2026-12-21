@@ -1,6 +1,6 @@
 # ADR-0087: A longest page on the roll and on width-only paper
 
-- Status: Accepted
+- Status: Accepted; the 5 m cap and nested sheets' length superseded in part by ADR-0088
 - Date: 2026-12-21
 - Supersedes: ADR-0038 (in part: a 1:1 piece whose page would be longer than the chosen
   longest page is printed on several pages along its length) and ADR-0073 (in part: on
