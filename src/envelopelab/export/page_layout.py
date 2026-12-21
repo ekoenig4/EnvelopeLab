@@ -116,16 +116,37 @@ def polygon_segments(points: FloatArray, closed: bool = True) -> FloatArray:
     return out
 
 
-def interior(poly: FloatArray, y: float) -> list[tuple[float, float]]:
+def interior(
+    poly: FloatArray, y: float, ends: FloatArray | None = None
+) -> list[tuple[float, float]]:
     """Stretches of the horizontal line at ``y`` inside the closed polygon ``poly`` (even
-    and odd crossings), from left to right."""
-    a, b = poly, np.roll(poly, -1, axis=0)
+    and odd crossings), from left to right. ``ends``: ``poly`` rolled back by one point
+    (each edge's end), when the caller has it already."""
+    a, b = poly, np.roll(poly, -1, axis=0) if ends is None else ends
     straddle = (a[:, 1] > y) != (b[:, 1] > y)
     if not straddle.any():
         return []
     a, b = a[straddle], b[straddle]
     xs = np.sort(a[:, 0] + (y - a[:, 1]) * (b[:, 0] - a[:, 0]) / (b[:, 1] - a[:, 1]))
     return [(float(xs[k]), float(xs[k + 1])) for k in range(0, len(xs) - 1, 2)]
+
+
+def _band_interiors(
+    starts: FloatArray, ends: FloatArray, ys: Sequence[float]
+) -> list[list[tuple[float, float]]]:
+    """:func:`interior` at every ``y`` of ``ys`` at once, for the polygon edges from
+    ``starts`` to ``ends`` (shape (n, 2) each; the same arithmetic per edge)."""
+    y = np.asarray(ys, dtype=np.float64)[:, None]
+    ay, by = starts[:, 1], ends[:, 1]
+    straddle = (ay > y) != (by > y)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        x = starts[:, 0] + (y - ay) * (ends[:, 0] - starts[:, 0]) / (by - ay)
+    x = np.sort(np.where(straddle, x, np.inf), axis=1)
+    counts = straddle.sum(axis=1)
+    out = []
+    for row, n in zip(x.tolist(), counts.tolist(), strict=True):
+        out.append([(row[k], row[k + 1]) for k in range(0, n - 1, 2)])
+    return out
 
 
 def _intersect(
@@ -177,6 +198,12 @@ class Placer:
         self.boxes: list[Box] = []
         self._segments: list[FloatArray] = [polygon_segments(self.outline)]
         self._seg_cache: FloatArray | None = None
+        # Each outline edge's end, and the placed lines' lowest and highest y (pt): the
+        # free-room scan asks for them many times per label.
+        self._ends = np.roll(self.outline, -1, axis=0)
+        self._edge_lo = np.minimum(self.outline[:, 1], self._ends[:, 1])
+        self._edge_hi = np.maximum(self.outline[:, 1], self._ends[:, 1])
+        self._seg_y: tuple[FloatArray, FloatArray] | None = None
         lo, hi = self.outline.min(axis=0), self.outline.max(axis=0)
         self.bounds: Box = (float(lo[0]), float(lo[1]), float(hi[0]), float(hi[1]))
 
@@ -185,7 +212,18 @@ class Placer:
         """Every line placed (the outline's edges first), shape (n, 2, 2), pt."""
         if self._seg_cache is None:
             self._seg_cache = np.concatenate(self._segments, axis=0)
+            self._seg_y = None
         return self._seg_cache
+
+    def _segment_ys(self) -> tuple[FloatArray, FloatArray]:
+        """Lowest and highest y of every line placed (:attr:`segments`), pt."""
+        segs = self.segments
+        if self._seg_y is None:
+            self._seg_y = (
+                np.minimum(segs[:, 0, 1], segs[:, 1, 1]),
+                np.maximum(segs[:, 0, 1], segs[:, 1, 1]),
+            )
+        return self._seg_y
 
     def add_lines(self, segments: FloatArray) -> None:
         """Mark lines (shape (n, 2, 2), pt) as drawn: no label may cross them."""
@@ -216,34 +254,38 @@ class Placer:
 
     def _free(self, y0: float, y1: float) -> list[tuple[float, float]]:
         """Free stretches across the whole band ``y0`` to ``y1`` (pt)."""
-        poly = self.outline
+        # Only the outline's edges that reach the band can cross a line across it.
+        reach = (self._edge_hi > y0) & (self._edge_lo <= y1)
+        poly, ends = self.outline[reach], self._ends[reach]
         ys = [y0, y1]
         ys += [float(v) for v in poly[(poly[:, 1] > y0) & (poly[:, 1] < y1), 1]]
-        spans = interior(poly, ys[0])
-        for y in ys[1:]:
+        rows = _band_interiors(poly, ends, ys)
+        spans = rows[0]
+        for row in rows[1:]:
             if not spans:
                 return []
-            spans = _intersect(spans, interior(poly, y))
+            spans = _intersect(spans, row)
         if not spans:
             return []
         blocked = [(b[0], b[2]) for b in self.boxes if b[1] < y1 and b[3] > y0]
         segs = self.segments
-        lo_y = np.minimum(segs[:, 0, 1], segs[:, 1, 1])
-        hi_y = np.maximum(segs[:, 0, 1], segs[:, 1, 1])
+        lo_y, hi_y = self._segment_ys()
         near = (hi_y >= y0) & (lo_y <= y1)
         # The outline's own edges bound the interior already; every other line in the band
         # blocks the stretch of x it covers inside the band.
         n_out = len(self.outline)
         near[:n_out] = False
-        for s in segs[near]:
-            (ax, ay), (bx, by) = s
-            if abs(by - ay) < 1e-9:
-                xa, xb = ax, bx
-            else:
-                ta = np.clip((y0 - ay) / (by - ay), 0.0, 1.0)
-                tb = np.clip((y1 - ay) / (by - ay), 0.0, 1.0)
-                xa, xb = ax + ta * (bx - ax), ax + tb * (bx - ax)
-            blocked.append((min(xa, xb), max(xa, xb)))
+        if near.any():
+            s = segs[near]
+            ax, ay, bx, by = s[:, 0, 0], s[:, 0, 1], s[:, 1, 0], s[:, 1, 1]
+            flat = np.abs(by - ay) < 1e-9
+            dy = np.where(flat, 1.0, by - ay)
+            ta = np.clip((y0 - ay) / dy, 0.0, 1.0)
+            tb = np.clip((y1 - ay) / dy, 0.0, 1.0)
+            xa = np.where(flat, ax, ax + ta * (bx - ax))
+            xb = np.where(flat, bx, ax + tb * (bx - ax))
+            lo, hi = np.minimum(xa, xb), np.maximum(xa, xb)
+            blocked += zip(lo.tolist(), hi.tolist(), strict=True)
         return _subtract(spans, sorted(blocked))
 
     def find(

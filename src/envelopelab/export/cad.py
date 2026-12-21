@@ -96,16 +96,29 @@ class Drawing:
             q = (pts - lo) * scale + pad
             if closed:
                 q = np.vstack((q, q[:1]))
-            for a, b in zip(q[:-1], q[1:], strict=True):
-                _line(img, a, b, colour)
+            _polyline(img, q, colour)
         return write_png(path, img)
 
 
-def _line(img: np.ndarray, a: FloatArray, b: FloatArray, colour: tuple[int, int, int]) -> None:
+def _polyline(img: np.ndarray, q: FloatArray, colour: tuple[int, int, int]) -> None:
+    """Every segment of the polyline ``q`` (pixels, x right and y up) drawn in ``colour``
+    on ``img``, all at once: each segment sampled at one point per pixel along its longer
+    axis (``np.linspace``'s arithmetic, so the pixels are those of a segment-by-segment
+    loop) and rounded to the nearest pixel; points off the image are skipped."""
+    if len(q) < 2:
+        return
+    a, b = q[:-1], q[1:]
+    n = np.maximum(np.abs(b[:, 0] - a[:, 0]), np.abs(b[:, 1] - a[:, 1])).astype(int) + 1
+    seg = np.repeat(np.arange(len(n)), n)
+    first = np.cumsum(n) - n
+    i = np.arange(len(seg)) - first[seg]
+    div = np.maximum(n - 1, 1)[seg]
+    pts = i[:, None] * ((b - a)[seg] / div[:, None]) + a[seg]
+    last = (first + n - 1)[n > 1]
+    pts[last] = b[n > 1]
+    xs = np.rint(pts[:, 0]).astype(int)
+    ys = np.rint(pts[:, 1]).astype(int)
     h, w = img.shape[:2]
-    n = int(max(abs(b[0] - a[0]), abs(b[1] - a[1]))) + 1
-    xs = np.rint(np.linspace(a[0], b[0], n)).astype(int)
-    ys = np.rint(np.linspace(a[1], b[1], n)).astype(int)
     keep = (xs >= 0) & (xs < w) & (ys >= 0) & (ys < h)
     img[h - 1 - ys[keep], xs[keep]] = colour
 
