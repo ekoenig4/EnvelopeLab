@@ -954,11 +954,27 @@ class MainWindow(QMainWindow):
             self.settings.setValue("export/nest_length", str(dialog.nest_length.value()))
             model = dialog.scale_model()
             if model is not None:
-                self.export_scale_model(dialog.path(), model, dialog.include(), dialog.nest())
+                index = self.export_scale_model(
+                    dialog.path(), model, dialog.include(), dialog.nest()
+                )
             else:
-                self.export_build_pack(
+                index = self.export_build_pack(
                     dialog.path(), dialog.include(), dialog.roll_width(), nest=dialog.nest()
                 )
+            if index is not None and self.interactive:
+                self._report_pack(dialog.path(), index)
+
+    def _report_pack(self, folder: Path, index: Path) -> None:
+        """Say where the pack went and what it takes to print (pages, and the saving and
+        place of the nested sheets)."""
+        from envelopelab.export.print_summary import pack_print_lines
+
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setWindowTitle("Build pack written")
+        box.setText(f"Written to {folder}")
+        box.setInformativeText("\n\n".join(pack_print_lines(index)))
+        box.exec()
 
     def export_scale_model(
         self,

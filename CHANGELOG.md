@@ -3,6 +3,13 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Added: after a build-pack export, a **print summary** in a message and the status bar:
+  the pages (or sheets of paper) of the templates in `print/`, for how many pieces, and
+  how many are split across sheets (full size, the roll they use). With nesting, it also
+  names the nested file and says it is in the pack folder, not in `print/`. It gives the
+  pieces it holds, the pieces that could not be nested and why, and the pages and roll
+  with nesting against without. When a scale model's pieces are mostly larger than a
+  sheet, it suggests a larger paper or a smaller scale.
 - Changed: **one pair of calibration lines per printed page** (ADR-0086). The pieces on a
   full-size nested roll sheet no longer draw their own calibration lines: each sheet has
   one pair for all of them, along the bottom above the footer and up the left side, as a

@@ -37,6 +37,21 @@ panel); the pack format is described in [Build pack](../formats/build-pack.md).
 The pack is not written while a special shape is being placed or cannot be placed, so
 it never leaves a shape out without saying so.
 
+When the pack is written, a message (and the status bar) says what it takes to print:
+
+* the pages (or sheets of paper) of the templates in `print/`, how many pieces they hold
+  and, for a scale model, how many pieces are split across several sheets; full size,
+  the roll they use;
+* with nesting, the nested file and where it is: in the **pack folder**, next to `print/`,
+  not inside it; how many pieces it holds on how many sheets; which pieces could not be
+  nested and why; and the pages (and roll) with nesting against without, with the
+  saving.
+
+For example, a 1:3 model of a 2,600 m³ special shape on US Letter takes 410 sheets: 48 of
+its 49 pieces are larger than a sheet and are split across several. Those cannot share a
+sheet, so nesting saves nothing, and the message suggests a larger paper or a smaller
+scale.
+
 ## Scale models on paper
 
 Tick **Scale model** in the export dialog to print a 1:n model of the envelope (and its
@@ -88,7 +103,9 @@ the cover index lists as not nested (those too large to share a sheet).
 * The footer names the sheet, the scale and the paper.
 
 For example, a 2,000 m³ sample with two shapes at 1:20 on US Letter prints 10 small
-pieces on 4 sheets instead of 10.
+pieces on 4 sheets instead of 10. Only pieces that fit on one sheet can be nested: a
+piece split across several sheets (*Large pieces*) prints from `print/`, so at a large
+scale on small paper nesting may save nothing (the message after the export says so).
 
 The pack holds the same files as the full-size pack, named `<design> model 1-n` (for
 example `generic-model-1-20-panel-A.pdf`), with every document you tick: the build-pack

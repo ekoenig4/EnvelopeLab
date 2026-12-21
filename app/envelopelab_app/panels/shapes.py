@@ -75,6 +75,7 @@ from PySide6.QtWidgets import (
 
 from envelopelab.curves import CurveSpec
 from envelopelab.export.build_pack import DEFAULT_ROLL_WIDTH, PackExtras
+from envelopelab.export.print_summary import pack_print_lines
 from envelopelab.export.scale_model import ScaleModel
 from envelopelab.export.templates import MARGIN, roll_fit, turn_points
 from envelopelab.features.mesh_profile import ROUND_TOLERANCE, ProfileFit, fit_profile
@@ -1818,7 +1819,8 @@ class ShapesPanel(QWidget):
         )
         if index is not None:
             what = "Build pack" if scale_model is None else f"Scale model {scale_model.label()}"
-            self.controller.message.emit(f"{what} written to {out_dir}")
+            summary = pack_print_lines(index)
+            self.controller.message.emit(" ".join([f"{what} written to {out_dir}.", *summary]))
         return index
 
     def export_blender(self, path: str | Path, group: str | None = None) -> Path | None:

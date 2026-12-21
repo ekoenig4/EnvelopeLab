@@ -251,6 +251,9 @@ def test_export_scale_model_writes_every_document(gore_window: MainWindow, tmp_p
     assert (tmp_path / "model" / data["nested"]["file"]).is_file()
     assert data["scale_model"]["scale"] == "1:40"
     assert data["scale_model"]["seam_allowance_mm"] == 5.0
+    # The status bar says what it takes to print, and where the nested sheets are.
+    status = gore_window.statusBar().currentMessage()
+    assert "Templates in print/:" in status and data["nested"]["file"] in status
     files = {d["file"] for d in data["documents"]}
     assert any(f.endswith("-00-BUILD-PACK-INDEX.pdf") for f in files)
     assert any(f.endswith("-sewing-schedule.html") for f in files)

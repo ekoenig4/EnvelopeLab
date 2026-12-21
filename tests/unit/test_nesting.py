@@ -255,6 +255,21 @@ def test_qa_finds_a_piece_with_its_own_calibration_line(nested_pack: Path, tmp_p
     assert any("its own calibration" in f.message for f in check_pack(pack))
 
 
+def test_the_print_summary_counts_the_pages_written(nested_pack: Path) -> None:
+    from envelopelab.export.print_summary import print_summary
+    from envelopelab.export.qa import _page_boxes
+
+    index = _index(nested_pack)
+    summary = print_summary(index)
+    written = sum(len(_page_boxes(nested_pack / t["file"])) for t in index["templates"])
+    assert summary.pages == written
+    nested = summary.nested
+    assert nested is not None
+    assert nested.sheets == len(_page_boxes(nested_pack / index["nested"]["file"]))
+    assert nested.pieces + nested.left_out == summary.pieces
+    assert summary.saved == summary.pages - nested.pages > 0
+
+
 def test_pack_without_nesting_has_no_nested_sheets(tmp_path: Path) -> None:
     export_build_pack(DESIGN, [], tmp_path)
     assert "nested" not in _index(tmp_path)
