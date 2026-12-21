@@ -151,6 +151,7 @@ nav:
       - ADR-0084: adr/ADR-0084-label-blocks-may-hang-past-the-cut-line.md
       - ADR-0085: adr/ADR-0085-nested-sheets-of-a-scale-models-paper.md
       - ADR-0086: adr/ADR-0086-one-calibration-pair-per-printed-page.md
+      - ADR-0087: adr/ADR-0087-longest-page-on-stock-of-any-length.md
 theme:
   name: material
 markdown_extensions:

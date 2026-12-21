@@ -1788,6 +1788,7 @@ class ShapesPanel(QWidget):
         scale_model: ScaleModel | None = None,
         nest: Any = None,
         progress: Progress | None = None,
+        max_page_length: float | None = None,
     ) -> Path | None:
         """Write the build pack of the envelope and every placed shape; returns the index.
 
@@ -1800,7 +1801,8 @@ class ShapesPanel(QWidget):
         templates on shared sheets: roll-wide, or of a scale model's paper (ADR-0082,
         ADR-0085). ``progress(text, done)`` is called as the export goes on; when it
         raises :class:`~envelopelab.export.build_pack.ExportCancelledError` the export
-        stops (None, with a message).
+        stops (None, with a message). ``max_page_length`` (m) is the longest page on the
+        roll or on a model's paper with only a width (ADR-0087; None: no limit).
         """
         from envelopelab.export.build_pack import export_build_pack
 
@@ -1826,6 +1828,7 @@ class ShapesPanel(QWidget):
                 scale_model=scale_model,
                 standardize=standardize,
                 progress=progress,
+                max_page_length=max_page_length,
             )
         except ExportCancelledError:
             self.controller.message.emit(

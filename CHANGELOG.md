@@ -3,6 +3,13 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Added: **Longest page** in *Export build pack* (default 5 m, ADR-0087) now limits
+  every page on the roll, or on a scale model's paper with only a width, not only the
+  nested sheets. A piece longer than it is printed on consecutive pages along its length,
+  overlapping 10 mm, with a join line and crosses, and a calibration pair on every page.
+  Page breaks fall between labels. The output QA checks the limit. Build-pack format 9
+  (`max_page_length_mm` in the index). With the default 5 m, a piece longer than 5.08 m,
+  which no PDF reader shows whole, is now split.
 - Added: a **progress window while a build pack is exported**, saying what is being
   written (pieces, each template, the nesting, each document), with a *Cancel* button
   that stops the export at its next step.

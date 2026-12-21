@@ -2,7 +2,8 @@
 
 Read from the pack's index (``cad/index.json``), so it describes exactly what was
 written: the pages of the per-piece templates in ``print/`` (every tile of a piece split
-across sheets of a scale model's paper, ADR-0073, counted), and, when the pack was
+across sheets of a scale model's paper, ADR-0073, or along its length over pages no
+longer than the longest page, ADR-0087, counted), and, when the pack was
 exported with nesting (ADR-0082, ADR-0085), the pages of the nested file plus the pages
 of the templates that could not be nested and still print from ``print/``. Where pages
 are as long as they need to be (the roll full size, or a scale model's paper with only a
@@ -75,7 +76,8 @@ class PrintSummary:
     pages : int
         Their pages: the sheets to print without nesting.
     split : int
-        Pieces split across several sheets of a model's paper.
+        Pieces split across several sheets of a model's paper, or along their length
+        over several pages no longer than the longest page (ADR-0087).
     length_mm : float or None
         On the roll or width-only paper: the length those pages use, mm (None on sheets
         of a fixed size).
@@ -197,8 +199,10 @@ def describe_printing(summary: PrintSummary) -> list[str]:
         first = f"{summary.pages} {what}{on} for {_n(summary.pieces, 'piece')}{split}"
     else:
         paper = f" ({summary.paper})" if summary.paper else ""
+        along = f", {summary.split} split over several pages" if summary.split else ""
         first = (
-            f"{_n(summary.pieces, 'piece')} on {amount(summary.pages, summary.length_mm)}{paper}"
+            f"{_n(summary.pieces, 'piece')} on {amount(summary.pages, summary.length_mm)}"
+            f"{paper}{along}"
         )
     lines = [f"Templates in print/: {first}."]
     nested = summary.nested

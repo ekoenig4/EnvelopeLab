@@ -28,9 +28,13 @@ panel); the pack format is described in [Build pack](../formats/build-pack.md).
 * **Printing - Nest pieces on shared sheets** (off by default; remembered): also
   writes `<name>-nested-roll.pdf`, every 1:1 template nested several to a page across the
   full roll width, so far fewer sheets need printing (see *Nested roll sheets* below). The
-  one-page-per-piece templates are still written. **Longest sheet** (default 5 m) is the
-  longest nested page your plotter or print shop takes. For a scale model the pieces are
+  one-page-per-piece templates are still written. For a scale model the pieces are
   nested on sheets of its paper instead (see *Nesting a scale model* below).
+* **Longest page** (default 5 m, the most a PDF reader shows; remembered): the longest
+  page your plotter or print shop takes, on the roll or on a scale model's print size
+  with only a width. No page is longer, the nested sheets included. A piece longer than
+  this is printed on several pages along its length (see *Long pieces* below). With a
+  fixed paper size the pages are the paper and this is greyed out.
 * **Include**: the documents (all ticked by default). The cutting sheets are always
   written.
 
@@ -184,9 +188,18 @@ swatch per colour), and every special
 shape's skin piece names its colour. The DXFs carry the same line under their header and
 `cad/index.json` lists the colours of every sheet. The 3D view shows the colours.
 
+**Long pieces.** A piece longer than *Longest page* is printed on consecutive pages
+of its PDF in `print/`, page 1 at the piece's foot. Each page says `<piece> - PAGE k OF n
+ALONG THE PIECE` in its footer and has its own pair of calibration lines (across, above
+the footer, and up the left margin): measure them on every page. Neighbouring pages
+overlap by 10 mm, with a dashed join line and crosses across the overlap. Trim one page
+on the dashed line, lay it on the next so the crosses match, and tape. Page breaks are
+placed between labels, so no label is cut in half. On a scale model's paper with only a
+width the pieces are split the same way (sheet k of n).
+
 **Nested roll sheets.** With *Nest pieces on shared sheets* ticked, print
 `<name>-nested-roll.pdf` **instead of** the PDFs in `print/`. Every page is
-exactly the width of your roll and no longer than *Longest sheet* (default 5 m); it holds several templates at 1:1,
+exactly the width of your roll and no longer than *Longest page* (default 5 m); it holds several templates at 1:1,
 each with its own header, marks, colours and UP / warp arrow, at least 10 mm apart.
 Each page has **one pair of calibration lines** for all its pieces: along the bottom,
 above the footer, and up the left side. Measure both before you cut anything out: once

@@ -14,6 +14,11 @@ From format 8 (`envelopelab-build-pack/8`, ADR-0074) each envelope row is printe
 special shapes' and overlays' markings of every gore are drawn on the row's template,
 labelled with their shape and gore, and every template reads in black and white (each
 marking in its own dash pattern and match-mark symbol, the legend by pattern).
+From format 9 (`envelopelab-build-pack/9`, ADR-0087) the export may set a **longest
+page** (`max_page_length_mm` in the index; null: none): a page on the roll, or on a
+scale model's paper with only a width, is never longer. A piece whose page would be is
+printed on consecutive pages along its length (*Pieces split along their length*,
+below).
 
 **1:1 templates** (`envelopelab.export.templates`), in `print/` (format 3 and 4: at the
 top level): **one PDF per piece, one page each** (ADR-0038), except that identical
@@ -27,7 +32,7 @@ special-shape skin pieces share one (format 6, below):
 | `print/<slug>-<overlay>-overlay.pdf` | Every overlay (appliqué, ADR-0056), cut once; its outline is marked, labelled with its gore, on the template of every row it crosses (`<slug>-panel-<R>.pdf`) |
 
 The page is the piece's cut outline plus 20 mm, so the **whole piece is on one page,
-never split**. From format 4 (ADR-0042) the page is in the print roll's frame: **the page
+never split** (from format 9, unless it is longer than the longest page, below). From format 4 (ADR-0042) the page is in the print roll's frame: **the page
 width runs across the roll** and is never wider than it, **the page height runs along
 the roll** and may be any length, so every page prints at 100 % without being rotated.
 The piece is turned on its page to fit: a quarter turn first (its height, the row height,
@@ -53,6 +58,19 @@ its text has a white backing and the cut and sewn lines are drawn again over it.
 bottom margin starts with `%FOOTER`. A page record's `origin_mm` is where the DXF cut
 outline, turned
 `turn_deg`, lies on the page.
+
+**Pieces split along their length** (format 9, ADR-0087): with a longest page set, a
+piece whose page would be longer is printed on consecutive pages of its file, page 1 at
+the piece's foot. Each page shows a window of the piece's drawing (clipped, `q ... re W
+n ... Q` in the stream) above a band with the footer `<piece> - PAGE k OF n ALONG THE
+PIECE (page 1 at its foot) - <how it lies on the roll> - pages overlap 10 mm: ...` and
+one pair of calibration lines (as a nested sheet's, ADR-0086: across above the footer,
+along up the left margin); the piece draws none of its own. Neighbouring windows overlap
+by 10 mm, with a dashed join line and crosses every 40 mm down the middle of the overlap
+on both pages; no label is cut by a page edge or lies in the overlap where that can be
+avoided. Its record has `tile`, `tiles`, `tile_row` (= `tile`) and `tile_column` (1),
+`origin_mm` for that page, and `along_roll_mm` no longer than `max_page_length_mm`; its
+stream has `%TILE k n k 1`.
 
 **Nested roll sheets** (optional, ADR-0082): with nesting on, the pack also has
 `<slug>-nested-roll.pdf`, every template page's piece once more, several to a page. Each
@@ -228,6 +246,7 @@ every page, preceded by a `%CAL L T` comment in the page's content stream.
   "title": "design name",
   "units": "mm",
   "roll_width_mm": 1524.0,
+  "max_page_length_mm": null,
   "provenance": {"app_version": "0.1.0", "git_commit": "2753321…", "design_hash": "…",
                  "created": "2026-11-03T20:56:43+00:00", "project": "balloon.elproj"},
   "templates": [
@@ -333,6 +352,9 @@ with the record's `tile` (1 to `tiles`, row by row from the bottom left), `tiles
 `tile_row` and `tile_column`, a `%TILE k n row column` comment, its own calibration lines,
 and the footer `SCALE MODEL 1:n - <paper> - SHEET k OF n ...`; neighbouring sheets overlap
 by `tile_overlap_mm`, with a dashed join line and crosses down the middle of each overlap.
+On a width-only size with a longest page (format 9, ADR-0087) a piece longer than it is
+split along its length in the same way, also with `tile` false (then in one column), and
+never landscape; the last row of sheets is only as long as what is left of the piece.
 
 `template` (format 6) is the template file a sheet is cut or marked from (the first page
 that draws it); `rim_page` and `trim_to_own_rim` are those of a standardized piece
@@ -374,7 +396,8 @@ within 3 mm (`envelopelab.export.sewing.verify_sewing`); a skin piece cut from a
 turned (turned over when `turned_over`) within `share_tolerance_mm`, measured from both
 DXFs' sewn and cut outlines, and is on the same template file;
 every piece is on one page of its own file (format 6: or of the identical piece whose
-template it shares), never split, listed with its
+template it shares), never split (format 9: unless longer than the longest page, then
+on pages 1 to n, each no longer and with its own calibration lines), listed with its
 sheet, no wider than the roll across it (format 4: the page width; format 3: one side)
 or with the red larger-than-the-roll note
 (formats 1 and 2: every `pattern.pdf` page is as wide as the roll; a scale-model pack:

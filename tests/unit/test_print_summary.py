@@ -122,3 +122,17 @@ def test_nothing_nested_says_so() -> None:
     index["nested"].update(file=None, pages=[])
     lines = describe_printing(print_summary(index))
     assert any("no piece is small enough to share a sheet" in line for line in lines)
+
+
+def test_pieces_split_along_the_roll_are_counted() -> None:
+    page: dict[str, Any] = {"along_roll_mm": 1000.0, "tile": 1, "tiles": 2}
+    index = {
+        "templates": [
+            {"file": "print/a.pdf", "pages": [page, {**page, "tile": 2}]},
+            {"file": "print/b.pdf", "pages": [{"along_roll_mm": 500.0}]},
+        ]
+    }
+    summary = print_summary(index)
+    assert (summary.pieces, summary.pages, summary.split) == (2, 3, 1)
+    assert summary.length_mm == 2500.0
+    assert "1 split over several pages" in describe_printing(summary)[0]

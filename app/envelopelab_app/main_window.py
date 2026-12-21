@@ -959,7 +959,12 @@ class MainWindow(QMainWindow):
             try:
                 if model is not None:
                     index = self.export_scale_model(
-                        dialog.path(), model, dialog.include(), dialog.nest(), report
+                        dialog.path(),
+                        model,
+                        dialog.include(),
+                        dialog.nest(),
+                        report,
+                        dialog.max_page_length(),
                     )
                 else:
                     index = self.export_build_pack(
@@ -968,6 +973,7 @@ class MainWindow(QMainWindow):
                         dialog.roll_width(),
                         nest=dialog.nest(),
                         progress=report,
+                        max_page_length=dialog.max_page_length(),
                     )
             finally:
                 progress.close()
@@ -1019,6 +1025,7 @@ class MainWindow(QMainWindow):
         include: frozenset[str] | None = None,
         nest: Any = None,
         progress: Any = None,
+        max_page_length: float | None = None,
     ) -> Path | None:
         """Write a 1:n scale model of the design and its shapes: every piece and document
         at model size, each piece printed on one sheet of the model's paper
@@ -1027,7 +1034,8 @@ class MainWindow(QMainWindow):
         3D view's (every object in every Shape state) scaled to the model, without the
         analysis colourings (:func:`envelopelab.export.viewer.scale_scene`). ``nest``
         (:class:`envelopelab.export.nesting.NestSettings`) also nests the pieces on shared
-        sheets of the paper (ADR-0085). Returns the index (None when refused)."""
+        sheets of the paper (ADR-0085). On paper with only a width, ``max_page_length``
+        (m) is the longest page (ADR-0087). Returns the index (None when refused)."""
         from envelopelab.export.build_pack import PackExtras
         from envelopelab.export.documents import DOCUMENTS, provenance
 
@@ -1053,6 +1061,7 @@ class MainWindow(QMainWindow):
             scale_model=model,
             nest=nest,
             progress=progress,
+            max_page_length=max_page_length,
         )
 
     def _view_scenes(self, chosen: frozenset[str]) -> tuple[Any, dict[str, Any]] | None:
@@ -1078,6 +1087,7 @@ class MainWindow(QMainWindow):
         roll_width: float | None = None,
         nest: Any = None,
         progress: Any = None,
+        max_page_length: float | None = None,
     ) -> Path | None:
         """Write the build pack: the cutting sheets and the documents of ``include``
         (default all of :data:`envelopelab.export.documents.DOCUMENTS`), the 3D view
@@ -1093,6 +1103,10 @@ class MainWindow(QMainWindow):
             Fabric roll width, m (default: the *Print roll width* preference).
         nest : NestSettings, optional
             Also nest the templates on shared roll-wide sheets (ADR-0082); None: do not.
+        progress : callable, optional
+            ``progress(text, done)`` (:data:`envelopelab.export.build_pack.Progress`).
+        max_page_length : float, optional
+            Longest page on the roll, m (ADR-0087); None: every page as long as its piece.
         """
         from envelopelab.export.build_pack import PackExtras
         from envelopelab.export.documents import DOCUMENTS, provenance
@@ -1123,6 +1137,7 @@ class MainWindow(QMainWindow):
             self.prefs.print_roll_width if roll_width is None else roll_width,
             nest=nest,
             progress=progress,
+            max_page_length=max_page_length,
         )
 
     def lift_chart_dialog(self) -> bool:

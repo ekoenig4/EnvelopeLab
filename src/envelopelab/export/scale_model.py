@@ -398,11 +398,17 @@ def _count(span: float, room: float) -> int:
     return int(math.ceil((span - TILE_OVERLAP) / (room - TILE_OVERLAP) - 1e-9))
 
 
-def tiling(cut: FloatArray, model: ScaleModel) -> Tiling:
+def tiling(cut: FloatArray, model: ScaleModel, length: float | None = None) -> Tiling:
     """The turn and sheet orientation that split cut outline ``cut`` (m, at model size)
     across the fewest sheets of the model's paper (fewest, then the least paper area
     printed on; a piece that fits takes one sheet). Every turn :func:`paper_fit` tries is
     tried, portrait and landscape.
+
+    A print size with only a width has pages of any length, so a piece is split across
+    it only when it is wider; with a longest page ``length`` (m, ADR-0087) it is also
+    split along its length into pages no longer than that, never turned landscape (the
+    width runs across the printer). Without :attr:`ScaleModel.tile` a piece is only split
+    along its length (one column), at a turn where it fits the width when there is one.
 
     Raises
     ------
@@ -410,20 +416,23 @@ def tiling(cut: FloatArray, model: ScaleModel) -> Tiling:
         When the printable area is no longer than the overlap.
     """
     pw, ph = model.printable
+    if length is not None and model.paper.height is None:
+        ph = length - 2.0 * model.margin
     if min(pw, ph) <= 2.0 * TILE_OVERLAP:
         raise BuildPackError("the printable area is too small to split pieces across sheets")
     turns, ws, hs = _spans(_hull(cut))
-    best: tuple[int, float, Tiling] | None = None
-    layouts = [(False, (pw, ph))] + ([] if not math.isfinite(ph) else [(True, (ph, pw))])
+    best: tuple[int, int, float, Tiling] | None = None
+    layouts = [(False, (pw, ph))] + ([] if model.paper.height is None else [(True, (ph, pw))])
     for landscape, (aw, ah) in layouts:
         for t, w, h in zip(turns, ws, hs, strict=True):
             cols, rows = _count(float(w), aw), _count(float(h), ah)
-            key = (cols * rows, float(w * h))
-            if best is None or key < best[:2]:
+            # Without tiling, a split across the paper's width comes last.
+            key = (0 if model.tile or cols == 1 else 1, cols * rows, float(w * h))
+            if best is None or key < best[:3]:
                 tile = Tiling(float(t), landscape, cols, rows, float(w), float(h), (aw, ah))
-                best = (key[0], key[1], tile)
+                best = (key[0], key[1], key[2], tile)
     assert best is not None
-    return best[2]
+    return best[3]
 
 
 def tile_counts(sheets: Sequence[Sheet], model: ScaleModel) -> dict[str, int]:

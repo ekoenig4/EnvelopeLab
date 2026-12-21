@@ -1030,11 +1030,17 @@ def write_template_pdf(
     path: str | Path,
     roll_width: float,
     model: ScaleModel | None = None,
+    max_length: float | None = None,
 ) -> list[dict[str, object]]:
     """Write one template file; returns a record of every page written (sheet, band,
     bands, turn, size, markings drawn over it; on a roll page, where the piece is on the
     page). Sheet names are free text (a shape called "left ear"), so the records are kept
     as data, never parsed back from the page.
+
+    ``max_length`` (m; None: no limit) is the longest page on stock of any length: the
+    full-size roll, or a model's paper with only a width. A piece whose page would be
+    longer is printed on consecutive overlapping pages no longer than that (ADR-0087,
+    :func:`_write_roll_split`; on paper, :func:`_write_tiles`).
 
     A roll page is the piece's drawing (:func:`envelopelab.export.piece_art.piece_art`,
     every label placed legibly, its label block included) plus :data:`MARGIN` round it,
@@ -1048,13 +1054,17 @@ def write_template_pdf(
     written: list[dict[str, object]] = []
     for tpage in tfile.pages:
         if model is None:
-            canvas = _write_roll_page(canvas, tpage, roll_width, written)
+            canvas = _write_roll_page(canvas, tpage, roll_width, written, max_length)
             continue
         sheet = tpage.sheet
         lay = paper_layout(sheet, model)
-        if model.tile and not lay.fits:
-            # A piece larger than the paper, split across overlapping sheets (ADR-0073).
-            canvas = _write_tiles(canvas, tpage, model, written)
+        length = max_length if model.paper.height is None else None
+        if (model.tile and not lay.fits) or (
+            lay.fits and length is not None and lay.height > length + 1e-9
+        ):
+            # A piece larger than the paper, split across overlapping sheets (ADR-0073),
+            # or longer than the longest page of paper with only a width (ADR-0087).
+            canvas = _write_tiles(canvas, tpage, model, written, length)
             continue
         size = (lay.width * PT_PER_M, lay.height * PT_PER_M)
         if canvas is None:
@@ -1091,9 +1101,11 @@ def _write_roll_page(
     tpage: TemplatePage,
     roll_width: float,
     written: list[dict[str, object]],
+    max_length: float | None = None,
 ) -> PdfCanvas:
     """One piece's 1:1 roll page (ADR-0082, ADR-0083): its drawing replayed inside the
-    margin, its footer, and a record appended to ``written``."""
+    margin, its footer, and a record appended to ``written``. A page longer than
+    ``max_length`` (m) is split along the piece instead (:func:`_write_roll_split`)."""
     from envelopelab.export.piece_art import piece_art
     from envelopelab.report.pdf import PdfCanvas
 
@@ -1107,6 +1119,8 @@ def _write_roll_page(
     lines, fsize = _footer_lines(text, width - 18.0)
     bottom = _footer_height(lines, fsize)
     size = (width, fy1 - fy0 + margin + bottom)
+    if max_length is not None and size[1] > max_length * PT_PER_M + 1e-6:
+        return _write_roll_split(canvas, tpage, fit, roll_width, max_length, written)
     if canvas is None:
         canvas = PdfCanvas(size)
     else:
@@ -1137,22 +1151,192 @@ def _write_roll_page(
     return canvas
 
 
+#: Inset of a split page's calibration lines from the page's edges, m: the line along the
+#: page runs up the left margin, clear of the piece's drawing (source: assumed).
+SPLIT_CAL_INSET = 0.008
+
+
+def _split_footer(name: str, k: int, n: int, text: str) -> str:
+    """The footer of page ``k`` of ``n`` of piece ``name`` split along its length, over
+    its roll footer ``text``."""
+    from envelopelab.export.scale_model import TILE_OVERLAP
+
+    return (
+        f"{name} - PAGE {k} OF {n} ALONG THE PIECE (page 1 at its foot) - {text} - pages "
+        f"overlap {TILE_OVERLAP * 1000:.0f} mm: trim one on the dashed line, lay it on the "
+        "next matching the crosses, tape"
+    )
+
+
+def _split_cuts(
+    boxes: FloatArray, height: float, room: float, overlap: float
+) -> list[tuple[float, float]]:
+    """Where a drawing ``height`` pt tall is cut into pages showing at most ``room`` pt of
+    it each, overlapping by ``overlap`` pt: the (bottom, top) of every page's window, pt
+    from the drawing's foot. Each cut is as high as it can be with every text box
+    (``boxes``, rows x0, y0, x1, y1, pt from the foot) whole on one page and clear of
+    the overlap (the join line runs through it); a cut only that low, or none, is taken
+    at its highest."""
+    lo, hi = boxes[:, 1], boxes[:, 3]
+    out: list[tuple[float, float]] = []
+    start = 0.0
+    while start + room < height - 1e-6:
+        top = start + room
+        for t in np.arange(start + room, start + 0.5 * room + overlap, -1.0):
+            if bool(np.all((hi <= t - overlap) | (lo >= t))):
+                top = float(t)
+                break
+        out.append((start, top))
+        start = top - overlap
+    out.append((start, height))
+    return out
+
+
+def _write_roll_split(
+    canvas: PdfCanvas | None,
+    tpage: TemplatePage,
+    fit: RollFit,
+    roll_width: float,
+    max_length: float,
+    written: list[dict[str, object]],
+) -> PdfCanvas:
+    """Write a 1:1 piece whose page is longer than ``max_length`` (m) as consecutive
+    pages along it (ADR-0087): the piece is drawn once, without its own calibration
+    lines, and each page prints a window of the drawing above a band that holds its
+    footer (which page of how many, how the pages join) and one pair of calibration
+    lines (ADR-0086), the line along the page up its left margin. Neighbouring windows
+    overlap by :data:`envelopelab.export.scale_model.TILE_OVERLAP`, with a join line and
+    crosses down the middle of the overlap printed on both pages; the cuts fall where no
+    label is split. Appends a record per page."""
+    from envelopelab.export.build_pack import BuildPackError
+    from envelopelab.export.page_layout import text_box
+    from envelopelab.export.piece_art import Recorder, piece_art
+    from envelopelab.export.scale_model import TILE_OVERLAP
+    from envelopelab.report.pdf import PdfCanvas
+
+    sheet = tpage.sheet
+    margin = MARGIN * PT_PER_M
+    art = piece_art(tpage, fit.angle, roll_width, calibrate=False)
+    fx0, fy0, fx1, fy1 = art.frame
+    width = fx1 - fx0 + 2 * margin
+    text = _roll_text(fit.angle, width, roll_width)
+    widest = _split_footer(sheet.name, 99, 99, text)
+    frame = _sheet_frame(width / PT_PER_M, max_length, SPLIT_CAL_INSET, widest, roll=True)
+    while frame is None and width < 2.0 * max(roll_width, max_length) * PT_PER_M:
+        # A narrow piece: the page is widened until the calibration lines' labels fit.
+        width += 0.01 * PT_PER_M
+        frame = _sheet_frame(width / PT_PER_M, max_length, SPLIT_CAL_INSET, widest, roll=True)
+    if frame is None:
+        raise BuildPackError(
+            f"{sheet.name}: a page {max_length * 1000:.0f} mm long has no room for its "
+            "footer and calibration lines; choose a longer page"
+        )
+    band = frame.band_top
+    room = max_length * PT_PER_M - band - margin
+    overlap = TILE_OVERLAP * PT_PER_M
+    if room <= 2 * overlap:
+        raise BuildPackError(
+            f"{sheet.name}: a page {max_length * 1000:.0f} mm long leaves no room for the "
+            "piece; choose a longer page"
+        )
+    texts = [(args, kw) for kind, args, kw in art.recorder.ops if kind == "text"]
+    boxes = np.array(
+        [
+            text_box(x - fx0, y - fy0, t, size, bool(kw.get("bold", False)))
+            for (x, y, t, size), kw in texts
+        ]
+        or np.zeros((0, 4)),
+        dtype=np.float64,
+    ).reshape(-1, 4)
+    cuts = _split_cuts(boxes, fy1 - fy0, room, overlap)
+    joins = [top - 0.5 * overlap for _b, top in cuts[:-1]]
+    n = len(cuts)
+    over = ",".join(o.source for o in tpage.overlays if o.source) or "-"
+    fits = width <= roll_width * PT_PER_M + 1e-6
+    # The shortest page with room for the calibration line along it.
+    shortest = (band + 4.0) / PT_PER_M + CAL_LENGTHS[-1] + SPLIT_CAL_INSET + 1e-3
+    for k, (lo, hi) in enumerate(cuts, 1):
+        length = max(band + (hi - lo) + margin, shortest * PT_PER_M)
+        page = _sheet_frame(width / PT_PER_M, length / PT_PER_M, SPLIT_CAL_INSET, widest, True)
+        assert page is not None
+        if canvas is None:
+            canvas = PdfCanvas((width, length))
+        else:
+            canvas.new_page((width, length))
+        canvas.comment(f"PAGE {sheet.name} 1 1 {fit.angle:g} {over}")
+        canvas.comment(f"TILE {k} {n} {k} 1")
+        dx, dy = margin - fx0, band - fy0 - lo
+        canvas.begin_window((0.0, band, width, hi - lo), (0.0, 0.0))
+        shown = Recorder()
+        for kind, args, kw in art.recorder.ops:
+            if kind == "text":
+                x, y, t, size = args
+                b = text_box(x - fx0, y - fy0, t, size, bool(kw.get("bold", False)))
+                middle = (b[1] + b[3]) / 2
+                if middle < lo or (middle >= hi and k < n):
+                    continue  # printed whole on another page
+            shown.ops.append((kind, args, kw))
+        shown.replay(canvas, dx, dy)
+        for y in joins:
+            if lo <= y <= hi:
+                _join_line(canvas, margin, band + y - lo, width - margin, band + y - lo)
+        canvas.end_window()
+        if art.band is not None:
+            b = art.band
+            canvas.comment(
+                f"LABELS {b[0] + dx:.2f} {b[1] + dy:.2f} {b[2] + dx:.2f} {b[3] + dy:.2f}"
+            )
+        _draw_sheet_frame(
+            canvas,
+            page,
+            width / PT_PER_M,
+            _split_footer(sheet.name, k, n, text),
+            BLUE if fits else RED,
+        )
+        written.append(
+            {
+                "sheet": sheet.name,
+                "band": 1,
+                "bands": 1,
+                "turn_deg": fit.angle,
+                "across_roll_mm": round(width / PT_PER_M * 1000.0, 1),
+                "along_roll_mm": round(length / PT_PER_M * 1000.0, 1),
+                "origin_mm": [
+                    round(dx / PT_PER_M * 1000.0, 3),
+                    round(dy / PT_PER_M * 1000.0, 3),
+                ],
+                "tile": k,
+                "tiles": n,
+                "tile_row": k,
+                "tile_column": 1,
+                "markings": [o.source for o in tpage.overlays if o.source],
+            }
+        )
+        if tpage.gore is not None:
+            written[-1]["gore"] = tpage.gore
+    assert canvas is not None
+    return canvas
+
+
 def _write_tiles(
     canvas: PdfCanvas | None,
     tpage: TemplatePage,
     model: ScaleModel,
     written: list[dict[str, object]],
+    length: float | None = None,
 ) -> PdfCanvas:
     """Write a scale-model piece larger than the paper as overlapping sheets (ADR-0073,
     :func:`envelopelab.export.scale_model.tiling`): the piece is laid out once with the
     margin round it, and each sheet prints one printable-area window of that layout with
     its own header, calibration lines and legend, the join lines and crosses where it
-    overlaps its neighbours, and which sheet it is. Appends a record per sheet."""
+    overlaps its neighbours, and which sheet it is. Appends a record per sheet. On paper
+    with only a width, ``length`` (m) is the longest sheet (ADR-0087); the last row's
+    sheets are only as long as what is left of the piece."""
     from envelopelab.export.scale_model import TILE_OVERLAP, tiling
     from envelopelab.report.pdf import PdfCanvas
 
     sheet = tpage.sheet
-    tl = tiling(sheet.cut, model)
+    tl = tiling(sheet.cut, model, length)
     m = model.margin
     lo = turn_points(sheet.cut, tl.angle).min(axis=0)
     whole = PageLayout(
@@ -1160,15 +1344,16 @@ def _write_tiles(
     )
     paper_w = model.paper.width
     paper_h = model.paper.height
-    if paper_h is None:  # only a width: each sheet as long as the piece and its margins
-        page = (paper_w, max(STRIP_MIN_LENGTH, tl.height + 2 * m))
-    else:
-        page = (paper_h, paper_w) if tl.landscape else (paper_w, paper_h)
-    size = (page[0] * PT_PER_M, page[1] * PT_PER_M)
-    room = (page[0] - 2 * m, page[1] - 2 * m)
     over = ",".join(o.source for o in tpage.overlays if o.source) or "-"
     windows = tl.windows()
-    for k, (r, c, x0, y0, _x1, _y1) in enumerate(windows, 1):
+    for k, (r, c, x0, y0, _x1, y1) in enumerate(windows, 1):
+        if paper_h is None:
+            # Only a width: each sheet as long as its part of the piece and the margins.
+            page = (paper_w, max(STRIP_MIN_LENGTH, min(y1, tl.height) - y0 + 2 * m))
+        else:
+            page = (paper_h, paper_w) if tl.landscape else (paper_w, paper_h)
+        size = (page[0] * PT_PER_M, page[1] * PT_PER_M)
+        room = (page[0] - 2 * m, page[1] - 2 * m)
         if canvas is None:
             canvas = PdfCanvas(size)
         else:
@@ -1213,25 +1398,32 @@ def _draw_joins(canvas: PdfCanvas, tl: Tiling, m: float) -> None:
     from envelopelab.export.scale_model import TILE_OVERLAP
 
     ww, wh = tl.window
-    arm = 3.0 * MM_PT
-    step = 0.04  # m between crosses along a join (source: assumed)
     for c in range(1, tl.columns):
         x = (m + c * (ww - TILE_OVERLAP) + 0.5 * TILE_OVERLAP) * PT_PER_M
-        y0, y1 = m * PT_PER_M, (m + tl.height) * PT_PER_M
-        canvas.polygon([(x, y0), (x, y1)], stroke=GREY, width=0.4, dash=(3.0, 2.0), closed=False)
-        for y in np.arange(y0, y1 + 1e-9, step * PT_PER_M):
-            canvas.line(x - arm, y, x + arm, y, color=GREY, width=0.4)
-            canvas.line(x, y - arm, x, y + arm, color=GREY, width=0.4)
+        _join_line(canvas, x, m * PT_PER_M, x, (m + tl.height) * PT_PER_M)
     if math.isfinite(wh):
         for r in range(1, tl.rows):
             y = (m + r * (wh - TILE_OVERLAP) + 0.5 * TILE_OVERLAP) * PT_PER_M
-            x0, x1 = m * PT_PER_M, (m + tl.width) * PT_PER_M
-            canvas.polygon(
-                [(x0, y), (x1, y)], stroke=GREY, width=0.4, dash=(3.0, 2.0), closed=False
-            )
-            for x in np.arange(x0, x1 + 1e-9, step * PT_PER_M):
-                canvas.line(x - arm, y, x + arm, y, color=GREY, width=0.4)
-                canvas.line(x, y - arm, x, y + arm, color=GREY, width=0.4)
+            _join_line(canvas, m * PT_PER_M, y, (m + tl.width) * PT_PER_M, y)
+
+
+#: Distance between the crosses along a join line, m (source: assumed).
+JOIN_CROSS_STEP = 0.04
+
+
+def _join_line(canvas: PdfCanvas, x0: float, y0: float, x1: float, y1: float) -> None:
+    """One join line from ``(x0, y0)`` to ``(x1, y1)`` (pt; across or up the page),
+    dashed, with a cross every :data:`JOIN_CROSS_STEP` along it."""
+    arm = 3.0 * MM_PT
+    canvas.polygon([(x0, y0), (x1, y1)], stroke=GREY, width=0.4, dash=(3.0, 2.0), closed=False)
+    if x0 == x1:
+        for y in np.arange(y0, y1 + 1e-9, JOIN_CROSS_STEP * PT_PER_M):
+            canvas.line(x0 - arm, y, x0 + arm, y, color=GREY, width=0.4)
+            canvas.line(x0, y - arm, x0, y + arm, color=GREY, width=0.4)
+        return
+    for x in np.arange(x0, x1 + 1e-9, JOIN_CROSS_STEP * PT_PER_M):
+        canvas.line(x - arm, y0, x + arm, y0, color=GREY, width=0.4)
+        canvas.line(x, y0 - arm, x, y0 + arm, color=GREY, width=0.4)
 
 
 def _draw_tile_footer(
@@ -1641,9 +1833,11 @@ def _along_label(length: float, tick: float) -> str:
     return f"along: {calibration_label(length, tick)} (the line up the left side)"
 
 
-def _draw_sheet_frame(canvas: PdfCanvas, frame: _SheetFrame, width: float, text: str) -> None:
+def _draw_sheet_frame(
+    canvas: PdfCanvas, frame: _SheetFrame, width: float, text: str, colour: RGB = BLUE
+) -> None:
     """Draw ``frame`` on a nested sheet ``width`` m across, with the footer ``text``
-    (after ``%FOOTER``, so the QA reads it as the sheet's own text)."""
+    (after ``%FOOTER``, so the QA reads it as the sheet's own text) in ``colour``."""
     from envelopelab.export.build_pack import MM, calibration_label
     from envelopelab.export.page_layout import MIN_TEXT_PT, wrap
     from envelopelab.export.piece_art import Recorder, _draw_cal
@@ -1652,13 +1846,13 @@ def _draw_sheet_frame(canvas: PdfCanvas, frame: _SheetFrame, width: float, text:
     # At the size laid out for the longest footer, so it fits the band kept for it.
     if frame.roll:
         page = width * PT_PER_M
-        _draw_footer(canvas, page, wrap(text, frame.size, False, page - 18.0), frame.size, BLUE)
+        _draw_footer(canvas, page, wrap(text, frame.size, False, page - 18.0), frame.size, colour)
     else:
         canvas.comment("FOOTER")
         lines = list(wrap(text, frame.size, False, width * PT_PER_M - 2 * m))
         for j, line in enumerate(reversed(lines)):
             y = frame.footer_y + j * 1.25 * frame.size + 0.21 * frame.size
-            canvas.text(m, y, line, size=frame.size, color=BLUE)
+            canvas.text(m, y, line, size=frame.size, color=colour)
     s = MIN_TEXT_PT
     rec = Recorder()
     _draw_cal(rec, m, frame.cal_y, *frame.across, calibration_label(*frame.across), s, 1.0, MM)

@@ -53,6 +53,7 @@ generated from the same values that draw the geometry, never typed.
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from functools import partial
@@ -77,7 +78,7 @@ if TYPE_CHECKING:
 
 MM = 1000.0  # mm per m
 PT_PER_M = 72.0 / 0.0254  # PDF points per m
-PACK_FORMAT = "envelopelab-build-pack/8"
+PACK_FORMAT = "envelopelab-build-pack/9"
 CAD_DIR = "cad"
 INDEX = "index.json"
 DEFAULT_ROLL_WIDTH = 60 * 0.0254  # m (60 in roll, AGENTS.md example)
@@ -1526,6 +1527,7 @@ def write_pack(
     scale_model: ScaleModel | None = None,
     sewing: dict[str, dict[str, Any]] | None = None,
     progress: Progress | None = None,
+    max_page_length: float | None = None,
 ) -> Path:
     """Write a build pack: the 1:1 template PDFs at the top of ``out_dir``
     (:mod:`envelopelab.export.templates`), the nested sheets when ``nest`` is given
@@ -1565,6 +1567,11 @@ def write_pack(
         index and followed again by the QA.
     progress : callable, optional
         ``progress(text, done)`` (:data:`Progress`).
+    max_page_length : float, optional
+        Longest template page on stock of any length, m (ADR-0087): the roll full size,
+        or a ``scale_model``'s paper with only a width; a piece whose page would be
+        longer is printed on consecutive overlapping pages. None (default): every page
+        as long as its piece. Recorded in the index (``max_page_length_mm``).
 
     Returns
     -------
@@ -1588,6 +1595,10 @@ def write_pack(
         raise BuildPackError("roll width must exceed the page margins")
     if not sheets:
         raise BuildPackError("no sheets to write")
+    if max_page_length is not None and not (
+        max_page_length > 0.0 and math.isfinite(max_page_length)
+    ):
+        raise BuildPackError("the longest page must be a positive length")
     out = Path(out_dir)
     cad = out / CAD_DIR
     cad.mkdir(parents=True, exist_ok=True)
@@ -1643,7 +1654,9 @@ def write_pack(
             f"Writing template {k + 1} of {len(files)}: {Path(tfile.name).name}", k / len(files)
         )
         (out / tfile.name).parent.mkdir(parents=True, exist_ok=True)
-        pages = write_template_pdf(tfile, out / tfile.name, roll_width, scale_model)
+        pages = write_template_pdf(
+            tfile, out / tfile.name, roll_width, scale_model, max_page_length
+        )
         written.append(pages)
         templates.append(
             {
@@ -1667,7 +1680,8 @@ def write_pack(
         }
         if scale_model is None:
             along = {
-                t.name: pages[0]["along_roll_mm"] for t, pages in zip(files, written, strict=True)
+                t.name: sum(float(str(p["along_roll_mm"])) for p in pages)
+                for t, pages in zip(files, written, strict=True)
             }
             nested["nested_along_mm"] = round(lay.length * MM, 1)
             nested["templates_along_mm"] = round(sum(float(str(along[n])) for n in placed), 1)
@@ -1684,6 +1698,7 @@ def write_pack(
         "title": title,
         "units": "mm",
         "roll_width_mm": round(roll_width * MM, 3),
+        "max_page_length_mm": None if max_page_length is None else round(max_page_length * MM, 3),
         "provenance": provenance or {},
         "templates": templates,
         **({"nested": nested} if nested is not None else {}),
@@ -1748,6 +1763,7 @@ def export_build_pack(
     scale_model: ScaleModel | None = None,
     standardize: Collection[str] = (),
     progress: Progress | None = None,
+    max_page_length: float | None = None,
 ) -> Path:
     """Export the envelope rows, the parachute, and every primitive's pieces and marking
     sheets, and the documents chosen in ``extras``.
@@ -1803,6 +1819,9 @@ def export_build_pack(
     progress : callable, optional
         ``progress(text, done)`` (:data:`Progress`), called as the export goes on; it
         may raise :class:`ExportCancelledError` to stop it.
+    max_page_length : float, optional
+        Longest template page on the roll, or on a model's paper with only a width, m
+        (ADR-0087, :func:`write_pack`); None (default): no limit.
 
     Returns
     -------
@@ -1871,6 +1890,7 @@ def export_build_pack(
         nest=nest,
         scale_model=scale_model,
         sewing=_sewing(primitives),
+        max_page_length=max_page_length,
         progress=stage.part(0.55 if extras is not None and extras.include else 0.15, 1.0),
     )
 

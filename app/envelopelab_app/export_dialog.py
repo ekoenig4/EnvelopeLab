@@ -57,10 +57,12 @@ class ExportPackDialog(QDialog):
     ``roll_width`` (m) is the starting roll width (the *Print roll width* preference).
     ``lift_settings`` opens the project's lift-chart settings (a button beside the lift
     charts' check box). ``nest`` is the starting state of *Nest pieces on shared sheets*
-    (ADR-0082) and ``nest_length`` (m) of its *Longest nested sheet*: full size the
-    nested sheets are as wide as the roll and up to that long; for a scale model they
-    are sheets of its paper (ADR-0085), that long only for a print size with only a
-    width.
+    (ADR-0082) and ``nest_length`` (m) of *Longest page* (ADR-0087): on stock of any
+    length (the roll full size, or a scale model's print size with only a width) no
+    page is longer, a longer piece being printed on consecutive overlapping pages, and
+    the nested sheets are as wide as the roll (or the paper) and up to that long; for a
+    scale model on a fixed paper size the nested sheets are sheets of its paper
+    (ADR-0085).
 
     The 1:1 templates and ``cad/`` (one DXF per piece and ``index.json``) are always
     written; the documents are optional.
@@ -129,15 +131,21 @@ class ExportPackDialog(QDialog):
         self.nest_length.setSuffix(" m")
         self.nest_length.setValue(min(max(nest_length, 0.2), NEST_MAX_LENGTH))
         self.nest_length.setToolTip(
-            "Longest nested sheet: along the roll full size, or along a print size with "
-            "only a width (a sheet of a fixed paper size is the paper's size)"
+            "Longest printed page along the roll full size, or along a print size with "
+            "only a width (a fixed paper size is the paper's size). A piece longer than "
+            "this is printed on consecutive pages that overlap by 10 mm, with a join line "
+            "and crosses to match and a calibration pair on every page; nested sheets "
+            "are no longer either."
         )
         nest_row = QHBoxLayout()
         nest_row.addWidget(self.nest_box)
-        nest_row.addWidget(QLabel("longest sheet"))
-        nest_row.addWidget(self.nest_length)
         nest_row.addStretch(1)
         form.addRow("Printing", nest_row)
+        length_row = QHBoxLayout()
+        length_row.addWidget(self.nest_length)
+        length_row.addWidget(QLabel("(the roll, or paper with only a width)"))
+        length_row.addStretch(1)
+        form.addRow("Longest page", length_row)
         self.nest_box.toggled.connect(self._enable_nest)
         self.checks: dict[str, QCheckBox] = {}
         docs = QVBoxLayout()
@@ -306,11 +314,13 @@ class ExportPackDialog(QDialog):
         if on:
             self.update_model_status()
 
+    def _free_length(self) -> bool:
+        """True when the pages are of any length: the roll, or paper with only a width."""
+        return not self.model_box.isChecked() or str(self.paper.currentData()) == WIDTH_ONLY
+
     def _enable_nest(self) -> None:
-        # The longest sheet applies to the roll and to paper with only a width.
-        model = self.model_box.isChecked()
-        free = not model or str(self.paper.currentData()) == WIDTH_ONLY
-        self.nest_length.setEnabled(self.nest_box.isChecked() and free)
+        # The longest page applies to the roll and to paper with only a width.
+        self.nest_length.setEnabled(self._free_length())
 
     def _enable_size(self) -> None:
         # The print size is typed for a custom size (both) or a maximum width (width).
@@ -470,6 +480,11 @@ class ExportPackDialog(QDialog):
         if not self.nest_box.isChecked():
             return None
         return NestSettings(max_length=float(self.nest_length.value()))
+
+    def max_page_length(self) -> float | None:
+        """The longest page, m (ADR-0087), on the roll or on paper with only a width;
+        None for a fixed paper size (its pages are the paper's size)."""
+        return float(self.nest_length.value()) if self._free_length() else None
 
     def roll_width(self) -> float:
         """The roll width, m."""

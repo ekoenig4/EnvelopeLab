@@ -159,10 +159,27 @@ def test_export_dialog_nests_on_request(
     dialog.model_box.setChecked(True)
     assert dialog.nest_box.isEnabled() and dialog.nest() == NestSettings(max_length=2.5)
     assert not dialog.nest_length.isEnabled()  # US Letter: the sheet is the paper
+    assert dialog.max_page_length() is None
     dialog.paper.setCurrentIndex(dialog.paper.findData("width"))
     assert dialog.nest_length.isEnabled()
+    # The longest page applies with nesting off too (ADR-0087).
     dialog.nest_box.setChecked(False)
-    assert dialog.nest() is None and not dialog.nest_length.isEnabled()
+    assert dialog.nest() is None and dialog.nest_length.isEnabled()
+    assert dialog.max_page_length() == pytest.approx(2.5)
+    dialog.model_box.setChecked(False)
+    assert dialog.max_page_length() == pytest.approx(2.5)
+
+
+def test_the_longest_page_splits_long_pieces(gore_window: MainWindow, tmp_path: Path) -> None:
+    import json
+
+    index = gore_window.export_build_pack(tmp_path / "pack", frozenset(), max_page_length=1.0)
+    assert index is not None and check_pack(tmp_path / "pack") == []
+    record = json.loads(index.read_text(encoding="utf-8"))
+    assert record["max_page_length_mm"] == pytest.approx(1000.0)
+    pages = [p for t in record["templates"] for p in t["pages"]]
+    assert all(p["along_roll_mm"] <= 1000.1 for p in pages)
+    assert any(p.get("tiles", 1) > 1 for p in pages)
 
 
 def test_scale_model_dialog_fits_the_paper(gore_window: MainWindow, qtbot: QtBot) -> None:

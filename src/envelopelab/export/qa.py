@@ -26,6 +26,12 @@
 * format 7 (ADR-0073): a scale-model piece split across sheets is on numbered tiles 1 to
   n, each naming its sheet (``%TILE`` comment), one sheet of the paper with its own
   calibration lines;
+* format 9 (ADR-0087): with a longest page (``max_page_length_mm``), every template page
+  on the roll or on a model's paper with only a width is no longer (a model page that
+  says in red that its piece is larger than the paper aside); a 1:1 piece split along
+  its length is on numbered pages 1 to n (``%TILE``), each with its own pair of
+  calibration lines, and its labels are checked against what each page prints (lines
+  drawn in a clipped window count only inside it);
 * format 6 (ADR-0066): a skin piece cut from another piece's template is that piece
   moved and turned (or turned over, as the index says) within the pack's tolerance,
   measured from both DXFs, and is on the same template file;
@@ -513,6 +519,12 @@ def _check_templates(root: Path, index: dict[str, Any], present: set[str]) -> li
         return findings
     roll_pt = index["roll_width_mm"] / 1000.0 * PT_PER_M
     model = index.get("scale_model") or {}
+    # Format 9 (ADR-0087): the longest page on stock of any length (the roll, or a
+    # model's paper with only a width).
+    longest = index.get("max_page_length_mm")
+    if model and model.get("paper_height_mm") is not None:
+        longest = None
+    longest_pt = None if longest is None else float(longest) / 1000.0 * PT_PER_M
     drawn: set[str] = set()
     tiles: dict[str, list[int]] = {}
     by_sheet = {Path(e["file"]).stem: e for e in index["sheets"]}
@@ -554,6 +566,12 @@ def _check_templates(root: Path, index: dict[str, Any], present: set[str]) -> li
                 findings.append(
                     QAFinding(
                         name, "page size", f"page {k}: {w:.0f} x {h:.0f} pt, roll {roll_pt:.0f} pt"
+                    )
+                )
+            if longest_pt is not None and h > longest_pt + 1.0 and "LARGER THAN THE" not in content:
+                findings.append(
+                    QAFinding(
+                        name, "page size", f"page {k}: {h:.0f} pt long, longest {longest_pt:.0f} pt"
                     )
                 )
             findings += _check_cal_pdf(name, k, content)
@@ -815,19 +833,70 @@ def _text_items(content: str) -> list[tuple[tuple[float, float, float, float], f
     return out
 
 
-def _stroke_segments(content: str) -> FloatArray:
-    """Every line segment drawn in a page stream, shape (n, 2, 2), pt."""
-    segs = []
-    for m in PATH_OP.finditer(content):
-        pts = [(float(m[1]), float(m[2]))]
-        nums = [float(v) for v in m[3].replace(" l", "").split()]
-        pts += list(zip(nums[0::2], nums[1::2], strict=True))
-        if m[4]:
-            pts.append(pts[0])
-        for a, b in zip(pts[:-1], pts[1:], strict=True):
-            segs.append((a, b))
+#: A clipped window of a page stream (:meth:`envelopelab.report.pdf.PdfCanvas.begin_window`):
+#: its rectangle (x, y, width, height) and the shift of what is drawn in it, pt.
+WINDOW = re.compile(
+    r"q (-?[\d.]+) (-?[\d.]+) ([\d.]+) ([\d.]+) re W n 1 0 0 1 (-?[\d.]+) (-?[\d.]+) cm\n"
+    r"(.*?)\nQ(?:\n|$)",
+    re.S,
+)
+#: No clip: the whole plane.
+_NO_CLIP = (-np.inf, -np.inf, np.inf, np.inf)
+
+
+def _stroke_segments(content: str) -> tuple[FloatArray, FloatArray]:
+    """Every line segment drawn in a page stream, shape (n, 2, 2), pt, and the rectangle
+    each is clipped to, shape (n, 4) (x0, y0, x1, y1; infinite when it is not): a page of
+    a piece split along its length (ADR-0087) draws the whole piece clipped to the part
+    it prints."""
+    segs: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    clips: list[tuple[float, float, float, float]] = []
+
+    def add(text: str, clip: tuple[float, float, float, float], dx: float, dy: float) -> None:
+        for m in PATH_OP.finditer(text):
+            pts = [(float(m[1]) + dx, float(m[2]) + dy)]
+            nums = [float(v) for v in m[3].replace(" l", "").split()]
+            pts += [(x + dx, y + dy) for x, y in zip(nums[0::2], nums[1::2], strict=True)]
+            if m[4]:
+                pts.append(pts[0])
+            for a, b in zip(pts[:-1], pts[1:], strict=True):
+                segs.append((a, b))
+                clips.append(clip)
+
+    end = 0
+    for w in WINDOW.finditer(content):
+        add(content[end : w.start()], _NO_CLIP, 0.0, 0.0)
+        x, y, width, height = (float(w[k]) for k in range(1, 5))
+        add(w[7], (x, y, x + width, y + height), float(w[5]), float(w[6]))
+        end = w.end()
+    add(content[end:], _NO_CLIP, 0.0, 0.0)
     out: FloatArray = np.asarray(segs, dtype=np.float64).reshape(-1, 2, 2)
-    return out
+    box: FloatArray = np.asarray(clips, dtype=np.float64).reshape(-1, 4)
+    return out, box
+
+
+def _by_clip(segs: FloatArray, clips: FloatArray) -> list[tuple[FloatArray, FloatArray]]:
+    """The segments grouped by the rectangle they are clipped to: (rectangle, segments)."""
+    return [(clip, segs[np.all(clips == clip, axis=1)]) for clip in np.unique(clips, axis=0)]
+
+
+def _hits(groups: Sequence[tuple[FloatArray, FloatArray]], box: tuple[float, ...]) -> bool:
+    """Whether a segment passes through ``box`` (pt) within the window it is clipped to
+    (``groups``: :func:`_by_clip`)."""
+    from envelopelab.export.page_layout import segments_hit_box
+
+    for clip, segs in groups:
+        inner = (
+            max(box[0], float(clip[0])),
+            max(box[1], float(clip[1])),
+            min(box[2], float(clip[2])),
+            min(box[3], float(clip[3])),
+        )
+        if inner[0] >= inner[2] or inner[1] >= inner[3]:
+            continue
+        if segments_hit_box(segs, inner).any():
+            return True
+    return False
 
 
 def _check_text(
@@ -840,7 +909,7 @@ def _check_text(
     pieces' cut outlines on the page (pt), in the order the stream draws them (after each
     ``%PLACE``, or the page's one piece)."""
     from envelopelab.export.nesting import _inside
-    from envelopelab.export.page_layout import MIN_TEXT_PT, boxes_overlap, segments_hit_box
+    from envelopelab.export.page_layout import MIN_TEXT_PT, boxes_overlap
 
     findings: list[QAFinding] = []
     body, _sep, footer = content.partition("%FOOTER")
@@ -853,7 +922,7 @@ def _check_text(
         bands.append(None if m is None else (float(m[1]), float(m[2]), float(m[3]), float(m[4])))
         items += [(b, sz, t, k) for b, sz, t in _text_items(chunk)]
     items += [(b, sz, t, None) for b, sz, t in _text_items(footer)]
-    segs = _stroke_segments(content)
+    groups = _by_clip(*_stroke_segments(content))
     e = TEXT_SLACK
     boxes = [(b[0] + e, b[1] + e, b[2] - e, b[3] - e) for b, _s, _t, _k in items]
     for n, ((_b, sz, text, owner), box) in enumerate(zip(items, boxes, strict=True)):
@@ -873,7 +942,7 @@ def _check_text(
             and box[3] <= band[3] + e
         )
         # In a label block the cut and sewn lines run on over the text's white backing.
-        if not in_band and len(segs) and segments_hit_box(segs, box).any():
+        if not in_band and _hits(groups, box):
             findings.append(QAFinding(label, "text", "crosses a drawn line"))
         if owner is None or owner >= len(outlines):
             if box[0] < 0 or box[1] < 0 or box[2] > size[0] or box[3] > size[1]:
@@ -899,6 +968,7 @@ ROLL_FRAME_FORMATS = (
     "envelopelab-build-pack/6",
     "envelopelab-build-pack/7",
     "envelopelab-build-pack/8",
+    "envelopelab-build-pack/9",
 )
 #: Pack formats with every template in the print folder (ADR-0064).
 PRINT_FOLDER_FORMATS = (
@@ -906,6 +976,7 @@ PRINT_FOLDER_FORMATS = (
     "envelopelab-build-pack/6",
     "envelopelab-build-pack/7",
     "envelopelab-build-pack/8",
+    "envelopelab-build-pack/9",
 )
 
 

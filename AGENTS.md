@@ -132,7 +132,9 @@ can be reproduced.
 - DXF units are set and correct. Every piece has its own 1:1 PDF (identical special-shape
   skin pieces, within 1 mm, may share one, ADR-0066), one page showing the
   whole piece; that page has one side no longer than the target roll width (e.g., 60 in),
-  or says on the page that the piece is larger than the roll both ways (ADR-0038).
+  or says on the page that the piece is larger than the roll both ways (ADR-0038). A
+  piece longer than the chosen longest page is printed on numbered pages along its
+  length, overlapping 10 mm, each with its own calibration lines (ADR-0087).
 - Sewn edge pairs match in length within tolerance (default 3 mm).
 - Every file in the pack's index exists, and every file is listed in the index.
 - Each sheet header (panel, cut count, fabric, finished size) matches the design data.
