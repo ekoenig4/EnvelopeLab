@@ -68,10 +68,44 @@ def test_a_roll_pack_counts_pages_and_roll_saved() -> None:
     assert summary.nested is not None
     assert summary.nested.pages == 3 and summary.nested.length_mm == 5700.0
     assert summary.saved == 2
-    text = describe_printing(summary)[-1]
-    assert text == (
-        "With nesting: 3 pages, 5.7 m of roll instead of 5, 7.0 m of roll - saves 2 pages "
-        "and 1.3 m of roll."
+    lines = describe_printing(summary)
+    assert lines[0] == "Templates in print/: 5 pieces on 5 pages, 7.0 m of roll in all."
+    assert lines[-1] == (
+        "With nesting: 3 pages, 5.7 m of roll in all, instead of 5 pages, 7.0 m - saves "
+        "1.3 m of roll (2 fewer pages)."
+    )
+
+
+def test_width_only_paper_is_counted_in_length_not_pages() -> None:
+    """On a print size with only a width, pages are as long as they need: four nested
+    pages up to 5 m long are no saving of 45 sheets, so the length is what is compared."""
+    index: dict[str, Any] = {
+        "scale_model": {"scale": "1:3", "paper": "max width 1067 mm, any length"},
+        "templates": [
+            {"file": f"print/{k}.pdf", "pages": [_page(page_height_mm=800.0)]} for k in range(49)
+        ],
+        "nested": {
+            "file": "m-nested-paper.pdf",
+            "paper": "max width 1067 mm, any length",
+            "pages": [
+                {"page_height_mm": 4850.0, "placements": [{"template": "x"}] * 12} for _ in range(4)
+            ],
+            "not_nested": [],
+        },
+    }
+    index["scale_model"]["paper_height_mm"] = None
+    summary = print_summary(index)
+    assert summary.stock == "paper"
+    assert summary.length_mm == 49 * 800.0
+    assert summary.nested is not None and summary.nested.length_mm == 4 * 4850.0
+    lines = describe_printing(summary)
+    assert lines[0] == (
+        "Templates in print/: 49 pieces on 49 pages, 39.2 m of paper in all (max width "
+        "1067 mm, any length; 1:3)."
+    )
+    assert lines[-1] == (
+        "With nesting: 4 pages, 19.4 m of paper in all, instead of 49 pages, 39.2 m - "
+        "saves 19.8 m of paper (45 fewer pages)."
     )
 
 

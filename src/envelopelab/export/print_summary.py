@@ -4,8 +4,10 @@ Read from the pack's index (``cad/index.json``), so it describes exactly what wa
 written: the pages of the per-piece templates in ``print/`` (every tile of a piece split
 across sheets of a scale model's paper, ADR-0073, counted), and, when the pack was
 exported with nesting (ADR-0082, ADR-0085), the pages of the nested file plus the pages
-of the templates that could not be nested and still print from ``print/``. Full size it
-also adds up the roll each way uses, along the roll.
+of the templates that could not be nested and still print from ``print/``. Where pages
+are as long as they need to be (the roll full size, or a scale model's paper with only a
+width), a page count says little: four nested pages up to 5 m long are not four sheets.
+There it also adds up the length each way uses, and reports the saving in length first.
 """
 
 from __future__ import annotations
@@ -44,7 +46,8 @@ class NestedPrint:
     reasons : tuple of (str, int)
         Why templates were left out, and how many for each reason, commonest first.
     length_mm : float or None
-        Full size: roll the nested sheets and the left-out templates use, mm.
+        On the roll or width-only paper: the length the nested sheets and the left-out
+        templates use, mm.
     """
 
     file: str | None
@@ -74,9 +77,13 @@ class PrintSummary:
     split : int
         Pieces split across several sheets of a model's paper.
     length_mm : float or None
-        Full size: the roll those pages use, mm (None for a scale model).
+        On the roll or width-only paper: the length those pages use, mm (None on sheets
+        of a fixed size).
     paper : str or None
         A scale model's paper and scale, e.g. ``US Letter (8.5 x 11 in) at 1:3``.
+    stock : str or None
+        What pages of any length are printed on: ``roll`` (full size) or ``paper`` (a
+        model's width-only print size); None for sheets of a fixed size.
     nested : NestedPrint or None
         The nested sheets (None: exported without nesting).
     """
@@ -87,6 +94,7 @@ class PrintSummary:
     length_mm: float | None
     paper: str | None
     nested: NestedPrint | None
+    stock: str | None = None
 
     @property
     def saved(self) -> int:
@@ -114,11 +122,17 @@ def print_summary(index: Mapping[str, Any]) -> PrintSummary:
     """
     templates = list(index.get("templates", []))
     model = index.get("scale_model")
-    full = model is None
+    stock = "roll" if model is None else None
+    if model is not None and "paper_height_mm" in model and model["paper_height_mm"] is None:
+        stock = "paper"  # a width-only print size: pages as long as they need
+    key = "along_roll_mm" if model is None else "page_height_mm"
     pages = {str(t["file"]): _pages(t) for t in templates}
 
+    def length(records: Sequence[Mapping[str, Any]]) -> float:
+        return sum(float(p.get(key, 0.0)) for p in records)
+
     def along(file: str) -> float:
-        return sum(float(p.get("along_roll_mm", 0.0)) for p in pages[file])
+        return length(pages[file])
 
     split = sum(1 for p in pages.values() if len(p) > 1 and p[0].get("tiles", 1) > 1)
     nested = None
@@ -136,25 +150,23 @@ def print_summary(index: Mapping[str, Any]) -> PrintSummary:
             len(out),
             sum(len(pages[f]) for f in out),
             tuple(sorted(counts.items(), key=lambda item: -item[1])),
-            (
-                sum(float(s.get("along_roll_mm", 0.0)) for s in sheets) + sum(along(f) for f in out)
-                if full
-                else None
-            ),
+            length(sheets) + sum(along(f) for f in out) if stock else None,
         )
     paper = None
     if model is not None:
         name = (record or {}).get("paper") or model.get("paper") or "paper"
         if isinstance(name, Mapping):
             name = name.get("name", "paper")
-        paper = f"{name} at {model.get('scale', '')}".strip()
+        scale = model.get("scale", "")
+        paper = f"{name}; {scale}" if stock else f"{name} at {scale}"
     return PrintSummary(
         len(templates),
         sum(len(p) for p in pages.values()),
         split,
-        sum(along(f) for f in pages) if full else None,
+        sum(along(f) for f in pages) if stock else None,
         paper,
         nested,
+        stock,
     )
 
 
@@ -162,20 +174,33 @@ def _n(count: int, word: str) -> str:
     return f"{count} {word}" if count == 1 else f"{count} {word}s"
 
 
-def _m(length_mm: float | None) -> str:
-    return "" if length_mm is None else f", {length_mm / 1000:.1f} m of roll"
+def _metres(length_mm: float) -> str:
+    return f"{length_mm / 1000:.1f} m"
 
 
 def describe_printing(summary: PrintSummary) -> list[str]:
     """The print summary as short lines for the builder (pages, and the saving from
-    nesting with where the nested file is and why pieces were left out)."""
-    what = "sheets" if summary.paper else "pages"
+    nesting with where the nested file is and why pieces were left out). On the roll or
+    width-only paper the pages are of any length, so the length is given with them and
+    the saving is reported as length first."""
+    stock = summary.stock
+    what = "sheets" if stock is None else "pages"
     on = f" of {summary.paper}" if summary.paper else ""
+
+    def amount(pages: int, length_mm: float | None) -> str:
+        if stock is None or length_mm is None:
+            return f"{pages} {what}"
+        return f"{_n(pages, 'page')}, {_metres(length_mm)} of {stock} in all"
+
     split = f", {summary.split} split across several sheets" if summary.split else ""
-    lines = [
-        f"Templates in print/: {summary.pages} {what}{on} for {_n(summary.pieces, 'piece')}"
-        f"{split}{_m(summary.length_mm)}."
-    ]
+    if stock is None:
+        first = f"{summary.pages} {what}{on} for {_n(summary.pieces, 'piece')}{split}"
+    else:
+        paper = f" ({summary.paper})" if summary.paper else ""
+        first = (
+            f"{_n(summary.pieces, 'piece')} on {amount(summary.pages, summary.length_mm)}{paper}"
+        )
+    lines = [f"Templates in print/: {first}."]
     nested = summary.nested
     if nested is None:
         return lines
@@ -184,7 +209,7 @@ def describe_printing(summary: PrintSummary) -> list[str]:
     else:
         lines.append(
             f"Nested: {nested.file} (in the pack folder, not in print/) holds "
-            f"{_n(nested.pieces, 'piece')} on {_n(nested.sheets, 'sheet')}."
+            f"{_n(nested.pieces, 'piece')} on {_n(nested.sheets, 'page' if stock else 'sheet')}."
         )
     if nested.left_out:
         why = "; ".join(f"{count} {reason}" for reason, count in nested.reasons)
@@ -194,15 +219,32 @@ def describe_printing(summary: PrintSummary) -> list[str]:
             f"({nested.left_out_pages} {what})."
         )
     if nested.sheets:
-        saved = summary.saved
-        gain = f"saves {saved} {what}" if saved > 0 else "saves none"
-        if summary.length_mm is not None and nested.length_mm is not None:
-            gain += f" and {(summary.length_mm - nested.length_mm) / 1000:.1f} m of roll"
-        lines.append(
-            f"With nesting: {nested.pages} {what}{_m(nested.length_mm)} instead of "
-            f"{summary.pages}{_m(summary.length_mm)} - {gain}."
+        if stock is not None and summary.length_mm is not None and nested.length_mm is not None:
+            less = summary.length_mm - nested.length_mm
+            fewer = summary.saved
+            count = (
+                f"{fewer} fewer pages"
+                if fewer > 0
+                else ("as many pages" if fewer == 0 else f"{-fewer} more pages")
+            )
+            gain = (
+                f"saves {_metres(less)} of {stock} ({count})"
+                if less > 0.05
+                else f"saves no {stock} ({count})"
+            )
+        else:
+            gain = f"saves {summary.saved} {what}" if summary.saved > 0 else "saves none"
+        instead = (
+            f"{summary.pages} {what}"
+            if stock is None or summary.length_mm is None
+            else f"{_n(summary.pages, 'page')}, {_metres(summary.length_mm)}"
         )
-    if summary.paper and nested.left_out > nested.pieces:
+        lines.append(
+            f"With nesting: {amount(nested.pages, nested.length_mm)}{',' if stock else ''} "
+            f"instead of {instead} - "
+            f"{gain}."
+        )
+    if stock is None and summary.paper and nested.left_out > nested.pieces:
         lines.append(
             "Most pieces are larger than one sheet: a larger paper or a smaller scale "
             "(a larger n) lets more of them share sheets."

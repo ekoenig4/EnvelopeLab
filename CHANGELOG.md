@@ -7,6 +7,11 @@ All notable changes to this project will be documented in this file.
   every document: 78 s to 27 s; a 1:3 model of a 2,600 m³ special shape: 72 s to 49 s).
   The label placement's free-room scan and the CAD preview images are computed in bulk.
   Every template, nested sheet, document and image is unchanged, byte for byte.
+- Fixed: the print summary on a scale model's *Maximum width only* paper compared page
+  counts ("4 sheets instead of 49 - saves 45 sheets"), though nested pages run up to the
+  longest sheet (5 m). On that paper, as on the roll, it now gives the length of paper
+  each way and reports the saving in length (for example 19.4 m of paper instead of
+  38.8 m, 45 fewer pages).
 - Added: after a build-pack export, a **print summary** in a message and the status bar:
   the pages (or sheets of paper) of the templates in `print/`, for how many pieces, and
   how many are split across sheets (full size, the roll they use). With nesting, it also

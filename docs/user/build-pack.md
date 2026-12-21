@@ -40,12 +40,19 @@ it never leaves a shape out without saying so.
 When the pack is written, a message (and the status bar) says what it takes to print:
 
 * the pages (or sheets of paper) of the templates in `print/`, how many pieces they hold
-  and, for a scale model, how many pieces are split across several sheets; full size,
-  the roll they use;
+  and, for a scale model, how many pieces are split across several sheets;
 * with nesting, the nested file and where it is: in the **pack folder**, next to `print/`,
-  not inside it; how many pieces it holds on how many sheets; which pieces could not be
-  nested and why; and the pages (and roll) with nesting against without, with the
+  not inside it; how many pieces it holds on how many pages; which pieces could not be
+  nested and why; and what printing takes with nesting against without, with the
   saving.
+
+On the roll (full size) and on a scale model's *Maximum width only* paper, every page is
+as long as it needs to be, so the message gives the **length** of roll or paper as well
+as the pages, and the saving in length: four nested pages up to 5 m long are not four
+sheets. For example, a 1:3 model on 1067 mm wide paper reads *With nesting: 4 pages,
+19.4 m of paper in all, instead of 49 pages, 38.8 m - saves 19.4 m of paper (45 fewer
+pages)*. On a fixed paper size (Letter, A4, custom width x height) every page is one
+sheet, and the message counts sheets.
 
 For example, a 1:3 model of a 2,600 m³ special shape on US Letter takes 410 sheets: 48 of
 its 49 pieces are larger than a sheet and are split across several. Those cannot share a
