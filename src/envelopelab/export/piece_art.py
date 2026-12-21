@@ -25,9 +25,9 @@ it hangs past the cut line and the page grows least, clear of every label (it ma
 the cut line). Every line of text in the block has a white backing, and the cut and sewn
 lines are drawn again over the block so they run on unbroken. Only the legend and the
 repeated cut and size lines are left out rather than moved there. The block is part of
-the piece's footprint when it is nested. On a nested sheet of a scale model's paper the
-piece has no calibration lines of its own: the sheet's one pair serves all its pieces
-(ADR-0085).
+the piece's footprint when it is nested. On a nested sheet (of the roll or of a scale
+model's paper) the piece has no calibration lines of its own: the sheet's one pair
+serves all its pieces (ADR-0086).
 """
 
 from __future__ import annotations
@@ -160,9 +160,9 @@ def piece_art(
     roll_width : float
         Print roll width, m (bounds the width of a label block).
     calibrate : bool
-        Draw the piece's own calibration lines (default). False for a piece on a nested
-        sheet of paper, whose one pair of calibration lines serves every piece on it
-        (ADR-0085).
+        Draw the piece's own calibration lines (default: a template page). False for a
+        piece on a nested sheet, whose one pair of calibration lines serves every piece
+        on it (ADR-0086).
     """
     sheet = tpage.sheet
     key = (

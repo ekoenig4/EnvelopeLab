@@ -1,6 +1,6 @@
 # ADR-0085: Nested sheets on a scale model's paper
 
-- Status: Accepted
+- Status: Accepted; full-size nested sheets' per-piece calibration lines are superseded by ADR-0086
 - Date: 2026-12-20
 - Amends: ADR-0082 (nesting applies to scale models and to any sheet length)
 

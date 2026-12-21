@@ -61,22 +61,26 @@ page is **exactly as wide as the roll** and at most `max_length_mm` long (defaul
 skyline bottom-left fill (`envelopelab.export.nesting`), turned by 90°, 270°, 0° or 180°
 (a piece that fits only at a slant: that slant or a half turn from it), never mirrored;
 a tapered piece often lies a half turn against its neighbour. Each piece is drawn as on
-its own template. A piece wider than the roll at any turn, or longer than a sheet, is
+its own template, but without calibration lines: the page has one pair for all its
+pieces (ADR-0086). A piece wider than the roll at any turn, or longer than a sheet, is
 not nested and is printed from its own template only. The page stream carries `%NEST
 <k> <n> <pieces>` and, before each piece, `%PLACE <template> <sheet> <turn> <marking
-sheets>`; the bottom margin reads `NESTED SHEET k OF n - … print at 100 %`.
+sheets>`. After the page's `%FOOTER` come the footer `NESTED SHEET k OF n - … print at
+100 %` over the arrow across the roll and the page's one pair of calibration lines:
+`%CAL` (across, with its label) in a band above the footer, and `%CALV` (along, rising
+from the band's left end, 20 mm in from the edge; its label `along: must measure … (the
+line up the left side)` is in the band). Nesting keeps the band and the line's strip
+clear of pieces, and a page is at least as long as that line.
 
 **Nested sheets of paper** (a scale model with nesting on, ADR-0085): the pack has
 `<slug>-nested-paper.pdf` instead, the model's templates nested on sheets of its paper.
 A fixed paper size gives pages exactly that size, portrait or landscape (whichever leaves
 fewer pieces out, then needs fewer sheets); a print size with only a width gives pages
 exactly that wide and at most `max_length_mm` long. Every piece and label block lies
-inside the model's margin (`margin_mm`). The pieces have no calibration lines of their
-own: after the page's `%FOOTER` comes the sheet's one pair, `%CAL` (across, with its
-label) and `%CALV` (the line along the page, rising from the left end of the band above
-the footer; its label `along: must measure … (the line up the left side)` is in the band),
-and the footer `NESTED SHEET k OF n - … - SCALE MODEL 1:n - <paper> - print at 100 %`.
-Nesting keeps that band and the line's strip clear of pieces.
+inside the model's margin (`margin_mm`). As on the roll, the pieces have no calibration
+lines of their own and the page has one pair after its `%FOOTER` (`%CAL`, `%CALV`), with
+the footer `NESTED SHEET k OF n - … - SCALE MODEL 1:n - <paper> - print at 100 %` (no
+arrow) at the bottom of the band.
 
 **Shared templates (format 6, ADR-0066).** Special-shape skin pieces whose finished and
 cut outlines agree within 1 mm (`share_tolerance_mm`) when moved, turned or turned over
@@ -387,12 +391,12 @@ panel dimensions list every envelope panel with the index's cut count and fabric
 with a surface and a status banner; and
 every sewn edge pair differs by its planned ease within its tolerance. With `nested`: every
 template is on exactly one nested sheet or listed as not nested; every nested page is
-as wide as the roll and within its length limit; each piece on it carries both
-calibration lines and its colour line; and each piece's cut outline, read from its DXF
-and placed as recorded, lies on the sheet at least `gap_mm` (less 0.5 mm) from every other.
-A nested sheet of paper is instead the paper, portrait or landscape (a width-only size:
-that wide, within the limit), carries one measured calibration line each way and the
-scale, and keeps every piece and label block inside `margin_mm`.
+as wide as the roll and within its length limit; every nested page carries one measured
+calibration line each way and no piece on it has its own (ADR-0086); each piece carries
+its colour line; and each piece's cut outline, read from its DXF and placed as recorded,
+lies on the sheet at least `gap_mm` (less 0.5 mm) from every other. A nested sheet of
+paper is instead the paper, portrait or landscape (a width-only size: that wide, within
+the limit), states the scale, and keeps every piece and label block inside `margin_mm`.
 On every template page with `origin_mm` and every nested page, every text item is at
 least 8 pt and overlaps no other text. It either lies inside its piece's cut outline and
 crosses no drawn line, or lies in its piece's `%LABELS` block, where the cut and sewn

@@ -40,13 +40,14 @@
   footer: inside the page, crossing no line);
 * nested sheets (ADR-0082, when the index has ``nested``): every template is on exactly
   one nested sheet or listed as not nested; every sheet is exactly as wide as the roll and
-  no longer than its limit; each piece on it carries both calibration lines (each
-  measuring what its label says) and its colour line; every piece's cut outline, read
-  from its DXF and turned and placed as the index says, lies on the sheet and keeps at
-  least the nesting gap from every other piece; a scale model's nested sheet of paper
+  no longer than its limit; every sheet carries one calibration line each way for all its
+  pieces, each measuring what its label says, and no piece on it has one of its own
+  (ADR-0086); each piece carries its colour line; every piece's cut outline, read from
+  its DXF and turned and placed as the index says, lies on the sheet and keeps at least
+  the nesting gap from every other piece; a scale model's nested sheet of paper
   (ADR-0085) is instead the paper, portrait or landscape (a width-only size: that wide,
-  within the limit), states the scale and carries one measured calibration line each way
-  for all its pieces, and every piece and label block lies inside the printer margin;
+  within the limit), states the scale, and every piece and label block lies inside the
+  printer margin;
 * the documents: every PDF opens and has pages, the panel dimensions list every envelope
   panel with the index's cut count and fabric, and the 3D view is self-contained (no
   file or address outside the page) with a readable scene.
@@ -638,11 +639,20 @@ def _check_nested(
     inset = float(nested.get("margin_mm", 0.0)) if model else 0.0
     for k, ((w, h, content), entry) in enumerate(zip(pages, nested["pages"], strict=False), 1):
         across, along = w / PT_PER_M * 1000.0, h / PT_PER_M * 1000.0
+        # One pair of calibration lines per page, for all its pieces (ADR-0086).
+        pieces_text, _f, sheet_text = content.partition("%FOOTER")
+        findings += _check_cal_pdf(name, k, sheet_text)
+        findings += _check_cal_vertical(name, k, sheet_text)
+        if sheet_text.count("%CAL ") != 1 or sheet_text.count("%CALV ") != 1:
+            findings.append(
+                QAFinding(name, "calibration", f"sheet {k}: not one calibration line each way")
+            )
+        if "%CAL" in pieces_text:
+            findings.append(
+                QAFinding(name, "calibration", f"sheet {k}: a piece has its own calibration line")
+            )
         if model:
             findings += _nested_paper_size(name, k, across, along, entry, model, limit_mm)
-            sheet_text = content.partition("%FOOTER")[2]
-            findings += _check_cal_pdf(name, k, sheet_text)
-            findings += _check_cal_vertical(name, k, sheet_text)
             if f"SCALE MODEL {model['scale']}" not in sheet_text:
                 findings.append(QAFinding(name, "scale", f"sheet {k}: does not state the scale"))
         else:
@@ -673,9 +683,6 @@ def _check_nested(
             where = f"{name} sheet {k} ({placed['template']})"
             if not chunk.startswith(f"{placed['template']} {placed['sheet']} "):
                 findings.append(QAFinding(where, "nesting", "drawn piece is not the one listed"))
-            if not model:  # a sheet of paper has one pair for all its pieces (above)
-                findings += _check_cal_pdf(where, k, chunk)
-                findings += _check_cal_vertical(where, k, chunk)
             band = LABELS.search(chunk)
             if band is not None and inset:
                 bx = [float(band[i]) / PT_PER_M * 1000.0 for i in range(1, 5)]

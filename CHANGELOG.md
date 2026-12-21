@@ -3,6 +3,15 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Changed: **one pair of calibration lines per printed page** (ADR-0086). The pieces on a
+  full-size nested roll sheet no longer draw their own calibration lines: each sheet has
+  one pair for all of them, along the bottom above the footer and up the left side, as a
+  scale model's nested sheets of paper already did. Small pieces then need smaller label
+  blocks, or none. Check the lines before cutting the pieces apart. The per-piece
+  templates and tiled sheets keep their own pair (each is a printed page), and no outline
+  or calibration value changes. The pieces are laid out differently (on the sample with
+  three shapes: the same 5 sheets, 115 mm more roll), and a nested page is now at least
+  as long as its line along the page.
 - Fixed: a **scale model's marks scale with its pieces**. The attachment-side ticks
   (40 mm long and apart), the sewing directions' inset from their edge, a feed hole's
   label offset, the merge distances of shared pieces' marks, and the DXF's match-mark

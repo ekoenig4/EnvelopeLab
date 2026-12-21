@@ -150,6 +150,7 @@ nav:
       - ADR-0083: adr/ADR-0083-legible-template-labels.md
       - ADR-0084: adr/ADR-0084-label-blocks-may-hang-past-the-cut-line.md
       - ADR-0085: adr/ADR-0085-nested-sheets-of-a-scale-models-paper.md
+      - ADR-0086: adr/ADR-0086-one-calibration-pair-per-printed-page.md
 theme:
   name: material
 markdown_extensions:

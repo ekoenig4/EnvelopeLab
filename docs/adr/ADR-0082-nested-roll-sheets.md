@@ -1,6 +1,6 @@
 # ADR-0082: Nested roll sheets alongside the per-piece templates
 
-- Status: Accepted
+- Status: Accepted; the calibration lines on each nested piece are superseded by ADR-0086
 - Date: 2026-12-19
 - Amends: ADR-0038 (adds a file to the pack; one PDF per piece stays)
 

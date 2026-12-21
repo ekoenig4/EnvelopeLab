@@ -158,8 +158,10 @@ shape's skin piece names its colour. The DXFs carry the same line under their he
 **Nested roll sheets.** With *Nest pieces on shared sheets* ticked, print
 `<name>-nested-roll.pdf` **instead of** the PDFs in `print/`. Every page is
 exactly the width of your roll and no longer than *Longest sheet* (default 5 m); it holds several templates at 1:1,
-each with its own header, marks, colours, UP / warp arrow and calibration lines, at
-least 10 mm apart. Tapered pieces are often laid head to tail (a half turn against their
+each with its own header, marks, colours and UP / warp arrow, at least 10 mm apart.
+Each page has **one pair of calibration lines** for all its pieces: along the bottom,
+above the footer, and up the left side. Measure both before you cut anything out: once
+the pieces are cut apart they have no calibration lines of their own. Tapered pieces are often laid head to tail (a half turn against their
 neighbour) and any piece may be turned a quarter: lay each template on the cloth by its
 own warp arrow, never by the page. Cut the paper templates apart on their cut lines. A
 piece wider than the roll at any turn cannot share a sheet: print it from its own PDF.

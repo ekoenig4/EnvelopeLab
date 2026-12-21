@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +14,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from envelopelab.export.build_pack import export_build_pack
+from envelopelab.export.build_pack import PT_PER_M, export_build_pack
 from envelopelab.export.nesting import (
     NestLayout,
     NestSettings,
@@ -216,6 +218,41 @@ def test_nested_pack_passes_the_output_qa(nested_pack: Path) -> None:
     assert nested["nested_along_mm"] < nested["templates_along_mm"]
     # The one-page-per-piece templates are still written.
     assert all((nested_pack / t["file"]).is_file() for t in index["templates"])
+
+
+def test_each_nested_page_has_one_pair_of_calibration_lines(nested_pack: Path) -> None:
+    """One calibration pair per printed page, not per piece (ADR-0086): the pieces on a
+    nested roll sheet draw none, the sheet draws one each way after its footer, and every
+    template page keeps its own."""
+    from envelopelab.export.qa import _page_boxes
+
+    nested = _index(nested_pack)["nested"]
+    pages = _page_boxes(nested_pack / nested["file"])
+    assert len(pages) == len(nested["pages"])
+    for _w, h, content in pages:
+        pieces, _f, sheet = content.partition("%FOOTER")
+        assert "%CAL" not in pieces
+        assert sheet.count("%CAL ") == 1 and sheet.count("%CALV ") == 1
+        along_mm = float(sheet.split("%CALV ")[1].split()[0])
+        assert h / PT_PER_M * 1000.0 > along_mm  # the line along is on the page
+    for t in _index(nested_pack)["templates"]:
+        for _w, _h, content in _page_boxes(nested_pack / t["file"]):
+            assert content.count("%CAL ") == 1 and content.count("%CALV ") == 1
+
+
+def test_qa_finds_a_piece_with_its_own_calibration_line(nested_pack: Path, tmp_path: Path) -> None:
+    pack, index = _tampered(nested_pack, tmp_path)
+    pdf = pack / index["nested"]["file"]
+    data = pdf.read_bytes()
+    # A piece drawing its own line, before the footer (the QA reads streams by pattern).
+    m = next(
+        m
+        for m in re.finditer(rb"stream\n(.*?)\nendstream", data, re.S)
+        if b"%PLACE " in zlib.decompress(m.group(1))
+    )
+    text = zlib.decompress(m.group(1)).replace(b"%PLACE ", b"%CAL 100 10\n%PLACE ", 1)
+    pdf.write_bytes(data[: m.start(1)] + zlib.compress(text) + data[m.end(1) :])
+    assert any("its own calibration" in f.message for f in check_pack(pack))
 
 
 def test_pack_without_nesting_has_no_nested_sheets(tmp_path: Path) -> None:

@@ -40,15 +40,15 @@ pack index, never dropped silently): a piece wider than the roll at any turn, a 
 longer along the roll than a nested sheet may be, and one that fits an empty sheet only
 where room is kept on every sheet.
 
-Sheets of paper (ADR-0085)
---------------------------
+Sheets of paper (ADR-0085) and the room kept on every sheet (ADR-0086)
+-----------------------------------------------------------------------
 The same fill nests a scale model's pieces on sheets of its paper: ``roll_width`` is the
 paper's width across, ``max_length`` its height (or the longest page of a width-only
-print size), ``margin`` the printer's blank border, ``bottom`` the band at the foot of
-every sheet that holds its footer and calibration line across, and ``reserved`` the strip
-of its calibration line along the page. A reserved strip raises the empty sheet's
-skyline over its columns, and the gap's width of columns to each side, to its top plus
-the gap.
+print size) and ``margin`` the printer's blank border. On the roll and on paper,
+``bottom`` is the band at the foot of every sheet that holds its footer and calibration
+line across, and ``reserved`` the strip of its calibration line along the page. A
+reserved strip raises the empty sheet's skyline over its columns, and the gap's width of
+columns to each side, to its top plus the gap; every sheet is at least that long.
 
 References
 ----------
@@ -373,7 +373,8 @@ def nest(
     reserved : sequence of (float, float, float)
         Room on every sheet kept clear of pieces (e.g. its calibration line along the
         page): ``(x0, x1, top)``, m from the sheet's lower-left corner; no piece comes
-        within the gap of the strip from ``x0`` to ``x1`` below ``top``.
+        within the gap of the strip from ``x0`` to ``x1`` below ``top``, and every sheet
+        reaches ``top`` plus ``margin``.
 
     Returns
     -------
@@ -423,7 +424,9 @@ def nest(
             if _place(sheet, name, shapes, column, g, limit, margin):
                 break
         else:
-            sheet = _Sheet(_floor(n, floor, reserved, margin, column, g, settings.gap), [], floor)
+            # A sheet is at least as long as the strips it keeps (its calibration line).
+            start = max([floor, *(top for _x0, _x1, top in reserved)])
+            sheet = _Sheet(_floor(n, floor, reserved, margin, column, g, settings.gap), [], start)
             if not _place(sheet, name, shapes, column, g, limit, margin):
                 # Only beside the room kept on every sheet does it not fit.
                 not_nested.append((name, f"too large for a nested sheet's free room ({stock})"))

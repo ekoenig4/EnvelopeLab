@@ -1540,23 +1540,35 @@ def _paper_footer_text(model: ScaleModel, k: int, count: int, pieces: int) -> st
     )
 
 
+def _roll_footer_text(k: int, count: int, pieces: int, width: float, length: float) -> str:
+    """The footer of nested roll sheet ``k`` of ``count``, ``width`` x ``length`` m."""
+    return (
+        f"NESTED SHEET {k} OF {count} - {pieces} pieces at 1:1 - the full "
+        f"{width * 1000:.0f} mm roll across, {length * 1000:.0f} mm along - print at 100 %, "
+        "page width across the roll, do not rotate; check the calibration lines, then cut "
+        "the templates apart on their cut lines"
+    )
+
+
 @dataclass(frozen=True)
-class _PaperFrame:
-    """What every nested sheet of paper carries besides its pieces (ADR-0085), pt from
+class _SheetFrame:
+    """What every nested sheet carries besides its pieces (ADR-0085, ADR-0086), pt from
     the page's lower-left corner: in a band above the bottom edge the footer, the label
     of the calibration line along the page, and the calibration line across with its
     label; the line along rises from the band's left end. One pair of calibration lines
-    serves every piece on the sheet (all are printed at one scale)."""
+    serves every piece on the sheet (all are printed at one scale). On the roll the
+    footer is drawn over the double arrow across the roll (:func:`_draw_footer`)."""
 
-    size: float  # footer and label text size, pt
+    size: float  # footer text size, pt
     lines: tuple[str, ...]  # footer laid out for the longest footer
     across: tuple[float, float]  # calibration line across: length, tick, m
     along: tuple[float, float]  # calibration line along: length, tick, m
-    footer_y: float  # baseline row of the footer's lowest line, pt
+    footer_y: float  # baseline row of the footer's lowest line, pt (on paper)
     along_label_y: float
     cal_y: float  # the across line's block (label under the line)
     band_top: float
     left: float  # x of both lines' start, pt
+    roll: bool  # a roll sheet: the footer with the roll's arrow
 
     @property
     def bottom(self) -> float:
@@ -1572,59 +1584,81 @@ class _PaperFrame:
         return (x0, x0 + 6.0 / PT_PER_M, top)
 
 
-def _paper_frame(model: ScaleModel, width: float, length: float) -> _PaperFrame | None:
-    """The frame of a nested sheet of paper ``width`` m across and up to ``length`` m
-    long (None: no room for it inside the margins)."""
+def _sheet_frame(
+    width: float, length: float, margin: float, footer: str, roll: bool = False
+) -> _SheetFrame | None:
+    """The frame of a nested sheet ``width`` m across and up to ``length`` m long, inside
+    ``margin`` (m), for a footer no longer than ``footer`` (None: no room for it inside
+    the margins). ``roll``: a roll sheet, its footer over the arrow across the roll."""
     from envelopelab.export.build_pack import calibration_label
     from envelopelab.export.page_layout import MIN_TEXT_PT, line_height
     from envelopelab.report.pdf import text_width
 
-    m = model.margin * PT_PER_M
+    m = margin * PT_PER_M
     room = width * PT_PER_M - 2 * m
-    lines, size = _footer_lines(_paper_footer_text(model, 999, 999, 999), room)
     s = MIN_TEXT_PT
-    across = calibration(width - 2 * model.margin)
-    footer_y = max(4.0, 0.4 * m)
-    along_label_y = footer_y + 1.25 * size * len(lines) + 2.0
+    if roll:
+        lines, size = _footer_lines(footer, width * PT_PER_M - 18.0)
+        footer_y = 0.0
+        along_label_y = 6.0 + 9.0 + 4.0 + 1.25 * size * len(lines) + 2.0
+    else:
+        lines, size = _footer_lines(footer, room)
+        footer_y = max(4.0, 0.4 * m)
+        along_label_y = footer_y + 1.25 * size * len(lines) + 2.0
+    across = calibration(width - 2 * margin)
     cal_y = along_label_y + line_height(s) + 2.0
     band_top = cal_y + line_height(s) + 2.0 + 3.0 + 4.0
-    along = calibration(length - band_top / PT_PER_M - model.margin - 4.0 / PT_PER_M)
+    along = calibration(length - band_top / PT_PER_M - margin - 4.0 / PT_PER_M)
     label = calibration_label(*across)
     vlabel = _along_label(*along)
     if (
-        across[0] > width - 2 * model.margin
-        or band_top / PT_PER_M + 4.0 / PT_PER_M + along[0] > length - model.margin
+        across[0] > width - 2 * margin
+        or band_top / PT_PER_M + 4.0 / PT_PER_M + along[0] > length - margin
         or max(text_width(label, s), text_width(vlabel, s)) > room
     ):
         return None
-    return _PaperFrame(
-        size, tuple(lines), across, along, footer_y, along_label_y, cal_y, band_top, m
+    return _SheetFrame(
+        size, tuple(lines), across, along, footer_y, along_label_y, cal_y, band_top, m, roll
+    )
+
+
+def _paper_frame(model: ScaleModel, width: float, length: float) -> _SheetFrame | None:
+    """The frame of a nested sheet of a ``model``'s paper (:func:`_sheet_frame`)."""
+    return _sheet_frame(width, length, model.margin, _paper_footer_text(model, 999, 999, 999))
+
+
+def _roll_frame(width: float, length: float, margin: float) -> _SheetFrame | None:
+    """The frame of a nested roll sheet ``width`` m across, up to ``length`` m long."""
+    return _sheet_frame(
+        width, length, margin, _roll_footer_text(999, 999, 999, 9.999, 99.999), roll=True
     )
 
 
 def _along_label(length: float, tick: float) -> str:
-    """Label of a nested sheet of paper's calibration line along the page (m)."""
+    """Label of a nested sheet's calibration line along the page (m)."""
     from envelopelab.export.build_pack import calibration_label
 
     return f"along: {calibration_label(length, tick)} (the line up the left side)"
 
 
-def _draw_paper_frame(
-    canvas: PdfCanvas, model: ScaleModel, frame: _PaperFrame, width: float, text: str
-) -> None:
-    """Draw ``frame`` on a nested sheet of paper ``width`` m across, with the footer
-    ``text`` (after ``%FOOTER``, so the QA reads it as the sheet's own text)."""
+def _draw_sheet_frame(canvas: PdfCanvas, frame: _SheetFrame, width: float, text: str) -> None:
+    """Draw ``frame`` on a nested sheet ``width`` m across, with the footer ``text``
+    (after ``%FOOTER``, so the QA reads it as the sheet's own text)."""
     from envelopelab.export.build_pack import MM, calibration_label
     from envelopelab.export.page_layout import MIN_TEXT_PT, wrap
     from envelopelab.export.piece_art import Recorder, _draw_cal
 
-    canvas.comment("FOOTER")
     m = frame.left
     # At the size laid out for the longest footer, so it fits the band kept for it.
-    lines = list(wrap(text, frame.size, False, width * PT_PER_M - 2 * m))
-    for j, line in enumerate(reversed(lines)):
-        y = frame.footer_y + j * 1.25 * frame.size + 0.21 * frame.size
-        canvas.text(m, y, line, size=frame.size, color=BLUE)
+    if frame.roll:
+        page = width * PT_PER_M
+        _draw_footer(canvas, page, wrap(text, frame.size, False, page - 18.0), frame.size, BLUE)
+    else:
+        canvas.comment("FOOTER")
+        lines = list(wrap(text, frame.size, False, width * PT_PER_M - 2 * m))
+        for j, line in enumerate(reversed(lines)):
+            y = frame.footer_y + j * 1.25 * frame.size + 0.21 * frame.size
+            canvas.text(m, y, line, size=frame.size, color=BLUE)
     s = MIN_TEXT_PT
     rec = Recorder()
     _draw_cal(rec, m, frame.cal_y, *frame.across, calibration_label(*frame.across), s, 1.0, MM)
@@ -1649,7 +1683,9 @@ def nest_templates(
     """Nest every template page's piece on shared sheets
     (:func:`envelopelab.export.nesting.nest`); each piece is keyed by its template file.
     A piece's footprint is its cut outline and, at a turn where some of its labels do not
-    fit inside it, its label block (:func:`envelopelab.export.piece_art.piece_art`).
+    fit inside it, its label block (:func:`envelopelab.export.piece_art.piece_art`). The
+    pieces draw no calibration lines: every sheet has one pair for all of them, in a band
+    above its footer and up its left side, kept clear of pieces (ADR-0086).
 
     Full size, the sheets are as wide as the roll and up to ``settings.max_length`` long.
     For a scale ``model`` (pieces already at model size) they are sheets of its paper,
@@ -1676,7 +1712,7 @@ def nest_templates(
     pages = {t.name: t.pages[0] for t in files}
     pieces = [(t.name, t.pages[0].sheet.cut) for t in files]
 
-    def extra_for(width: float, calibrate: bool = True) -> Callable[[str, float], list[FloatArray]]:
+    def extra_for(width: float, calibrate: bool) -> Callable[[str, float], list[FloatArray]]:
         def extra(name: str, angle: float) -> list[FloatArray]:
             band = piece_art(pages[name], angle, width, calibrate).band_outline()
             return [] if band is None else [band]
@@ -1684,7 +1720,17 @@ def nest_templates(
         return extra
 
     if model is None:
-        return nest(pieces, roll_width, settings, extra=extra_for(roll_width))
+        frame = _roll_frame(roll_width, settings.max_length, MARGIN)
+        if frame is None:
+            raise ValueError("the roll has no room for a nested sheet's calibration lines")
+        return nest(
+            pieces,
+            roll_width,
+            settings,
+            extra=extra_for(roll_width, False),
+            bottom=frame.bottom,
+            reserved=[frame.reserved],
+        )
     paper = model.paper
     sizes = (
         [(paper.width, None)]
@@ -1733,8 +1779,10 @@ def write_nested_pdf(
     pieces need (along it); for a scale ``model`` every page is a sheet of its paper
     (:func:`nest_templates`, ADR-0085). Each piece is drawn as on its own roll page
     (:func:`envelopelab.export.piece_art.piece_art`: outlines, marks, header, colours,
-    warp arrow, legend, both calibration lines, every label inside the piece or its label
-    block), turned and placed as the layout says. The page stream carries ``%NEST <k>
+    warp arrow, legend, every label inside the piece or its label block) but without
+    calibration lines, turned and placed as the layout says; after ``%FOOTER`` every
+    page has its one pair of calibration lines (``%CAL``, ``%CALV``) and its footer
+    (ADR-0086). The page stream carries ``%NEST <k>
     <n> <pieces>`` and, before each piece, ``%PLACE <template> <sheet> <turn>
     <markings>`` (and ``%LABELS x0 y0 x1 y1`` for a label block) for
     :mod:`envelopelab.export.qa`.
@@ -1781,7 +1829,7 @@ def write_nested_pdf(
             canvas.comment(
                 f"PLACE {placed.name} {sheet.name} {placed.angle:g} {','.join(marks) or '-'}"
             )
-            art = piece_art(tpage, placed.angle, layout.roll_width, model is None)
+            art = piece_art(tpage, placed.angle, layout.roll_width, calibrate=False)
             ox, oy = placed.origin
             dx, dy = ox * PT_PER_M, oy * PT_PER_M
             art.recorder.replay(canvas, dx, dy)
@@ -1808,14 +1856,10 @@ def write_nested_pdf(
                     "placements": records,
                 }
             )
-            text = (
-                f"NESTED SHEET {k} OF {count} - {len(nested.placements)} pieces at 1:1 - the "
-                f"full {nested.width * 1000:.0f} mm roll across, {nested.length * 1000:.0f} mm "
-                "along - print at 100 %, page width across the roll, do not rotate; cut the "
-                "templates apart on their cut lines"
-            )
-            lines, fsize = _footer_lines(text, size[0] - 18.0)
-            _draw_footer(canvas, size[0], lines, fsize, BLUE)
+            frame = _roll_frame(nested.width, layout.settings.max_length, layout.margin)
+            assert frame is not None  # the layout was made with it
+            text = _roll_footer_text(k, count, len(records), nested.width, nested.length)
+            _draw_sheet_frame(canvas, frame, nested.width, text)
         else:
             written.append(
                 {
@@ -1827,7 +1871,7 @@ def write_nested_pdf(
             frame = _paper_frame(model, nested.width, layout.settings.max_length)
             assert frame is not None  # the layout was made with it
             text = _paper_footer_text(model, k, count, len(records))
-            _draw_paper_frame(canvas, model, frame, nested.width, text)
+            _draw_sheet_frame(canvas, frame, nested.width, text)
     assert canvas is not None
     canvas.save(path)
     return written
