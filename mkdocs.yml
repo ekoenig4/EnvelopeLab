@@ -146,6 +146,13 @@ nav:
       - ADR-0079: adr/ADR-0079-envelope-profile-anchors.md
       - ADR-0080: adr/ADR-0080-curve-outlines.md
       - ADR-0081: adr/ADR-0081-manual-outline-sides.md
+      - ADR-0082: adr/ADR-0082-nested-roll-sheets.md
+      - ADR-0083: adr/ADR-0083-legible-template-labels.md
+      - ADR-0084: adr/ADR-0084-label-blocks-may-hang-past-the-cut-line.md
+      - ADR-0085: adr/ADR-0085-nested-sheets-of-a-scale-models-paper.md
+      - ADR-0086: adr/ADR-0086-one-calibration-pair-per-printed-page.md
+      - ADR-0087: adr/ADR-0087-longest-page-on-stock-of-any-length.md
+      - ADR-0088: adr/ADR-0088-pages-longer-than-200-in.md
 theme:
   name: material
 markdown_extensions:

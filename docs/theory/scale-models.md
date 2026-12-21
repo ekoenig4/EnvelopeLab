@@ -22,9 +22,21 @@ counts, lofts, tapers and relative widths are dimensionless and kept. The gore g
 is homogeneous of degree one in these lengths, so the envelope and parachute sheets cut
 from the scaled design equal the scaled full-size sheets to rounding (a test). A special
 shape is designed again on the scaled envelope, with its seam allowance, feed holes,
-check tolerance and feed-hole clearance scaled: its skin is flattened again at model
-size and agrees with the scaled full-size pieces within 0.1 % in area and in every sewn
-edge's length (a test), though a piece may lie turned slightly in the plane.
+check tolerance, feed-hole clearance and footprint-slant threshold scaled: its skin is
+flattened again at model size and agrees with the scaled full-size pieces within 0.1 %
+in area and in every sewn edge's length (a test), though a piece may lie turned slightly
+in the plane; a revolved shape's pieces are the full-size ones scaled to 1e-6 of their
+size (a test).
+
+The marks drawn on a piece at fixed full-size distances scale with it too (the sheet's
+*mark scale*, \( \max(k, 0.05) \), assumed): the attachment-side ticks (40 mm long and
+apart at full size), how far the sewing directions sit in from their edge, a feed hole's
+label offset, the distances at which marks and texts of shared pieces merge, and the size
+of the DXF annotations (match-mark crosses and text heights). A model's ticks, sewing
+directions and match marks are then the full-size ones scaled (a test). Text printed on
+the PDF pages keeps a legible size (at least 8 pt), and the cutting tolerance at which two
+pieces share a template (1 mm) is not scaled: it is a tolerance of the cutting, not of the
+shape.
 
 The documents are made from the scaled inputs by the same code as the full-size pack.
 The 3D views are the full-size views (designed and inflated) with every position

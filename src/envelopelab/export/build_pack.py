@@ -33,7 +33,10 @@ pages) by the template files (ADR-0037). A pack can also hold *documents*
 a cover and index, a spec summary, a cut list, a rigging sheet, a sewing schedule and a
 self-contained 3D view (:mod:`envelopelab.export.viewer`), chosen with
 :class:`PackExtras`. ``index.json`` lists them under ``documents`` with the export's
-provenance.
+provenance. With nesting (ADR-0082, ``nest``) the templates are also laid several to a
+roll-wide page in ``<slug>-nested-roll.pdf`` (:mod:`envelopelab.export.nesting`), or
+for a scale model on sheets of its paper in ``<slug>-nested-paper.pdf`` (ADR-0085),
+listed under ``nested``.
 
 Sheet contents (DXF layers)
 ---------------------------
@@ -50,8 +53,9 @@ generated from the same values that draw the geometry, never typed.
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Sequence
-from dataclasses import dataclass, field
+import math
+from collections.abc import Callable, Collection, Sequence
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -65,6 +69,7 @@ from envelopelab.solvers.membrane import FloatArray
 
 if TYPE_CHECKING:
     from envelopelab.design.model import DesignDocument
+    from envelopelab.export.nesting import NestSettings
     from envelopelab.export.scale_model import ScaleModel
     from envelopelab.features.primitives import PrimitiveDesign
     from envelopelab.project.colours import PanelColours
@@ -73,10 +78,18 @@ if TYPE_CHECKING:
 
 MM = 1000.0  # mm per m
 PT_PER_M = 72.0 / 0.0254  # PDF points per m
-PACK_FORMAT = "envelopelab-build-pack/8"
+PACK_FORMAT = "envelopelab-build-pack/9"
 CAD_DIR = "cad"
 INDEX = "index.json"
 DEFAULT_ROLL_WIDTH = 60 * 0.0254  # m (60 in roll, AGENTS.md example)
+#: Longest page of the print roll the application starts from, m (ADR-0087): every PDF
+#: reader shows pages up to 200 in (5.08 m; ISO 32000-1 Annex C; source: datasheet),
+#: rounded down. A longer page is written with a larger user unit (ADR-0088), which not
+#: every reader honours.
+DEFAULT_ROLL_LENGTH = 5.0
+#: Longest page of a print roll offered, m (ADR-0088; a 100 m roll of plotter paper;
+#: source: assumed).
+MAX_ROLL_LENGTH = 100.0
 SEWN_EDGE_TOLERANCE = 0.003  # m (AGENTS.md §6.6 default; source: assumed)
 PDF_MARGIN = 0.02  # m round each page's content
 CALIBRATION_LENGTHS = (0.5, 0.2, 0.1)  # m, longest that fits is used
@@ -98,6 +111,33 @@ RIM_PAGE_MARGIN = 0.1
 
 class BuildPackError(ValueError):
     """An export that cannot be written as asked."""
+
+
+class ExportCancelledError(Exception):
+    """Raised by a progress callback to stop an export; the files written so far stay."""
+
+
+#: ``progress(text, done)``: what the export is doing and how much of it is done (0 to 1).
+#: It may raise :class:`ExportCancelledError` to stop the export.
+Progress = Callable[[str, float], None]
+
+
+@dataclass(frozen=True)
+class _Stage:
+    """A share ``lo`` to ``hi`` of an export's progress (:data:`Progress`)."""
+
+    report: Progress | None
+    lo: float = 0.0
+    hi: float = 1.0
+
+    def __call__(self, text: str, done: float = 0.0) -> None:
+        if self.report is not None:
+            self.report(text, self.lo + (self.hi - self.lo) * min(max(done, 0.0), 1.0))
+
+    def part(self, lo: float, hi: float) -> _Stage:
+        """The share ``lo`` to ``hi`` (of 0 to 1) of this stage."""
+        span = self.hi - self.lo
+        return _Stage(self.report, self.lo + span * lo, self.lo + span * hi)
 
 
 @dataclass
@@ -158,6 +198,11 @@ class Sheet:
     template_cut : ndarray, optional
         Of the deepest piece of a standardized group: the template's cut outline, the
         union of every piece's cut outline laid on it (m; None: its own cut outline).
+    mark_scale : float
+        Scale of the sheet's drawn marks against their full-size sizes, dimensionless: 1
+        full size; a scale model's
+        :attr:`~envelopelab.export.scale_model.ScaleModel.mark_scale`, so its ticks,
+        text offsets, merge distances and DXF annotations shrink with its pieces.
     """
 
     name: str
@@ -182,6 +227,7 @@ class Sheet:
     motion: Any = field(default=None, repr=False)
     trimmed: bool = False
     template_cut: FloatArray | None = field(default=None, repr=False)
+    mark_scale: float = 1.0
 
     @property
     def turned_over(self) -> bool:
@@ -527,6 +573,7 @@ def primitive_sheets(
     hole_hem: float = 0.0,
     hole_tape: str = "",
     group: str | None = None,
+    mark_scale: float = 1.0,
 ) -> list[Sheet]:
     """Sheets of a placed primitive: its skin pieces and its envelope marking sheets.
 
@@ -566,9 +613,11 @@ def primitive_sheets(
 
             # Each top-tier piece's top is sewn between two ticks (ADR-0068).
             edges.update(tip_edges(piece.finished, piece.seam_points))
-        texts, notes = _piece_directions(piece, own, skin, design.primitive.pieces, tip, name)
+        texts, notes = _piece_directions(
+            piece, own, skin, design.primitive.pieces, tip, name, mark_scale
+        )
         ticks = [
-            np.vstack([pt, pt + TICK_LENGTH * (piece.finished.mean(axis=0) - pt) / d])
+            np.vstack([pt, pt + mark_scale * TICK_LENGTH * (piece.finished.mean(axis=0) - pt) / d])
             for pt in (np.asarray(q, dtype=np.float64) for q in piece.seam_points)
             if (d := float(np.linalg.norm(piece.finished.mean(axis=0) - pt))) > 0.0
         ]
@@ -606,7 +655,7 @@ def primitive_sheets(
         texts = [
             (
                 h.centre_xy[0],
-                h.centre_xy[1] + h.radius + 0.04,
+                h.centre_xy[1] + h.radius + HOLE_TEXT_OFFSET * mark_scale,
                 _hole_text(h.radius, hole_hem, hole_tape),
             )
             for h in here
@@ -639,7 +688,7 @@ def primitive_sheets(
                 hole_cuts=[
                     (h.centre_xy[0], h.centre_xy[1], max(h.radius - hole_hem, 0.0)) for h in here
                 ],
-                ticks=[tick for line in lines for tick in _side_ticks(line, inside)],
+                ticks=[tick for line in lines for tick in _side_ticks(line, inside, mark_scale)],
                 texts=texts,
                 note=f"mark {name} on this panel before assembly",
                 notes=notes,
@@ -658,11 +707,18 @@ def default_hole_hem(design: DesignDocument) -> tuple[float, str]:
     return 2.0 * tape.width, tape.tape_class
 
 
-#: Spacing and length of the ticks on the shape's side of a footprint line, m.
+#: Spacing and length of the ticks on the shape's side of a footprint line, m (full size;
+#: times :attr:`Sheet.mark_scale`).
 TICK_SPACING = 0.15
 TICK_LENGTH = 0.04
-#: How far a direction is placed inside a piece from the edge it names, m.
+#: How far a direction is placed inside a piece from the edge it names, m (at most
+#: :data:`TEXT_INSET_SHARE` of the way to the piece's centre, so it stays on a small or
+#: scale-model piece; source: assumed).
 TEXT_INSET = 0.08
+#: Largest share of the way from an edge to the piece's centre a direction is moved in.
+TEXT_INSET_SHARE = 0.4
+#: How far above a feed hole its text is placed, m (full size; source: assumed).
+HOLE_TEXT_OFFSET = 0.04
 
 
 def _short(label: str, name: str) -> str:
@@ -700,8 +756,9 @@ def _inside_sign(design: PrimitiveDesign) -> float:
     return 1.0 if area > 0.0 else -1.0
 
 
-def _side_ticks(line: FloatArray, sign: float) -> list[FloatArray]:
-    """Short ticks every :data:`TICK_SPACING` on the ``sign`` side (+1 left) of a line."""
+def _side_ticks(line: FloatArray, sign: float, scale: float = 1.0) -> list[FloatArray]:
+    """Short ticks every :data:`TICK_SPACING` on the ``sign`` side (+1 left) of a line,
+    spacing and length times the mark ``scale`` (:attr:`Sheet.mark_scale`)."""
     pts = np.asarray(line, dtype=np.float64)
     seg = np.diff(pts, axis=0)
     lengths = np.linalg.norm(seg, axis=1)
@@ -709,14 +766,15 @@ def _side_ticks(line: FloatArray, sign: float) -> list[FloatArray]:
         return []
     arc = np.concatenate([[0.0], np.cumsum(lengths)])
     out = []
-    for at in np.arange(0.5 * TICK_SPACING, arc[-1], TICK_SPACING):
+    spacing = TICK_SPACING * scale
+    for at in np.arange(0.5 * spacing, arc[-1], spacing):
         k = min(int(np.searchsorted(arc, at, side="right")) - 1, len(seg) - 1)
         if lengths[k] <= 0.0:
             continue
         d = seg[k] / lengths[k]
         p = pts[k] + (at - arc[k]) * d
         normal = sign * np.array([-d[1], d[0]])
-        out.append(np.vstack([p, p + TICK_LENGTH * normal]))
+        out.append(np.vstack([p, p + TICK_LENGTH * scale * normal]))
     return out
 
 
@@ -727,11 +785,12 @@ def _piece_directions(
     m: int,
     tip: Sequence[Any],
     name: str,
+    scale: float = 1.0,
 ) -> tuple[list[tuple[float, float, str]], list[str]]:
     """What every edge of a skin piece is sewn to: texts placed on the piece, and notes.
 
     ``skin`` holds the gores or panels by (tier, index round the axis); ``m`` is the
-    number round the axis.
+    number round the axis; ``scale`` the mark scale (:attr:`Sheet.mark_scale`).
     """
     centre = piece.finished.mean(axis=0)
     tiers = len(skin) // m
@@ -741,7 +800,8 @@ def _piece_directions(
         mid = pts[len(pts) // 2]
         toward = centre - mid
         norm = float(np.linalg.norm(toward))
-        p = mid + (TEXT_INSET * toward / norm if norm > 0.0 else 0.0)
+        inset = min(TEXT_INSET * scale, TEXT_INSET_SHARE * norm)
+        p = mid + (inset * toward / norm if norm > 0.0 else 0.0)
         return float(p[0]), float(p[1])
 
     texts: list[tuple[float, float, str]] = []
@@ -754,7 +814,8 @@ def _piece_directions(
             for k, mid in enumerate(_between(piece.finished, piece.seam_points)):
                 inward = centre - mid
                 norm = float(np.linalg.norm(inward))
-                p = mid + (0.6 * TEXT_INSET * inward / norm if norm > 0.0 else 0.0)
+                inset = min(0.6 * TEXT_INSET * scale, TEXT_INSET_SHARE * norm)
+                p = mid + (inset * inward / norm if norm > 0.0 else 0.0)
                 label = _short(skin[(tiers - 1, k % m)].label, name)
                 texts.append((float(p[0]), float(p[1]), label))
             notes.append(
@@ -781,7 +842,8 @@ def _piece_directions(
     elif tip and len(top) > 1:
         texts.append((*at(top), "TOP: sew to the tip disc"))
     elif len(top):
-        texts.append((float(top[0][0]), float(top[0][1]) - TEXT_INSET, f"APEX of {name}"))
+        drop = min(TEXT_INSET * scale, TEXT_INSET_SHARE * max(float(top[0][1] - centre[1]), 0.0))
+        texts.append((float(top[0][0]), float(top[0][1]) - drop, f"APEX of {name}"))
     panels = sorted({(mk.gore, mk.row) for mk in own_marks})
     if panels:
         where = ", ".join(f"gore {g} row {r}" for g, r in panels)
@@ -1257,11 +1319,12 @@ def shared_sheet(first: Sheet, others: Sequence[Sheet]) -> Sheet:
 
     # A standardized group's rim marks lie on each piece's own rim line: they are drawn on
     # its rim page (ADR-0067), not on the template.
+    scale = first.mark_scale
     marks = _merged(
         [placed(s, [] if s.trimmed or s.template_cut is not None else s.marks) for s in every],
-        SHARED_MARK_MERGE,
+        SHARED_MARK_MERGE * scale,
     )
-    texts = _merged([placed(s, s.texts) for s in every], SHARED_TEXT_MERGE)
+    texts = _merged([placed(s, s.texts) for s in every], SHARED_TEXT_MERGE * scale)
     many = [(x, y, t) for x, y, t in texts if len(set(t.split(" / "))) > SHARED_TEXT_PIECES]
     if many:  # too many pieces to name at one place: each piece's directions in the notes
         texts = [
@@ -1271,7 +1334,7 @@ def shared_sheet(first: Sheet, others: Sequence[Sheet]) -> Sheet:
     for s in every:
         for tick in s.ticks:
             t = moved(s, tick)
-            if not any(float(np.linalg.norm(t - u)) < SHARED_MARK_MERGE for u in ticks):
+            if not any(float(np.linalg.norm(t - u)) < SHARED_MARK_MERGE * scale for u in ticks):
                 ticks.append(t)
     shapes = list(dict.fromkeys(s.name.rsplit("-", 1)[0] for s in every))
     trimmed = [s for s in every if s.trimmed]
@@ -1363,7 +1426,7 @@ def envelope_seam_pairs(sheets: Sequence[Sheet]) -> list[SeamPair]:
 
 def _cal_origin(sheet: Sheet) -> tuple[float, float]:
     lo = sheet.cut.min(axis=0)
-    return float(lo[0]), float(lo[1]) - 0.06
+    return float(lo[0]), float(lo[1]) - 0.06 * sheet.mark_scale
 
 
 def write_dxf(sheet: Sheet, path: str | Path) -> Path:
@@ -1400,12 +1463,18 @@ def write_dxf(sheet: Sheet, path: str | Path) -> Path:
     msp.add_lwpolyline(pts(sheet.finished), close=True, dxfattribs={"layer": "SEW"})
     for e, line in sheet.edges.items():
         msp.add_lwpolyline(pts(line), dxfattribs={"layer": f"EDGE_{e.upper()}"})
+    # Annotation sizes (mm) are full size times the sheet's mark scale (a model's are
+    # smaller with its pieces).
+    ms = sheet.mark_scale
     for x, y, text in sheet.marks:
         c = (x * MM, y * MM)
-        msp.add_line((c[0] - 10, c[1]), (c[0] + 10, c[1]), dxfattribs={"layer": "MARKS"})
-        msp.add_line((c[0], c[1] - 10), (c[0], c[1] + 10), dxfattribs={"layer": "MARKS"})
+        arm, off = 10.0 * ms, 12.0 * ms
+        msp.add_line((c[0] - arm, c[1]), (c[0] + arm, c[1]), dxfattribs={"layer": "MARKS"})
+        msp.add_line((c[0], c[1] - arm), (c[0], c[1] + arm), dxfattribs={"layer": "MARKS"})
         msp.add_text(
-            text, height=25.0, dxfattribs={"layer": "MARKS", "insert": (c[0] + 12, c[1] + 12)}
+            text,
+            height=25.0 * ms,
+            dxfattribs={"layer": "MARKS", "insert": (c[0] + off, c[1] + off)},
         )
     for line in sheet.lines:
         msp.add_lwpolyline(pts(line), dxfattribs={"layer": "ATTACH"})
@@ -1418,22 +1487,24 @@ def write_dxf(sheet: Sheet, path: str | Path) -> Path:
         (ax, ay), (bx, by) = seg * MM
         msp.add_line((ax, ay), (bx, by), dxfattribs={"layer": "ATTACH_SIDE"})
     for x, y, text in sheet.texts:  # centred on their point
-        msp.add_text(text, height=25.0, dxfattribs={"layer": "NOTES"}).set_placement(
+        msp.add_text(text, height=25.0 * ms, dxfattribs={"layer": "NOTES"}).set_placement(
             (x * MM, y * MM), align=TextEntityAlignment.MIDDLE_CENTER
         )
     lo, hi = sheet.finished.min(axis=0), sheet.finished.max(axis=0)
     cx, cy = 0.5 * (lo[0] + hi[0]) * MM, 0.5 * (lo[1] + hi[1]) * MM
     g = 0.25 * (hi[1] - lo[1]) * MM
     msp.add_line((cx, cy - g), (cx, cy + g), dxfattribs={"layer": "GRAIN"})
-    msp.add_line((cx, cy + g), (cx - 15, cy + g - 40), dxfattribs={"layer": "GRAIN"})
-    msp.add_line((cx, cy + g), (cx + 15, cy + g - 40), dxfattribs={"layer": "GRAIN"})
+    msp.add_line((cx, cy + g), (cx - 15 * ms, cy + g - 40 * ms), dxfattribs={"layer": "GRAIN"})
+    msp.add_line((cx, cy + g), (cx + 15 * ms, cy + g - 40 * ms), dxfattribs={"layer": "GRAIN"})
     colour = sheet.colour_line()
     lines = [sheet.header()] + ([colour] if colour else [])
     lines += ([sheet.note] if sheet.note else []) + sheet.notes
     # Header first (also the first LABEL text, which the QA reads), the notes under it.
     for k, text in enumerate(lines):
-        y = (hi[1] + 0.08) * MM + 45 * (len(lines) - 1 - k)
-        msp.add_text(text, height=30.0, dxfattribs={"layer": "LABEL", "insert": (lo[0] * MM, y)})
+        y = (hi[1] + 0.08 * ms) * MM + 45 * ms * (len(lines) - 1 - k)
+        msp.add_text(
+            text, height=30.0 * ms, dxfattribs={"layer": "LABEL", "insert": (lo[0] * MM, y)}
+        )
     width = float(sheet.cut[:, 0].max() - sheet.cut[:, 0].min())
     length, tick = calibration(width)
     x0, y0 = _cal_origin(sheet)
@@ -1460,12 +1531,15 @@ def write_pack(
     documents: Sequence[dict[str, str]] = (),
     provenance: dict[str, str] | None = None,
     shape_groups: dict[str, list[str]] | None = None,
+    nest: NestSettings | None = None,
     scale_model: ScaleModel | None = None,
     sewing: dict[str, dict[str, Any]] | None = None,
+    progress: Progress | None = None,
+    roll_length: float | None = None,
 ) -> Path:
     """Write a build pack: the 1:1 template PDFs at the top of ``out_dir``
-    (:mod:`envelopelab.export.templates`) and, in ``cad/``, one DXF per sheet and
-    ``index.json``.
+    (:mod:`envelopelab.export.templates`), the nested sheets when ``nest`` is given
+    (ADR-0082) and, in ``cad/``, one DXF per sheet and ``index.json``.
 
     Parameters
     ----------
@@ -1486,6 +1560,11 @@ def write_pack(
         Where the pack comes from (:class:`envelopelab.export.documents.Provenance`).
     shape_groups : dict of str to list of str, optional
         Members of every shape group (object), listed in the index.
+    nest : NestSettings, optional
+        Nest every template page's piece on shared sheets as well
+        (:func:`envelopelab.export.templates.write_nested_pdf`): roll-wide, or sheets of
+        a ``scale_model``'s paper (ADR-0085); listed in the index under ``nested``; None
+        (default): no nested sheets.
     scale_model : ScaleModel, optional
         The sheets are a scale model's, already at model size
         (:mod:`envelopelab.export.scale_model`): every template page is one sheet of its
@@ -1494,13 +1573,29 @@ def write_pack(
         Every special shape's sewing steps by shape name
         (:meth:`envelopelab.export.sewing.SewingPlan.as_dict`, ADR-0068), listed in the
         index and followed again by the QA.
+    progress : callable, optional
+        ``progress(text, done)`` (:data:`Progress`).
+    roll_length : float, optional
+        Longest page of the print roll, m (ADR-0087): a piece whose page would be longer
+        is printed on consecutive overlapping pages, and nested sheets are no longer.
+        None (default): every page as long as its piece. A ``scale_model`` uses its
+        paper's instead (:attr:`envelopelab.export.scale_model.PaperSize.max_length`).
+        The limit used is recorded in the index (``max_page_length_mm``).
 
     Returns
     -------
     Path
         The index file (``cad/index.json``).
     """
-    from envelopelab.export.templates import template_files, write_template_pdf
+    from envelopelab.export.templates import (
+        nest_templates,
+        nested_file_name,
+        template_files,
+        write_nested_pdf,
+        write_template_pdf,
+    )
+
+    stage = _Stage(progress)
 
     names = [s.name for s in sheets]
     if len(set(names)) != len(names):
@@ -1509,6 +1604,7 @@ def write_pack(
         raise BuildPackError("roll width must exceed the page margins")
     if not sheets:
         raise BuildPackError("no sheets to write")
+    max_page_length, nest = stock_length(roll_length, scale_model, nest)
     out = Path(out_dir)
     cad = out / CAD_DIR
     cad.mkdir(parents=True, exist_ok=True)
@@ -1526,7 +1622,9 @@ def write_pack(
             for name in [tpage.sheet.name, *sources]:
                 drawn_on.setdefault(name, tfile.name)
     entries: list[dict[str, Any]] = []
-    for sheet in sheets:
+    dxf_stage = stage.part(0.0, 0.1)
+    for k, sheet in enumerate(sheets):
+        dxf_stage(f"Writing the DXF of {sheet.name} ({k + 1} of {len(sheets)})", k / len(sheets))
         write_dxf(sheet, cad / f"{sheet.name}.dxf")
         w, h = sheet.finished_size
         entries.append(
@@ -1555,9 +1653,17 @@ def write_pack(
                 for colour, where in sheet.colours
             ]
     templates = []
-    for tfile in files:
+    written: list[list[dict[str, object]]] = []
+    pdf_stage = stage.part(0.1, 0.6 if nest is not None else 0.98)
+    for k, tfile in enumerate(files):
+        pdf_stage(
+            f"Writing template {k + 1} of {len(files)}: {Path(tfile.name).name}", k / len(files)
+        )
         (out / tfile.name).parent.mkdir(parents=True, exist_ok=True)
-        pages = write_template_pdf(tfile, out / tfile.name, roll_width, scale_model)
+        pages = write_template_pdf(
+            tfile, out / tfile.name, roll_width, scale_model, max_page_length
+        )
+        written.append(pages)
         templates.append(
             {
                 "file": tfile.name,
@@ -1565,13 +1671,43 @@ def write_pack(
                 "pages": pages,
             }
         )
+    nested: dict[str, Any] | None = None
+    if nest is not None:
+        lay = nest_templates(files, roll_width, nest, scale_model, stage.part(0.6, 0.85))
+        placed = [p.name for s in lay.sheets for p in s.placements]
+        name = nested_file_name(title, scale_model)
+        nested = {
+            "file": name if lay.sheets else None,
+            "gap_mm": round(nest.gap * MM, 3),
+            "max_length_mm": round(nest.max_length * MM, 3),
+            "margin_mm": round(lay.margin * MM, 3),
+            "pages": [],
+            "not_nested": [{"template": n, "reason": why} for n, why in lay.not_nested],
+        }
+        if scale_model is None:
+            along = {
+                t.name: sum(float(str(p["along_roll_mm"])) for p in pages)
+                for t, pages in zip(files, written, strict=True)
+            }
+            nested["nested_along_mm"] = round(lay.length * MM, 1)
+            nested["templates_along_mm"] = round(sum(float(str(along[n])) for n in placed), 1)
+        else:
+            # Sheets of the model's paper (ADR-0085), against the template pages they save.
+            sheets_alone = {t.name: len(pages) for t, pages in zip(files, written, strict=True)}
+            nested["paper"] = scale_model.paper.name
+            nested["template_pages"] = sum(sheets_alone[n] for n in placed)
+        if lay.sheets:
+            stage(f"Writing the nested sheets ({len(lay.sheets)})", 0.85)
+            nested["pages"] = write_nested_pdf(files, lay, out / name, scale_model)
     index = {
         "format": PACK_FORMAT,
         "title": title,
         "units": "mm",
         "roll_width_mm": round(roll_width * MM, 3),
+        "max_page_length_mm": None if max_page_length is None else round(max_page_length * MM, 3),
         "provenance": provenance or {},
         "templates": templates,
+        **({"nested": nested} if nested is not None else {}),
         "documents": list(documents),
         "sheets": entries,
         "shape_groups": shape_groups or {},
@@ -1589,8 +1725,30 @@ def write_pack(
         ],
     }
     path = cad / INDEX
+    stage("Writing the index", 0.99)
     path.write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
     return path
+
+
+def stock_length(
+    roll_length: float | None, model: ScaleModel | None, nest: NestSettings | None = None
+) -> tuple[float | None, NestSettings | None]:
+    """The longest page of the stock a pack prints on (ADR-0087), m: the print roll's
+    ``roll_length``, or a scale ``model``'s paper's (None: no limit; a fixed paper size
+    has none, its pages are the paper); and the nesting settings ``nest`` with nested
+    sheets up to that long (ADR-0088; without one, as ``nest`` says).
+
+    Raises
+    ------
+    BuildPackError
+        When ``roll_length`` is not a positive length.
+    """
+    if roll_length is not None and not (roll_length > 0.0 and math.isfinite(roll_length)):
+        raise BuildPackError("the roll's longest page must be a positive length")
+    limit = roll_length if model is None else model.paper.max_length
+    if nest is not None and limit is not None:
+        nest = replace(nest, max_length=limit)
+    return limit, nest
 
 
 def _scale_entry(model: ScaleModel) -> dict[str, Any]:
@@ -1608,6 +1766,9 @@ def _scale_entry(model: ScaleModel) -> dict[str, Any]:
         "paper_height_mm": None
         if model.paper.height is None
         else round(model.paper.height * MM, 3),
+        "paper_max_length_mm": None
+        if model.paper.max_length is None
+        else round(model.paper.max_length * MM, 3),
         "margin_mm": round(model.margin * MM, 3),
         "seam_allowance_mm": None if allowance is None else round(allowance * MM, 3),
         "tile": model.tile,
@@ -1628,8 +1789,11 @@ def export_build_pack(
     groups: dict[str, str] | None = None,
     colours: PanelColours | None = None,
     overlays: Sequence[OverlaySpec] = (),
+    nest: NestSettings | None = None,
     scale_model: ScaleModel | None = None,
     standardize: Collection[str] = (),
+    progress: Progress | None = None,
+    roll_length: float | None = None,
 ) -> Path:
     """Export the envelope rows, the parachute, and every primitive's pieces and marking
     sheets, and the documents chosen in ``extras``.
@@ -1667,6 +1831,11 @@ def export_build_pack(
         sheet per panel its outline crosses and a seam pair
         (:mod:`envelopelab.export.overlays`). The fabric of each is its own, else that of
         the row under its centre.
+    nest : NestSettings, optional
+        Also nest the template pieces on shared sheets (ADR-0082, :func:`write_pack`):
+        roll-wide sheets up to ``nest.max_length`` long (and no longer than
+        ``roll_length``), or for a ``scale_model`` sheets of its paper (ADR-0085);
+        None (default): one page per piece only.
     scale_model : ScaleModel, optional
         Write a 1:n scale model instead (:mod:`envelopelab.export.scale_model`,
         ADR-0063): the design, shapes, row annotations and overlays scaled first, so every
@@ -1678,13 +1847,24 @@ def export_build_pack(
         Names of the special shapes whose rim pieces are standardized (ADR-0067,
         :func:`standardize_pieces`): cut from the deepest piece's template and trimmed to
         their own rim lines.
+    progress : callable, optional
+        ``progress(text, done)`` (:data:`Progress`), called as the export goes on; it
+        may raise :class:`ExportCancelledError` to stop it.
+    roll_length : float, optional
+        Longest page of the print roll, m (ADR-0087, :func:`write_pack`): longer pieces
+        are printed on several pages along their length and nested sheets are no longer;
+        None (default): no limit. A scale model uses its paper's
+        (:attr:`envelopelab.export.scale_model.PaperSize.max_length`).
 
     Returns
     -------
     Path
         ``index.json``.
     """
+    stage = _Stage(progress)
+    nest = stock_length(roll_length, scale_model, nest)[1]
     if scale_model is not None:
+        stage("Scaling the design to the model")
         design, primitives, patterns, overlays, marking_allowance, hole_hem, extras = _model_inputs(
             scale_model,
             design,
@@ -1695,6 +1875,7 @@ def export_build_pack(
             hole_hem,
             extras,
         )
+    stage("Making the pieces", 0.05)
     sheets, pairs, layouts = pack_sheets(
         design,
         primitives,
@@ -1706,6 +1887,7 @@ def export_build_pack(
         colours,
         overlays,
         standardize,
+        1.0 if scale_model is None else scale_model.mark_scale,
     )
     if scale_model is not None:
         roll_width = scale_model.printable[0]
@@ -1726,7 +1908,9 @@ def export_build_pack(
             roll_width,
             colours,
             layouts,
-            scale_model,
+            scale_model=scale_model,
+            nest=nest,
+            progress=stage.part(0.15, 0.55),
         )
     return write_pack(
         sheets,
@@ -1737,8 +1921,11 @@ def export_build_pack(
         documents=documents,
         provenance=None if prov is None else prov.as_dict(),
         shape_groups=_group_lists(primitives, groups or {}),
+        nest=nest,
         scale_model=scale_model,
         sewing=_sewing(primitives),
+        roll_length=roll_length,
+        progress=stage.part(0.55 if extras is not None and extras.include else 0.15, 1.0),
     )
 
 
@@ -1837,9 +2024,11 @@ def pack_sheets(
     colours: PanelColours | None = None,
     overlays: Sequence[OverlaySpec] = (),
     standardize: Collection[str] = (),
+    mark_scale: float = 1.0,
 ) -> tuple[list[Sheet], list[SeamPair], list[Any]]:
     """Every sheet of a build pack at full size, the seam pairs between them and the
-    overlay layouts (:func:`export_build_pack`, whose parameters these are).
+    overlay layouts (:func:`export_build_pack`, whose parameters these are; and
+    ``mark_scale``, :attr:`Sheet.mark_scale`, 1 full size).
 
     Returns
     -------
@@ -1867,7 +2056,7 @@ def pack_sheets(
         name = p.primitive.name
         fabric = skin_fabric if isinstance(skin_fabric, str) else skin_fabric.get(name, "skin")
         group = (groups or {}).get(name)
-        sheets += primitive_sheets(p, fabric, marking_allowance, hem, hole_tape, group)
+        sheets += primitive_sheets(p, fabric, marking_allowance, hem, hole_tape, group, mark_scale)
         pairs += primitive_seam_pairs(p)
     layouts: list[Any] = []
     if overlays:
@@ -1887,6 +2076,8 @@ def pack_sheets(
         more, more_pairs, layouts = overlay_pack(overlays, surface, fabric_of)
         sheets += more
         pairs += more_pairs
+    for sheet in sheets:
+        sheet.mark_scale = float(mark_scale)
     gores = design.gores.count if design.gores is not None else 0
     sheet_colours(sheets, colours, gores, primitives)
     standardize_pieces(sheets, standardize)
@@ -1958,12 +2149,15 @@ def write_documents(
     roll_width: float = DEFAULT_ROLL_WIDTH,
     colours: PanelColours | None = None,
     overlays: Sequence[Any] = (),
+    nest: NestSettings | None = None,
     scale_model: ScaleModel | None = None,
+    progress: Progress | None = None,
 ) -> tuple[list[dict[str, str]], Any]:
     """Write the documents of ``extras`` into ``out``; returns their index entries and the
-    provenance used. The build-pack index is written last: it lists every file. With
-    panel ``colours`` the 3D view draws them (when it is the default design scene) and
-    the planning documents add the colour plan."""
+    provenance used. The build-pack index is written last: it lists every file (the
+    nested sheets too, when ``nest`` is given). With panel ``colours`` the 3D view draws
+    them (when it is the default design scene) and the planning documents add the colour
+    plan. ``progress(text, done)`` (:data:`Progress`) is called before each document."""
     from envelopelab.export import documents as docs
     from envelopelab.export.shop import (
         FileEntry,
@@ -1978,6 +2172,16 @@ def write_documents(
     unknown = set(extras.include) - set(docs.DOCUMENTS)
     if unknown:
         raise BuildPackError(f"unknown build-pack documents: {sorted(unknown)}")
+    # The build-pack index is written last (it lists every file, the nested sheets too).
+    chosen = [k for k in docs.DOCUMENTS if k in extras.include and k != "index"]
+    chosen += ["index"] if "index" in extras.include else []
+    stage = _Stage(progress)
+
+    def step(key: str) -> None:
+        title = docs.DOCUMENTS[key].title.split(":")[0].split(" (")[0]
+        text = f"Writing {title}" + (" (nesting the pieces)" if key == "index" and nest else "")
+        stage(text, chosen.index(key) / len(chosen))
+
     out.mkdir(parents=True, exist_ok=True)
     outputs = extras.outputs
     if outputs is None:
@@ -2015,6 +2219,7 @@ def write_documents(
             written.append((path, kind, group, tag, what))
 
     if "viewer" in extras.include:
+        step("viewer")
         scene = extras.scene
         if scene is None:
             scene = design_scene(
@@ -2039,8 +2244,10 @@ def write_documents(
                 )
             )
     if "spec" in extras.include:
+        step("spec")
         add("spec", write_spec_summary(ctx, out / docs.document_files(stem, "spec")[0]))
     if "planning" in extras.include:
+        step("planning")
         from envelopelab.export import planning
 
         add(
@@ -2056,6 +2263,7 @@ def write_documents(
             for path, what in write_colour_plan(ctx, out):
                 written.append((path, "planning", "LAYOUT & PLANNING", "REF", what))
     if "lift_chart" in extras.include:
+        step("lift_chart")
         from envelopelab.export.lift_chart import write_lift_chart
 
         pdf_name, csv_name = docs.document_files(stem, "lift_chart")
@@ -2066,12 +2274,15 @@ def write_documents(
             ),
         )
     if "sewing" in extras.include:
+        step("sewing")
         from envelopelab.export.planning import write_sewing_schedule
 
         add("sewing", write_sewing_schedule(ctx, out / docs.document_files(stem, "sewing")[0]))
     if "build_log" in extras.include:
+        step("build_log")
         add("build_log", write_build_log(ctx, out / docs.document_files(stem, "build_log")[0]))
     if "assembly" in extras.include:
+        step("assembly")
         from envelopelab.export import assembly
         from envelopelab.export.templates import piece_name
 
@@ -2097,6 +2308,7 @@ def write_documents(
                 )
             )
     if "appendages" in extras.include:
+        step("appendages")
         from envelopelab.export import appendages as app
 
         for prim in primitives:
@@ -2129,6 +2341,7 @@ def write_documents(
                 (vent_panels, "appendages", "APPENDAGES", "REF", "which panels carry the vents")
             )
     if "top_bottom" in extras.include:
+        step("top_bottom")
         from envelopelab.export import appendages as app
 
         add(
@@ -2137,6 +2350,7 @@ def write_documents(
             app.write_scoop(ctx, out / ctx.file("scoop.pdf")),
         )
     if "cad" in extras.include:
+        step("cad")
         from envelopelab.export.cad import write_cad
 
         for path, what in write_cad(ctx, out):
@@ -2146,6 +2360,7 @@ def write_documents(
         for path, kind, _group, _tag, what in written
     ]
     if "index" in extras.include:
+        step("index")
         index_name = docs.document_files(stem, "index")[0]
         files = [FileEntry(index_name, *docs.document_description(index_name, stem)[1:])]
         files += [FileEntry(path.name, group, tag, what) for path, _k, group, tag, what in written]
@@ -2158,6 +2373,23 @@ def write_documents(
         for t in templates:
             group = groups.get(t.pages[0].sheet.kind, "PANEL TEMPLATES")
             files.append(FileEntry(t.name, group, "1:1", t.description))
+        if nest is not None:
+            from envelopelab.export.templates import (
+                describe_nesting,
+                nest_templates,
+                nested_file_name,
+            )
+
+            lay = nest_templates(templates, roll_width, nest, scale_model)
+            if lay.sheets:
+                files.append(
+                    FileEntry(
+                        nested_file_name(design.meta.name, scale_model),
+                        "PANEL TEMPLATES",
+                        "1:1",
+                        describe_nesting(templates, lay, scale_model),
+                    )
+                )
         files.append(
             FileEntry(
                 f"{CAD_DIR}/", "TOP & BOTTOM / CAD", "CAD", "one DXF per piece (mm), index.json"

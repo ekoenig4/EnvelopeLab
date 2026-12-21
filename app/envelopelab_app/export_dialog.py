@@ -23,8 +23,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from envelopelab.export.build_pack import DEFAULT_ROLL_WIDTH
+from envelopelab.export.build_pack import (
+    DEFAULT_ROLL_LENGTH,
+    DEFAULT_ROLL_WIDTH,
+    MAX_ROLL_LENGTH,
+)
 from envelopelab.export.documents import DOCUMENTS
+from envelopelab.export.nesting import NestSettings
 from envelopelab.export.scale_model import (
     DEFAULT_PAPER_MARGIN,
     PAPER_SIZES,
@@ -55,7 +60,13 @@ class ExportPackDialog(QDialog):
 
     ``roll_width`` (m) is the starting roll width (the *Print roll width* preference).
     ``lift_settings`` opens the project's lift-chart settings (a button beside the lift
-    charts' check box).
+    charts' check box). ``nest`` is the starting state of *Nest pieces on shared sheets*
+    (ADR-0082): full size the nested sheets are as wide as the roll and no longer than
+    its longest page; for a scale model they are sheets of its paper (ADR-0085).
+    ``roll_length`` (m) is the starting longest page of the roll (ADR-0087; the *Print
+    roll longest page* preference): no page is longer, a longer piece being printed on
+    consecutive overlapping pages. A scale model's print size with only a width has a
+    longest page of its own.
 
     The 1:1 templates and ``cad/`` (one DXF per piece and ``index.json``) are always
     written; the documents are optional.
@@ -80,6 +91,8 @@ class ExportPackDialog(QDialog):
         folder: str = "",
         roll_width: float = DEFAULT_ROLL_WIDTH,
         lift_settings: Callable[[], object] | None = None,
+        nest: bool = False,
+        roll_length: float = DEFAULT_ROLL_LENGTH,
         fit: Callable[[ScaleModel], float | None] | None = None,
         check: Callable[[ScaleModel], list[str] | None] | None = None,
         summary: Callable[[ScaleModel], ModelSummary | None] | None = None,
@@ -101,9 +114,38 @@ class ExportPackDialog(QDialog):
         self.roll.setSuffix(" in")
         self.roll.setValue(roll_width / INCH)
         self.roll.setToolTip("Fabric roll width: one side of every 1:1 page is no longer")
+        self.roll_length = QDoubleSpinBox()
+        self.roll_length.setObjectName("rollLength")
+        self.roll_length.setRange(0.2, MAX_ROLL_LENGTH)
+        self.roll_length.setDecimals(2)
+        self.roll_length.setSingleStep(0.1)
+        self.roll_length.setSuffix(" m")
+        self.roll_length.setValue(min(max(roll_length, 0.2), MAX_ROLL_LENGTH))
+        self.roll_length.setToolTip(
+            "Longest page the roll printer (or print shop) takes, along the roll, up to "
+            "100 m. A piece longer than this is printed on consecutive pages that overlap "
+            "by 10 mm, with a join line and crosses to match and a calibration pair on "
+            "every page; nested sheets are up to this long. Pages over 5.08 m use a PDF "
+            "1.6 page unit that some readers ignore: check the calibration lines."
+        )
+        roll_row = QHBoxLayout()
+        roll_row.addWidget(self.roll, 1)
+        roll_row.addWidget(QLabel("longest page"))
+        roll_row.addWidget(self.roll_length, 1)
         form = QFormLayout()
         form.addRow("Folder", row)
-        form.addRow("Roll width", self.roll)
+        form.addRow("Roll width", roll_row)
+        self.nest_box = QCheckBox("Nest pieces on shared sheets")
+        self.nest_box.setObjectName("packNest")
+        self.nest_box.setChecked(nest)
+        self.nest_box.setToolTip(
+            "Also write the templates nested several to a page, so fewer sheets need "
+            "printing: full size, <design>-nested-roll.pdf across the full roll; for a "
+            "scale model, <design>-nested-paper.pdf on sheets of its paper. The "
+            "one-page-per-piece templates are still written; a piece too large for a "
+            "nested sheet stays on its own page only."
+        )
+        form.addRow("Printing", self.nest_box)
         self.checks: dict[str, QCheckBox] = {}
         docs = QVBoxLayout()
         always = QLabel(
@@ -180,7 +222,7 @@ class ExportPackDialog(QDialog):
         for key, paper in PAPER_SIZES.items():
             self.paper.addItem(paper.name, key)
         self.paper.addItem("Custom width x height", CUSTOM)
-        self.paper.addItem("Maximum width only (any length)", WIDTH_ONLY)
+        self.paper.addItem("Maximum width only (a roll or strip)", WIDTH_ONLY)
         self.print_width = QDoubleSpinBox()
         self.print_width.setObjectName("modelPrintWidth")
         self.print_height = QDoubleSpinBox()
@@ -191,11 +233,28 @@ class ExportPackDialog(QDialog):
             spin.setSuffix(" mm")
             spin.setValue(value)
         self.print_width.setToolTip("Widest the printer prints, across the paper")
-        self.print_height.setToolTip("Longest page the printer takes")
+        self.print_height.setToolTip("Height of the custom paper")
+        self.print_length = QDoubleSpinBox()
+        self.print_length.setObjectName("modelPrintLength")
+        self.print_length.setRange(200.0, MAX_ROLL_LENGTH / MM)
+        self.print_length.setDecimals(0)
+        self.print_length.setSingleStep(100.0)
+        self.print_length.setSuffix(" mm")
+        self.print_length.setValue(DEFAULT_ROLL_LENGTH / MM)
+        self.print_length.setToolTip(
+            "Longest page the printer takes on this roll or strip; a piece longer than "
+            "this is printed on consecutive pages that overlap by 10 mm, each with its "
+            "own calibration lines; nested sheets are up to this long. Pages over 5.08 m "
+            "use a PDF 1.6 page unit that some readers ignore: check the calibration lines"
+        )
+        self.size_x = QLabel("x")
+        self.size_length = QLabel("longest page")
         size_row = QHBoxLayout()
         size_row.addWidget(self.print_width, 1)
-        size_row.addWidget(QLabel("x"))
+        size_row.addWidget(self.size_x)
         size_row.addWidget(self.print_height, 1)
+        size_row.addWidget(self.size_length)
+        size_row.addWidget(self.print_length, 1)
         self.margin = QDoubleSpinBox()
         self.margin.setObjectName("modelMargin")
         self.margin.setRange(0.0, 50.0)
@@ -254,7 +313,14 @@ class ExportPackDialog(QDialog):
         box.toggled.connect(self._model_toggled)
         self.fixed_allowance.toggled.connect(self.allowance.setEnabled)
         self.tile.toggled.connect(self.update_model_status)
-        for spin in (self.scale, self.margin, self.allowance, self.print_width, self.print_height):
+        for spin in (
+            self.scale,
+            self.margin,
+            self.allowance,
+            self.print_width,
+            self.print_height,
+            self.print_length,
+        ):
             spin.valueChanged.connect(self.update_model_status)
         self.paper.currentIndexChanged.connect(self._paper_changed)
         self._enable_size()
@@ -265,16 +331,23 @@ class ExportPackDialog(QDialog):
         # A model is printed on paper, not a roll, and has no lift charts (lift does not
         # scale with the patterns); every other document is written at model size.
         self.roll.setEnabled(not on)
+        self.roll_length.setEnabled(not on)
         if "lift_chart" in self.checks:
             self.checks["lift_chart"].setEnabled(not on)
         if on:
             self.update_model_status()
 
     def _enable_size(self) -> None:
-        # The print size is typed for a custom size (both) or a maximum width (width).
+        # The print size is typed for a custom size (width and height) or a maximum
+        # width (the width and the roll's longest page).
         key = str(self.paper.currentData())
         self.print_width.setEnabled(key in (CUSTOM, WIDTH_ONLY))
         self.print_height.setEnabled(key == CUSTOM)
+        width_only = key == WIDTH_ONLY
+        for widget in (self.size_x, self.print_height):
+            widget.setVisible(not width_only)
+        for widget in (self.size_length, self.print_length):
+            widget.setVisible(width_only)
 
     def _paper_changed(self) -> None:
         self._enable_size()
@@ -286,7 +359,9 @@ class ExportPackDialog(QDialog):
         if key == CUSTOM:
             return PaperSize.custom(self.print_width.value() * MM, self.print_height.value() * MM)
         if key == WIDTH_ONLY:
-            return PaperSize.custom(self.print_width.value() * MM)
+            return PaperSize.custom(
+                self.print_width.value() * MM, None, self.print_length.value() * MM
+            )
         return PAPER_SIZES[key]
 
     def _paper_model(self, denominator: float) -> ScaleModel:
@@ -358,6 +433,12 @@ class ExportPackDialog(QDialog):
                 "Their pages are enlarged and marked in red; choose a smaller scale.",
                 ok=False,
             )
+        elif model.paper.max_length is not None:
+            self._status(
+                f"Every piece fits the paper's width at {model.label()}; a piece longer "
+                f"than {model.paper.max_length * 1000:.0f} mm is printed on several pages.",
+                ok=True,
+            )
         else:
             self._status(f"Every piece fits one sheet at {model.label()}.", ok=True)
 
@@ -384,6 +465,7 @@ class ExportPackDialog(QDialog):
         self.scale.setValue(number("scale", self.scale.value()))
         self.print_width.setValue(number("print_width_mm", self.print_width.value()))
         self.print_height.setValue(number("print_height_mm", self.print_height.value()))
+        self.print_length.setValue(number("print_length_mm", self.print_length.value()))
         k = self.paper.findData(str(state.get("paper", "letter")))
         self.paper.setCurrentIndex(max(k, 0))
         self.margin.setValue(number("margin_mm", self.margin.value()))
@@ -401,6 +483,7 @@ class ExportPackDialog(QDialog):
             "paper": str(self.paper.currentData()),
             "print_width_mm": self.print_width.value(),
             "print_height_mm": self.print_height.value(),
+            "print_length_mm": self.print_length.value(),
             "margin_mm": self.margin.value(),
             "fixed": self.fixed_allowance.isChecked(),
             "allowance_mm": self.allowance.value(),
@@ -421,9 +504,21 @@ class ExportPackDialog(QDialog):
         chosen = frozenset(k for k, box in self.checks.items() if box.isChecked())
         return chosen - {"lift_chart"} if self.model_box.isChecked() else chosen
 
+    def nest(self) -> NestSettings | None:
+        """The nesting settings when *Nest pieces on shared sheets* is checked (None when
+        not); the nested sheets are no longer than the stock's longest page (the roll's,
+        or a width-only paper's; :func:`envelopelab.export.build_pack.stock_length`)."""
+        if not self.nest_box.isChecked():
+            return None
+        return NestSettings()
+
     def roll_width(self) -> float:
         """The roll width, m."""
         return float(self.roll.value()) * INCH
+
+    def roll_max_length(self) -> float:
+        """The roll's longest page, m (ADR-0087)."""
+        return float(self.roll_length.value())
 
     def path(self) -> Path:
         """The pack folder."""

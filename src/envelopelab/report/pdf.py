@@ -1,7 +1,10 @@
 """Minimal vector PDF writer for reports (text, lines, filled polygons).
 
 Writes PDF 1.4 with the standard Helvetica fonts (no embedding) and FlateDecode page
-streams (``zlib`` from the standard library), so reports need no extra dependency. Only
+streams (``zlib`` from the standard library), so reports need no extra dependency. A page
+longer than :data:`PDF_MAX_UNITS` either way is written with a larger user unit
+(``/UserUnit``, PDF 1.6; the file is then PDF 1.6): its media box is divided by the unit
+and its content scaled to match, so it prints at its full size (ADR-0088). Only
 what the Reality Check report uses is supported: pages of a fixed size, text lines,
 filled and stroked polygons and rectangles in RGB. Coordinates are points (1/72 in) with
 the origin at the bottom left of the page.
@@ -12,13 +15,82 @@ ch. 4 (graphics), ch. 5 (text, standard 14 fonts).
 
 from __future__ import annotations
 
+import math
 import zlib
 from collections.abc import Sequence
 from pathlib import Path
 
 #: A4 landscape, points.
 A4_LANDSCAPE = (842.0, 595.0)
+#: Largest page side in default user units (1/72 in), the 200 in page limit of PDF
+#: readers (ISO 32000-1:2008, Annex C.2; source: datasheet).
+PDF_MAX_UNITS = 14400.0
+
+
+def user_unit(width: float, height: float) -> int:
+    """The user unit (whole multiple of 1/72 in) a page ``width`` x ``height`` pt is
+    written in: 1 within :data:`PDF_MAX_UNITS`, else the smallest that brings both sides
+    within it (ISO 32000-1:2008, 14.11.2.1, ``UserUnit``)."""
+    side = max(width, height)
+    return 1 if side <= PDF_MAX_UNITS else math.ceil(side / PDF_MAX_UNITS)
+
+
 RGB = tuple[float, float, float]
+
+
+#: Advance widths of the standard Helvetica and Helvetica-Bold fonts for the printable
+#: ASCII characters 32 to 126, in 1/1000 em (Adobe Core 14 AFM files, Helvetica.afm and
+#: Helvetica-Bold.afm; source: datasheet).
+_HELVETICA = (
+    "278 278 355 556 556 889 667 191 333 333 389 584 278 333 278 278 556 556 556 556 556 "
+    "556 556 556 556 556 278 278 584 584 584 556 1015 667 667 722 722 667 611 778 722 278 "
+    "500 667 556 833 722 778 667 778 722 667 611 722 667 944 667 667 611 278 278 278 469 "
+    "556 333 556 556 500 556 556 278 556 556 222 222 500 222 833 556 556 556 556 333 500 "
+    "278 556 500 722 500 500 500 334 260 334 584"
+)
+_HELVETICA_BOLD = (
+    "278 333 474 556 556 889 722 238 333 333 389 584 278 333 278 278 556 556 556 556 556 "
+    "556 556 556 556 556 333 333 584 584 584 611 975 722 722 722 722 667 611 778 722 278 "
+    "556 722 611 833 722 778 667 778 722 667 611 722 667 944 667 667 611 333 278 333 584 "
+    "556 333 556 611 556 611 556 333 611 611 278 278 556 278 889 611 611 611 611 389 556 "
+    "333 611 556 778 556 556 500 389 280 389 584"
+)
+_WIDTHS = {
+    False: [int(w) for w in _HELVETICA.split()],
+    True: [int(w) for w in _HELVETICA_BOLD.split()],
+}
+#: Width of a Latin-1 character outside printable ASCII, 1/1000 em (the widest common
+#: accented letter, conservative for the rest; source: datasheet, as above).
+_OTHER_WIDTH = 722
+#: Glyph extent above and below the baseline, em (Helvetica.afm Ascender 718, Descender
+#: -207, rounded up to cover accents and the bold face; source: datasheet).
+TEXT_ASCENT = 0.75
+TEXT_DESCENT = 0.21
+
+
+def text_width(text: str, size: float, bold: bool = False) -> float:
+    """Width of one line of text in Helvetica (bold: Helvetica-Bold), points.
+
+    Parameters
+    ----------
+    text : str
+        The text, as drawn (Latin-1).
+    size : float
+        Font size, points.
+    bold : bool
+        Helvetica-Bold.
+
+    Returns
+    -------
+    float
+        Advance width of the line, points.
+    """
+    widths = _WIDTHS[bold]
+    total = 0
+    for ch in text:
+        code = ord(ch)
+        total += widths[code - 32] if 32 <= code <= 126 else _OTHER_WIDTH
+    return total * size / 1000.0
 
 
 def _escape(text: str) -> str:
@@ -155,7 +227,16 @@ class PdfCanvas:
         )
         pages_id = len(objects) + 1 + 2 * len(self.pages)
         page_ids = []
+        version = "1.4"
         for ops, (width, height) in zip(self.pages, self.sizes, strict=True):
+            unit = user_unit(width, height)
+            extra = ""
+            if unit > 1:
+                # Drawn in pt as ever, scaled into the larger unit (ADR-0088).
+                ops = [f"{1 / unit:.10g} 0 0 {1 / unit:.10g} 0 0 cm", *ops]
+                width, height = width / unit, height / unit
+                extra = f" /UserUnit {unit}"
+                version = "1.6"
             stream = zlib.compress("\n".join(ops).encode("latin-1", errors="replace"))
             content = add(
                 f"<< /Length {len(stream)} /Filter /FlateDecode >>\nstream\n".encode()
@@ -166,7 +247,7 @@ class PdfCanvas:
                 add(
                     (
                         f"<< /Type /Page /Parent {pages_id} 0 R /MediaBox [0 0 {width:.2f} "
-                        f"{height:.2f}] /Resources << /Font << /F1 {font1} 0 R "
+                        f"{height:.2f}]{extra} /Resources << /Font << /F1 {font1} 0 R "
                         f"/F2 {font2} 0 R >> "
                         f">> /Contents {content} 0 R >>"
                     ).encode()
@@ -175,7 +256,7 @@ class PdfCanvas:
         kids = " ".join(f"{p} 0 R" for p in page_ids)
         assert add(f"<< /Type /Pages /Kids [{kids}] /Count {len(page_ids)} >>".encode()) == pages_id
         catalog = add(f"<< /Type /Catalog /Pages {pages_id} 0 R >>".encode())
-        out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+        out = bytearray(f"%PDF-{version}\n".encode() + b"%\xe2\xe3\xcf\xd3\n")
         offsets = []
         for k, body in enumerate(objects, start=1):
             offsets.append(len(out))

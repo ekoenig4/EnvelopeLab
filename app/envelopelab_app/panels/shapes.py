@@ -74,7 +74,13 @@ from PySide6.QtWidgets import (
 )
 
 from envelopelab.curves import CurveSpec
-from envelopelab.export.build_pack import DEFAULT_ROLL_WIDTH, PackExtras
+from envelopelab.export.build_pack import (
+    DEFAULT_ROLL_WIDTH,
+    ExportCancelledError,
+    PackExtras,
+    Progress,
+)
+from envelopelab.export.print_summary import pack_print_lines
 from envelopelab.export.scale_model import ScaleModel
 from envelopelab.export.templates import MARGIN, roll_fit, turn_points
 from envelopelab.features.mesh_profile import ROUND_TOLERANCE, ProfileFit, fit_profile
@@ -1780,6 +1786,9 @@ class ShapesPanel(QWidget):
         extras: PackExtras | None = None,
         roll_width: float = DEFAULT_ROLL_WIDTH,
         scale_model: ScaleModel | None = None,
+        nest: Any = None,
+        progress: Progress | None = None,
+        roll_length: float | None = None,
     ) -> Path | None:
         """Write the build pack of the envelope and every placed shape; returns the index.
 
@@ -1787,7 +1796,13 @@ class ShapesPanel(QWidget):
         silently leaves a shape out. ``extras`` chooses the documents written with the
         sheets (:class:`envelopelab.export.build_pack.PackExtras`; default none);
         ``roll_width`` is the fabric roll width, m; ``scale_model`` writes a 1:n scale
-        model on paper instead (:mod:`envelopelab.export.scale_model`; no documents).
+        model on paper instead (:mod:`envelopelab.export.scale_model`; no documents);
+        ``nest`` (:class:`envelopelab.export.nesting.NestSettings`) also nests the
+        templates on shared sheets: roll-wide, or of a scale model's paper (ADR-0082,
+        ADR-0085). ``progress(text, done)`` is called as the export goes on; when it
+        raises :class:`~envelopelab.export.build_pack.ExportCancelledError` the export
+        stops (None, with a message). ``roll_length`` (m) is the print roll's longest page
+        (ADR-0087; None: no limit; a scale model uses its paper's).
         """
         from envelopelab.export.build_pack import export_build_pack
 
@@ -1796,24 +1811,34 @@ class ShapesPanel(QWidget):
         if session is None or inputs is None:
             return None
         placed, fabrics, groups, standardize = inputs
-        index = self.controller.attempt(
-            export_build_pack,
-            session.design,
-            placed,
-            out_dir,
-            session.patterns,
-            fabrics,
-            roll_width=roll_width,
-            extras=extras,
-            groups=groups,
-            colours=session.state.colours,
-            overlays=session.state.overlays,
-            scale_model=scale_model,
-            standardize=standardize,
-        )
+        try:
+            index = self.controller.attempt(
+                export_build_pack,
+                session.design,
+                placed,
+                out_dir,
+                session.patterns,
+                fabrics,
+                roll_width=roll_width,
+                extras=extras,
+                groups=groups,
+                colours=session.state.colours,
+                overlays=session.state.overlays,
+                nest=nest,
+                scale_model=scale_model,
+                standardize=standardize,
+                progress=progress,
+                roll_length=roll_length,
+            )
+        except ExportCancelledError:
+            self.controller.message.emit(
+                f"Export cancelled: {out_dir} holds the files written before it stopped"
+            )
+            return None
         if index is not None:
             what = "Build pack" if scale_model is None else f"Scale model {scale_model.label()}"
-            self.controller.message.emit(f"{what} written to {out_dir}")
+            summary = pack_print_lines(index)
+            self.controller.message.emit(" ".join([f"{what} written to {out_dir}.", *summary]))
         return index
 
     def export_blender(self, path: str | Path, group: str | None = None) -> Path | None:

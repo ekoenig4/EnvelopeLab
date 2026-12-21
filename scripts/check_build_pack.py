@@ -8,9 +8,11 @@ dome) cut as half gores and panel colours (ADR-0055) on envelope rows, halves, s
 and unsplit skin pieces and a tip disc, so the colour lines on the DXFs and templates, the
 colour plan and the cloth table are checked too, and three overlays (appliqués: across a
 gore seam, across a row seam, across the last-to-first gore seam) with their pieces,
-marking sheets and seam pairs; then that pack as a scale model with every document but
-the lift charts, every piece on one sheet of US Letter at the largest whole scale that
-fits, and again on a 300 mm strip of any length (ADR-0062, ADR-0063). Exits non-zero when any
+marking sheets and seam pairs, with the templates also nested on shared roll sheets
+(ADR-0082: every piece once, inside the roll, the gap kept); then that pack as a scale
+model with every document but the lift charts, every piece on one sheet of US Letter at
+the largest whole scale that fits, and again on a 300 mm strip of any length (ADR-0062,
+ADR-0063), each nested on sheets of its paper too (ADR-0085). Exits non-zero when any
 check fails. Run by ``scripts/verify.py``.
 """
 
@@ -22,6 +24,7 @@ from dataclasses import replace
 
 from envelopelab.export.build_pack import PackExtras, export_build_pack, pack_sheets
 from envelopelab.export.documents import DOCUMENTS
+from envelopelab.export.nesting import NestSettings
 from envelopelab.export.qa import check_pack
 from envelopelab.export.scale_model import PAPER_SIZES, PaperSize, ScaleModel, fit_scale
 from envelopelab.features.primitives import (
@@ -124,6 +127,7 @@ def main() -> int:
             extras=PackExtras(frozenset(DOCUMENTS)),
             colours=colours,
             overlays=overlays,
+            nest=NestSettings(),
         )
         findings += check_pack(out)
         # The same pack as a scale model (ADR-0062, ADR-0063): every piece on one Letter
@@ -142,6 +146,7 @@ def main() -> int:
                     colours=colours,
                     overlays=overlays,
                     scale_model=model,
+                    nest=NestSettings(max_length=1.0),
                 )
                 findings += check_pack(small)
     for f in findings:

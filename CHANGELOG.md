@@ -3,6 +3,96 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Changed: the **longest page** of the print roll and of width-only paper now goes up to
+  **100 m** (was 5 m), and nested sheets are up to that long (ADR-0088). Pages over
+  5.08 m (200 in) are written with the PDF 1.6 page unit (*UserUnit*); the export says so,
+  since some viewers ignore it and show those pages too short. Pages up to 5.08 m are
+  unchanged.
+- Added: a **longest page for the print roll** (default 5 m, ADR-0087), set beside the
+  roll width in *Export build pack* and in Preferences (*Print roll longest page*), and
+  for a scale model's *Maximum width only* paper, beside its width. It replaces the
+  nesting's *Longest sheet*: nested sheets follow the stock's longest page, and so do
+  the per-piece templates. A piece longer than it is printed on consecutive pages along its length,
+  overlapping 10 mm, with a join line and crosses, and a calibration pair on every page.
+  Page breaks fall between labels. The output QA checks the limit. Build-pack format 9
+  (`max_page_length_mm` in the index). With the default 5 m, a piece longer than 5.08 m,
+  which no PDF reader shows whole, is now split.
+- Added: a **progress window while a build pack is exported**, saying what is being
+  written (pieces, each template, the nesting, each document), with a *Cancel* button
+  that stops the export at its next step.
+- Changed: **build-pack export is about 3 times faster** (the sample with three shapes and
+  every document: 78 s to 27 s; a 1:3 model of a 2,600 m³ special shape: 72 s to 49 s).
+  The label placement's free-room scan and the CAD preview images are computed in bulk.
+  Every template, nested sheet, document and image is unchanged, byte for byte.
+- Fixed: the print summary on a scale model's *Maximum width only* paper compared page
+  counts ("4 sheets instead of 49 - saves 45 sheets"), though nested pages run up to the
+  longest sheet (5 m). On that paper, as on the roll, it now gives the length of paper
+  each way and reports the saving in length (for example 19.4 m of paper instead of
+  38.8 m, 45 fewer pages).
+- Added: after a build-pack export, a **print summary** in a message and the status bar:
+  the pages (or sheets of paper) of the templates in `print/`, for how many pieces, and
+  how many are split across sheets (full size, the roll they use). With nesting, it also
+  names the nested file and says it is in the pack folder, not in `print/`. It gives the
+  pieces it holds, the pieces that could not be nested and why, and the pages and roll
+  with nesting against without. When a scale model's pieces are mostly larger than a
+  sheet, it suggests a larger paper or a smaller scale.
+- Changed: **one pair of calibration lines per printed page** (ADR-0086). The pieces on a
+  full-size nested roll sheet no longer draw their own calibration lines: each sheet has
+  one pair for all of them, along the bottom above the footer and up the left side, as a
+  scale model's nested sheets of paper already did. Small pieces then need smaller label
+  blocks, or none. Check the lines before cutting the pieces apart. The per-piece
+  templates and tiled sheets keep their own pair (each is a printed page), and no outline
+  or calibration value changes. The pieces are laid out differently (on the sample with
+  three shapes: the same 5 sheets, 115 mm more roll), and a nested page is now at least
+  as long as its line along the page.
+- Fixed: a **scale model's marks scale with its pieces**. The attachment-side ticks
+  (40 mm long and apart), the sewing directions' inset from their edge, a feed hole's
+  label offset, the merge distances of shared pieces' marks, and the DXF's match-mark
+  crosses and text heights were drawn at full-size distances on model pieces a few cm
+  across. They are now the full-size ones times the model's factor (at least 0.05). No
+  outline, seam length or calibration value changes; full-size output is unchanged.
+- Fixed: a **scale model's revolved shape is now cut from the full-size pieces scaled**.
+  Its gores switched to a different development when their footprint rose less than the
+  fixed 1 mm across them at model size (but more at full size), so their shape differed
+  from the full-size pieces scaled by up to 3.2 % of their size (1.9 mm on a 1:20 bulb
+  gore). The 1 mm threshold now scales with the model: the difference is below 1e-6.
+  Full-size patterns are unchanged.
+- Added: **nesting for scale models and a longest-sheet setting** (ADR-0085). With *Nest
+  pieces on shared sheets* ticked, a scale model also writes
+  `<name>-nested-paper.pdf`: its pieces nested on sheets of the chosen paper (portrait or
+  landscape, whichever needs fewer sheets; a width-only size: that wide), inside the
+  printer margin, with one pair of calibration lines per sheet. For example, 10 small
+  pieces of a 1:20 model on US Letter print on 4 sheets instead of 10. Full-size nested
+  roll sheets now stop at the *Longest sheet* you set (default 5 m, as before). The
+  index's `nested` record adds `margin_mm` (and, for a model, `paper` and
+  `template_pages`); the output QA checks the sheets of paper. Full-size output is
+  unchanged.
+- Fixed: a skin piece's sewing directions ("sew to P2 (its left side)") could be placed
+  across a small piece and off its far side (on most scale-model pieces), with a leader
+  line running off the page: they were moved a fixed 80 mm in from their edge. They now
+  move at most 40 % of the way to the piece's centre. Full-size pieces at least 0.4 m
+  across are unchanged; no geometry, seam length or calibration value changes.
+- Changed: template and nested-sheet **labels are placed so they never overlap and stay
+  legible** (ADR-0083, ADR-0084): every label inside its piece where it can, clear of
+  every drawn line and other label, at least 8 pt. When a piece has no room for its
+  essentials (header, notes, title, calibration lines, warp arrow), they go in one small
+  label block that may hang over the cut line, placed to hang out as little as it can,
+  with white-backed text and the cut and sew lines drawn through it. The blue dimension
+  lines are drawn inside the sewn outline. A match mark off its piece is named in red
+  instead of drawn off the page. The output QA checks all of it. No pattern geometry,
+  DXF, seam length or calibration value changes; pages of small pieces may be a little
+  larger by the part of the block that hangs out.
+- Fixed: nesting a piece whose label area lies left of its outline could place a
+  neighbour on the piece (the outline's skyline profile slid to the area's left edge).
+- Added: **nested roll sheets** for the build pack (ADR-0082). *Nest pieces on shared
+  roll sheets* in the export dialog (or `export_build_pack(..., nest=NestSettings())`)
+  also writes `<name>-nested-roll.pdf`: every 1:1 template laid several to a page across
+  the full roll width (pages up to 5 m, pieces 10 mm apart, tapered pieces interlocked
+  head to tail), so far fewer sheets need printing; e.g. 23 special-shape and parachute
+  pages (42.5 m of roll) become 5 sheets (22.1 m). Pieces wider than the roll stay on
+  their own page and are listed. The per-piece templates are unchanged; the output QA
+  checks the nested sheets (every piece once, on the sheet, the gap kept). No pattern or
+  result changes.
 - Fixed: on macOS running a simulation a second time could crash the app inside the
   mesher (Gmsh), which was restarted on a background thread. Gmsh now starts once, when
   the window opens, and stays running. Background threads also get a 32 MB stack

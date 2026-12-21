@@ -14,6 +14,16 @@ From format 8 (`envelopelab-build-pack/8`, ADR-0074) each envelope row is printe
 special shapes' and overlays' markings of every gore are drawn on the row's template,
 labelled with their shape and gore, and every template reads in black and white (each
 marking in its own dash pattern and match-mark symbol, the legend by pattern).
+From format 9 (`envelopelab-build-pack/9`, ADR-0087) the print roll, or a scale model's
+paper with only a width, may have a **longest page** (`max_page_length_mm` in the index,
+the limit used; null: none; a model's paper also records `paper_max_length_mm`): no page
+on it is longer, and nested sheets are up to that long. A page longer than 200 in
+(5.08 m) either way is written with a larger user unit (ADR-0088): `/UserUnit u` on the
+page, its `MediaBox` the size in pt divided by `u`, its stream starting
+`1/u 0 0 1/u 0 0 cm`, and the file `%PDF-1.6`; everything in the stream is in pt as on
+any other page. A piece whose page would be is
+printed on consecutive pages along its length (*Pieces split along their length*,
+below).
 
 **1:1 templates** (`envelopelab.export.templates`), in `print/` (format 3 and 4: at the
 top level): **one PDF per piece, one page each** (ADR-0038), except that identical
@@ -27,7 +37,7 @@ special-shape skin pieces share one (format 6, below):
 | `print/<slug>-<overlay>-overlay.pdf` | Every overlay (appliqué, ADR-0056), cut once; its outline is marked, labelled with its gore, on the template of every row it crosses (`<slug>-panel-<R>.pdf`) |
 
 The page is the piece's cut outline plus 20 mm, so the **whole piece is on one page,
-never split**. From format 4 (ADR-0042) the page is in the print roll's frame: **the page
+never split** (from format 9, unless it is longer than the longest page, below). From format 4 (ADR-0042) the page is in the print roll's frame: **the page
 width runs across the roll** and is never wider than it, **the page height runs along
 the roll** and may be any length, so every page prints at 100 % without being rotated.
 The piece is turned on its page to fit: a quarter turn first (its height, the row height,
@@ -45,6 +55,55 @@ and two calibration lines, across and along the page, inside the piece. Each pag
 stream starts with `%PAGE <sheet> 1 1 <turn> <marking sheets>`; each calibration line is
 preceded by `%CAL L T` (across) or `%CALV L T` (along), and its label (`must measure L mm
 at 1:1, ticks every T mm`, `along: …`) is generated from the same values.
+Every label is placed inside the cut outline, clear of the lines drawn and of every other
+label, and no smaller than 8 pt (ADR-0083). When the essentials do not all fit, they go
+in one label block, the smallest box that holds them, placed to hang past the cut line as
+little as it can (ADR-0084). The block is marked `%LABELS x0 y0 x1 y1` (pt) in the stream;
+its text has a white backing and the cut and sewn lines are drawn again over it. The
+bottom margin starts with `%FOOTER`. A page record's `origin_mm` is where the DXF cut
+outline, turned
+`turn_deg`, lies on the page.
+
+**Pieces split along their length** (format 9, ADR-0087): with a longest page set, a
+piece whose page would be longer is printed on consecutive pages of its file, page 1 at
+the piece's foot. Each page shows a window of the piece's drawing (clipped, `q ... re W
+n ... Q` in the stream) above a band with the footer `<piece> - PAGE k OF n ALONG THE
+PIECE (page 1 at its foot) - <how it lies on the roll> - pages overlap 10 mm: ...` and
+one pair of calibration lines (as a nested sheet's, ADR-0086: across above the footer,
+along up the left margin); the piece draws none of its own. Neighbouring windows overlap
+by 10 mm, with a dashed join line and crosses every 40 mm down the middle of the overlap
+on both pages; no label is cut by a page edge or lies in the overlap where that can be
+avoided. Its record has `tile`, `tiles`, `tile_row` (= `tile`) and `tile_column` (1),
+`origin_mm` for that page, and `along_roll_mm` no longer than `max_page_length_mm`; its
+stream has `%TILE k n k 1`.
+
+**Nested roll sheets** (optional, ADR-0082): with nesting on, the pack also has
+`<slug>-nested-roll.pdf`, every template page's piece once more, several to a page. Each
+page is **exactly as wide as the roll** and at most `max_length_mm` long (default
+5000 mm), the pieces at least `gap_mm` apart (default 10 mm). Pieces are laid by a
+skyline bottom-left fill (`envelopelab.export.nesting`), turned by 90°, 270°, 0° or 180°
+(a piece that fits only at a slant: that slant or a half turn from it), never mirrored;
+a tapered piece often lies a half turn against its neighbour. Each piece is drawn as on
+its own template, but without calibration lines: the page has one pair for all its
+pieces (ADR-0086). A piece wider than the roll at any turn, or longer than a sheet, is
+not nested and is printed from its own template only. The page stream carries `%NEST
+<k> <n> <pieces>` and, before each piece, `%PLACE <template> <sheet> <turn> <marking
+sheets>`. After the page's `%FOOTER` come the footer `NESTED SHEET k OF n - … print at
+100 %` over the arrow across the roll and the page's one pair of calibration lines:
+`%CAL` (across, with its label) in a band above the footer, and `%CALV` (along, rising
+from the band's left end, 20 mm in from the edge; its label `along: must measure … (the
+line up the left side)` is in the band). Nesting keeps the band and the line's strip
+clear of pieces, and a page is at least as long as that line.
+
+**Nested sheets of paper** (a scale model with nesting on, ADR-0085): the pack has
+`<slug>-nested-paper.pdf` instead, the model's templates nested on sheets of its paper.
+A fixed paper size gives pages exactly that size, portrait or landscape (whichever leaves
+fewer pieces out, then needs fewer sheets); a print size with only a width gives pages
+exactly that wide and at most `max_length_mm` long. Every piece and label block lies
+inside the model's margin (`margin_mm`). As on the roll, the pieces have no calibration
+lines of their own and the page has one pair after its `%FOOTER` (`%CAL`, `%CALV`), with
+the footer `NESTED SHEET k OF n - … - SCALE MODEL 1:n - <paper> - print at 100 %` (no
+arrow) at the bottom of the band.
 
 **Shared templates (format 6, ADR-0066).** Special-shape skin pieces whose finished and
 cut outlines agree within 1 mm (`share_tolerance_mm`) when moved, turned or turned over
@@ -192,14 +251,24 @@ every page, preceded by a `%CAL L T` comment in the page's content stream.
   "title": "design name",
   "units": "mm",
   "roll_width_mm": 1524.0,
+  "max_page_length_mm": null,
   "provenance": {"app_version": "0.1.0", "git_commit": "2753321…", "design_hash": "…",
                  "created": "2026-11-03T20:56:43+00:00", "project": "balloon.elproj"},
   "templates": [
     {"file": "print/sample-panel-A.pdf", "description": "panel A, cut 20",
      "pages": [{"sheet": "envelope-row-A", "band": 1, "bands": 1, "turn_deg": 90.0,
                 "across_roll_mm": 1440.2, "along_roll_mm": 2693.7,
-                "markings": []}, "…"]}
+                "origin_mm": [20.0, 20.0], "markings": []}, "…"]}
   ],
+  "nested": {"file": "sample-nested-roll.pdf", "gap_mm": 10.0, "max_length_mm": 5000.0,
+             "pages": [{"across_roll_mm": 1524.0, "along_roll_mm": 4836.8,
+                        "placements": [{"template": "sample-eye-G4.pdf",
+                                        "sheet": "eye-G4", "turn_deg": 0.0,
+                                        "origin_mm": [20.0, 20.0], "markings": []}, "…"]}],
+             "not_nested": [{"template": "sample-panel-A.pdf",
+                             "reason": "wider than the 1524 mm roll at any turn"}],
+             "margin_mm": 20.0,
+             "nested_along_mm": 22099.5, "templates_along_mm": 42490.5},
   "documents": [
     {"file": "sample-00-BUILD-PACK-INDEX.pdf", "kind": "index", "description": "…"},
     {"file": "sample-3d.html", "kind": "viewer", "description": "interactive 3D model …"}
@@ -245,6 +314,19 @@ cloth per colour) and `<slug>-colour-cloth.csv` (`colour`, `pieces`, `finished_a
 `cut_area_m2`; `no colour chosen` last, the parachute included, so the totals equal the
 fabric totals).
 
+`nested` is present only when the pack was exported with nesting (ADR-0082). A
+placement puts the piece's DXF outline (its own frame, mm) on the sheet: turned
+`turn_deg` counter-clockwise about its origin, then moved by `origin_mm` (sheet origin
+at its lower-left corner, x across the roll, y along it). A marking page's placement also
+records its `gore`. `not_nested` lists the templates printed from their own page only,
+with why; `file` is `null` when nothing could be nested. `margin_mm` is the blank border
+round every nested sheet. `nested_along_mm` is the roll the
+nested sheets use and `templates_along_mm` the roll the same pieces use one page each.
+A scale model's `nested` (ADR-0085) has `paper` (the paper's name) and `template_pages`
+(the model's template pages the nested pieces would take one sheet each) instead of the
+two lengths, and its pages `page_width_mm` and `page_height_mm` instead of
+`across_roll_mm` and `along_roll_mm`.
+
 `scale_model` is `null` for a full-size pack. A **scale-model pack** (ADR-0062,
 ADR-0063, `envelopelab.export.scale_model`) is made from the design, row annotations,
 special shapes and overlays with every length divided by n, and records:
@@ -253,6 +335,7 @@ special shapes and overlays with every length divided by n, and records:
 "scale_model": {"scale": "1:20", "denominator": 20.0, "factor": 0.05,
                 "paper": "US Letter (8.5 x 11 in)", "paper_width_mm": 215.9,
                 "paper_height_mm": 279.4, "margin_mm": 12.7, "seam_allowance_mm": 5.0,
+                "paper_max_length_mm": null,
                 "tile": false, "tile_overlap_mm": 10.0}
 ```
 
@@ -275,6 +358,9 @@ with the record's `tile` (1 to `tiles`, row by row from the bottom left), `tiles
 `tile_row` and `tile_column`, a `%TILE k n row column` comment, its own calibration lines,
 and the footer `SCALE MODEL 1:n - <paper> - SHEET k OF n ...`; neighbouring sheets overlap
 by `tile_overlap_mm`, with a dashed join line and crosses down the middle of each overlap.
+On a width-only size with a longest page (format 9, ADR-0087) a piece longer than it is
+split along its length in the same way, also with `tile` false (then in one column), and
+never landscape; the last row of sheets is only as long as what is left of the piece.
 
 `template` (format 6) is the template file a sheet is cut or marked from (the first page
 that draws it); `rim_page` and `trim_to_own_rim` are those of a standardized piece
@@ -316,7 +402,8 @@ within 3 mm (`envelopelab.export.sewing.verify_sewing`); a skin piece cut from a
 turned (turned over when `turned_over`) within `share_tolerance_mm`, measured from both
 DXFs' sewn and cut outlines, and is on the same template file;
 every piece is on one page of its own file (format 6: or of the identical piece whose
-template it shares), never split, listed with its
+template it shares), never split (format 9: unless longer than the longest page, then
+on pages 1 to n, each no longer and with its own calibration lines), listed with its
 sheet, no wider than the roll across it (format 4: the page width; format 3: one side)
 or with the red larger-than-the-roll note
 (formats 1 and 2: every `pattern.pdf` page is as wide as the roll; a scale-model pack:
@@ -331,6 +418,17 @@ DXFs are in mm, previews are PNG images), the
 panel dimensions list every envelope panel with the index's cut count and fabric, and the
 3D view loads nothing from outside the page and holds a scene
 with a surface and a status banner; and
-every sewn edge pair differs by its planned ease within its tolerance.
+every sewn edge pair differs by its planned ease within its tolerance. With `nested`: every
+template is on exactly one nested sheet or listed as not nested; every nested page is
+as wide as the roll and within its length limit; every nested page carries one measured
+calibration line each way and no piece on it has its own (ADR-0086); each piece carries
+its colour line; and each piece's cut outline, read from its DXF and placed as recorded,
+lies on the sheet at least `gap_mm` (less 0.5 mm) from every other. A nested sheet of
+paper is instead the paper, portrait or landscape (a width-only size: that wide, within
+the limit), states the scale, and keeps every piece and label block inside `margin_mm`.
+On every template page with `origin_mm` and every nested page, every text item is at
+least 8 pt and overlaps no other text. It either lies inside its piece's cut outline and
+crosses no drawn line, or lies in its piece's `%LABELS` block, where the cut and sewn
+lines may run through it (footer text: on the page, crossing no line).
 `scripts/check_build_pack.py` exports a generic sample pack and checks it;
 `scripts/verify.py` runs it.

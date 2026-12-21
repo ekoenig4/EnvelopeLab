@@ -1409,6 +1409,8 @@ class DesignInputs:
         Extra feed holes: tape position (m), azimuth (rad) and radius (m).
     seam_clearance : float
         Least distance from a feed hole's edge to its panel's seams, m.
+    footprint_slant : float
+        Rise of a footprint across a gore above which the gore is cut along it, m.
     """
 
     seam_allowance: float
@@ -1417,6 +1419,7 @@ class DesignInputs:
     samples: int
     feed_holes: tuple[tuple[float, float, float], ...]
     seam_clearance: float
+    footprint_slant: float
 
 
 @dataclass
@@ -2565,8 +2568,11 @@ def _footprint_slant(band: _Band, phi_a: float, phi_b: float) -> float:
     return float(np.max(u0) - np.min(u0))
 
 
-def _pieces(skin: _Skin, primitive: RevolvedPrimitive) -> list[_Piece]:
-    """Every skin piece, tier by tier from the footprint up, round the axis in each."""
+def _pieces(
+    skin: _Skin, primitive: RevolvedPrimitive, slant: float = FOOTPRINT_SLANT
+) -> list[_Piece]:
+    """Every skin piece, tier by tier from the footprint up, round the axis in each; a
+    gore whose footprint or top rises more than ``slant`` (m) across it is cut along it."""
     seams = _seams(primitive)
     pairs = list(zip(seams[:-1], seams[1:], strict=True))
     out: list[_Piece] = []
@@ -2579,8 +2585,8 @@ def _pieces(skin: _Skin, primitive: RevolvedPrimitive) -> list[_Piece]:
             for a, b in pairs:
                 # A slanted bottom: a leaning shape's footprint, or a split that is not a
                 # circle; a slanted top: a moved cap or such a split (ADR-0070).
-                slanted = band.rise(float(a), float(b), upper=False) > FOOTPRINT_SLANT
-                top = band.to_top or band.rise(float(a), float(b), upper=True) > FOOTPRINT_SLANT
+                slanted = band.rise(float(a), float(b), upper=False) > slant
+                top = band.to_top or band.rise(float(a), float(b), upper=True) > slant
                 gores.append(
                     _ClippedGore(band, float(a), float(b), bottom=slanted, top=top)
                     if top or slanted
@@ -2972,6 +2978,7 @@ def design_primitive(
     samples: int = 720,
     feed_holes: Sequence[tuple[float, float, float]] = (),
     seam_clearance: float = FEED_HOLE_SEAM_CLEARANCE,
+    footprint_slant: float = FOOTPRINT_SLANT,
 ) -> PrimitiveDesign:
     """Place a primitive on the envelope and derive its attachment and cutting pattern.
 
@@ -2996,6 +3003,10 @@ def design_primitive(
         Least distance from a feed hole's finished edge to the finished seams of the
         envelope panel it is cut in, m (check *feed hole clear of seams*; see
         :func:`feed_hole_seam_clearance`).
+    footprint_slant : float
+        A revolved shape's gore whose footprint (or top) rises more than this across it
+        is developed along true parallels and cut along it, m (:data:`FOOTPRINT_SLANT`;
+        a scale model scales it, so its pieces are the full-size ones scaled).
 
     Returns
     -------
@@ -3016,6 +3027,7 @@ def design_primitive(
         int(samples),
         tuple((float(a), float(b), float(c)) for a, b, c in feed_holes),
         float(seam_clearance),
+        float(footprint_slant),
     )
     pl = primitive.placement
     if not 1 <= pl.gore <= surface.gore_count:
@@ -3049,7 +3061,7 @@ def design_primitive(
     g_centre = pl.gore - 0.5 + pl.across
     _check_splits(primitive, skin)
 
-    pieces = _pieces(skin, primitive)
+    pieces = _pieces(skin, primitive, footprint_slant)
     cut: list[CutPiece] = []
     for piece in pieces:
         finished, edges = _outline(piece)
@@ -3782,7 +3794,8 @@ class _SkinFactory:
         design, skin = self.design, self.design._skin
         prim = design.primitive
         assert not isinstance(prim, FreeformShape)  # a mesh skin has its own factory
-        pieces = _pieces(skin, prim)
+        inputs = design.inputs
+        pieces = _pieces(skin, prim, FOOTPRINT_SLANT if inputs is None else inputs.footprint_slant)
         bands = sorted({id(p.skin): p.skin for p in pieces}.values(), key=lambda b: b.tier)
         m = prim.pieces
         tiers = len(bands)

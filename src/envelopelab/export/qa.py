@@ -26,12 +26,34 @@
 * format 7 (ADR-0073): a scale-model piece split across sheets is on numbered tiles 1 to
   n, each naming its sheet (``%TILE`` comment), one sheet of the paper with its own
   calibration lines;
+* format 9 (ADR-0087): with a longest page (``max_page_length_mm``), every template page
+  on the roll or on a model's paper with only a width is no longer (a model page that
+  says in red that its piece is larger than the paper aside); a 1:1 piece split along
+  its length is on numbered pages 1 to n (``%TILE``), each with its own pair of
+  calibration lines, and its labels are checked against what each page prints (lines
+  drawn in a clipped window count only inside it);
 * format 6 (ADR-0066): a skin piece cut from another piece's template is that piece
   moved and turned (or turned over, as the index says) within the pack's tolerance,
   measured from both DXFs, and is on the same template file;
 * every sewn edge pair differs by its planned ease (``ease_mm``, 0 for edges cut to the
   same length) within its tolerance (default 3 mm), measured from the ``EDGE_*``
   polylines and, for a shape's footprint lines, the ``ATTACH`` polylines;
+* legible labels (ADR-0083, ADR-0084; template pages that record ``origin_mm``, and
+  nested sheets): every line of text, measured from the page stream with the font's
+  advance widths, is at least 8 pt, overlaps no other text, and either lies inside its
+  own piece's cut outline crossing no drawn line, or lies in its piece's label block
+  (``%LABELS``), where the cut and sewn lines run on over the text's white backing (the
+  footer: inside the page, crossing no line);
+* nested sheets (ADR-0082, when the index has ``nested``): every template is on exactly
+  one nested sheet or listed as not nested; every sheet is exactly as wide as the roll and
+  no longer than its limit; every sheet carries one calibration line each way for all its
+  pieces, each measuring what its label says, and no piece on it has one of its own
+  (ADR-0086); each piece carries its colour line; every piece's cut outline, read from
+  its DXF and turned and placed as the index says, lies on the sheet and keeps at least
+  the nesting gap from every other piece; a scale model's nested sheet of paper
+  (ADR-0085) is instead the paper, portrait or landscape (a width-only size: that wide,
+  within the limit), states the scale, and every piece and label block lies inside the
+  printer margin;
 * the documents: every PDF opens and has pages, the panel dimensions list every envelope
   panel with the index's cut count and fabric, and the 3D view is self-contained (no
   file or address outside the page) with a readable scene.
@@ -45,6 +67,7 @@ from __future__ import annotations
 import json
 import re
 import zlib
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -58,7 +81,9 @@ HEADER = re.compile(
     r"^(?P<piece>.+?) \| (?P<kind>.+?) \| cut (?P<cut>\d+) \| fabric (?P<fabric>.+?) \| "
     r"finished (?P<w>\d+) x (?P<h>\d+) mm$"
 )
-CAL_LABEL = re.compile(r"must measure (?P<len>\d+) mm at 1:1, ticks every (?P<tick>\d+) mm")
+CAL_LABEL = re.compile(
+    r"(?<!along: )must measure (?P<len>\d+) mm at 1:1, ticks every (?P<tick>\d+) mm"
+)
 SIZE_TOLERANCE_MM = 1.0  # header sizes are rounded to whole mm
 CAL_TOLERANCE_MM = 0.1
 
@@ -132,6 +157,7 @@ def _pdf_pages(path: Path) -> list[tuple[float, str]]:
         if b"/Type /Page " not in body:
             continue
         width = float(re.search(rb"/MediaBox \[0 0 ([\d.]+) [\d.]+\]", body).group(1))  # type: ignore[union-attr]
+        width *= _user_unit(body)
         content = int(re.search(rb"/Contents (\d+) 0 R", body).group(1))  # type: ignore[union-attr]
         raw = re.search(rb"stream\n(.*)\nendstream", objects[content], re.S).group(1)  # type: ignore[union-attr]
         pages.append((width, zlib.decompress(raw).decode("latin-1")))
@@ -199,6 +225,9 @@ def check_pack(out_dir: str | Path) -> list[QAFinding]:
     templates = index.get("templates", [])
     listed = {s["file"] for s in index["sheets"]} | ({index["pdf"]} if "pdf" in index else set())
     listed |= {d["file"] for d in documents} | {t["file"] for t in templates}
+    nested = index.get("nested")
+    if nested and nested.get("file"):
+        listed.add(nested["file"])
     own = index_path.relative_to(root).as_posix()
     present = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()} - {own}
     findings += [QAFinding(f, "index", "listed but missing") for f in sorted(listed - present)]
@@ -264,6 +293,7 @@ def check_pack(out_dir: str | Path) -> list[QAFinding]:
             )
 
     findings += _check_templates(root, index, present)
+    findings += _check_nested(root, index, present, dxfs)
     findings += _check_shared(index, dxfs)
     findings += _check_sewing(index, dxfs)
     pdf = root / index.get("pdf", "")
@@ -346,8 +376,16 @@ def _page_boxes(path: Path) -> list[tuple[float, float, str]]:
             continue
         raw = re.search(rb"stream\n(.*)\nendstream", objects[int(content.group(1))], re.S)
         text = zlib.decompress(raw.group(1)).decode("latin-1") if raw else ""
-        pages.append((float(box.group(1)), float(box.group(2)), text))
+        unit = _user_unit(body)
+        pages.append((float(box.group(1)) * unit, float(box.group(2)) * unit, text))
     return pages
+
+
+def _user_unit(page: bytes) -> float:
+    """A page object's user unit, in multiples of 1/72 in (1 when it sets none; ADR-0088):
+    its media box times this is its size in pt."""
+    m = re.search(rb"/UserUnit ([\d.]+)", page)
+    return 1.0 if m is None else float(m.group(1))
 
 
 CALV = re.compile(r"%CALV (\d+) (\d+)\n[^\n]*?([\d.]+) ([\d.]+) m ([\d.]+) ([\d.]+) l S")
@@ -490,6 +528,12 @@ def _check_templates(root: Path, index: dict[str, Any], present: set[str]) -> li
         return findings
     roll_pt = index["roll_width_mm"] / 1000.0 * PT_PER_M
     model = index.get("scale_model") or {}
+    # Format 9 (ADR-0087): the longest page on stock of any length (the roll, or a
+    # model's paper with only a width).
+    longest = index.get("max_page_length_mm")
+    if model and model.get("paper_height_mm") is not None:
+        longest = None
+    longest_pt = None if longest is None else float(longest) / 1000.0 * PT_PER_M
     drawn: set[str] = set()
     tiles: dict[str, list[int]] = {}
     by_sheet = {Path(e["file"]).stem: e for e in index["sheets"]}
@@ -533,11 +577,20 @@ def _check_templates(root: Path, index: dict[str, Any], present: set[str]) -> li
                         name, "page size", f"page {k}: {w:.0f} x {h:.0f} pt, roll {roll_pt:.0f} pt"
                     )
                 )
+            if longest_pt is not None and h > longest_pt + 1.0 and "LARGER THAN THE" not in content:
+                findings.append(
+                    QAFinding(
+                        name, "page size", f"page {k}: {h:.0f} pt long, longest {longest_pt:.0f} pt"
+                    )
+                )
             findings += _check_cal_pdf(name, k, content)
             findings += _check_cal_vertical(name, k, content)
             sheet_entry = by_sheet.get(str(entry["sheet"]))
             if sheet_entry is not None and "colours" in sheet_entry:
                 findings += _page_colours(sheet_entry, entry, content)
+            if "origin_mm" in entry:
+                own = _placed_outline(root, entry)
+                findings += _check_text(f"{name} page {k}", content, (w, h), [own])
     for sheet, got in tiles.items():
         if got != list(range(1, len(got) + 1)):
             findings.append(QAFinding(sheet, "template", f"sheets {got} are not 1 to {len(got)}"))
@@ -556,6 +609,366 @@ def _check_templates(root: Path, index: dict[str, Any], present: set[str]) -> li
     return findings
 
 
+#: Measuring tolerance of a nested piece's position and clearance, mm (the index rounds
+#: positions to 0.001 mm; the DXF outlines are the same vertices as the drawn ones).
+NEST_TOLERANCE_MM = 0.5
+
+
+def _check_nested(
+    root: Path, index: dict[str, Any], present: set[str], dxfs: dict[str, dict[str, Any]]
+) -> list[QAFinding]:
+    """Nested sheets (module docstring); none to check when the index has no ``nested``."""
+    from envelopelab.export.build_pack import CAD_DIR
+    from envelopelab.export.nesting import clearances
+    from envelopelab.export.templates import turn_points
+
+    nested = index.get("nested")
+    if not nested:
+        return []
+    findings: list[QAFinding] = []
+    name = nested.get("file") or "nested"
+    roll_mm = float(index["roll_width_mm"])
+    gap_mm = float(nested["gap_mm"])
+    limit_mm = float(nested["max_length_mm"])
+    seen: dict[str, int] = {}
+    for p in nested["pages"]:
+        for placed in p["placements"]:
+            seen[placed["template"]] = seen.get(placed["template"], 0) + 1
+    left = {n["template"] for n in nested["not_nested"]}
+    for t in index.get("templates", []):
+        times = seen.get(t["file"], 0)
+        if times + (t["file"] in left) != 1:
+            findings.append(
+                QAFinding(
+                    t["file"],
+                    "nesting",
+                    f"on {times} nested sheets, not nested: {t['file'] in left}",
+                )
+            )
+    known = {t["file"] for t in index.get("templates", [])}
+    findings += [
+        QAFinding(n, "nesting", "nested but not a template") for n in sorted(set(seen) - known)
+    ]
+    if not nested.get("file"):
+        if nested["pages"]:
+            findings.append(QAFinding(name, "nesting", "pages listed without a file"))
+        return findings
+    if nested["file"] not in present:
+        return findings
+    pages = _page_boxes(root / nested["file"])
+    if len(pages) != len(nested["pages"]):
+        findings.append(
+            QAFinding(name, "nesting", f"{len(pages)} pages, index lists {len(nested['pages'])}")
+        )
+    by_sheet = {Path(e["file"]).stem: e for e in index["sheets"]}
+    model = index.get("scale_model")
+    # On a scale model's paper (ADR-0085) every piece keeps inside the printer's margin.
+    inset = float(nested.get("margin_mm", 0.0)) if model else 0.0
+    for k, ((w, h, content), entry) in enumerate(zip(pages, nested["pages"], strict=False), 1):
+        across, along = w / PT_PER_M * 1000.0, h / PT_PER_M * 1000.0
+        # One pair of calibration lines per page, for all its pieces (ADR-0086).
+        pieces_text, _f, sheet_text = content.partition("%FOOTER")
+        findings += _check_cal_pdf(name, k, sheet_text)
+        findings += _check_cal_vertical(name, k, sheet_text)
+        if sheet_text.count("%CAL ") != 1 or sheet_text.count("%CALV ") != 1:
+            findings.append(
+                QAFinding(name, "calibration", f"sheet {k}: not one calibration line each way")
+            )
+        if "%CAL" in pieces_text:
+            findings.append(
+                QAFinding(name, "calibration", f"sheet {k}: a piece has its own calibration line")
+            )
+        if model:
+            findings += _nested_paper_size(name, k, across, along, entry, model, limit_mm)
+            if f"SCALE MODEL {model['scale']}" not in sheet_text:
+                findings.append(QAFinding(name, "scale", f"sheet {k}: does not state the scale"))
+        else:
+            if abs(across - roll_mm) > 1.0 or abs(float(entry["across_roll_mm"]) - roll_mm) > 1.0:
+                findings.append(
+                    QAFinding(
+                        name, "page size", f"sheet {k}: {across:.0f} mm across, roll {roll_mm:.0f}"
+                    )
+                )
+            if along > limit_mm + 1.0 or abs(along - float(entry["along_roll_mm"])) > 1.0:
+                findings.append(
+                    QAFinding(
+                        name, "page size", f"sheet {k}: {along:.0f} mm along, limit {limit_mm:.0f}"
+                    )
+                )
+        chunks = content.partition("%FOOTER")[0].split("%PLACE ")[1:]
+        if len(chunks) != len(entry["placements"]):
+            findings.append(
+                QAFinding(
+                    name,
+                    "nesting",
+                    f"sheet {k}: {len(chunks)} pieces drawn, index "
+                    f"lists {len(entry['placements'])}",
+                )
+            )
+        outlines = []
+        for chunk, placed in zip(chunks, entry["placements"], strict=False):
+            where = f"{name} sheet {k} ({placed['template']})"
+            if not chunk.startswith(f"{placed['template']} {placed['sheet']} "):
+                findings.append(QAFinding(where, "nesting", "drawn piece is not the one listed"))
+            band = LABELS.search(chunk)
+            if band is not None and inset:
+                bx = [float(band[i]) / PT_PER_M * 1000.0 for i in range(1, 5)]
+                if not _within(bx[:2], bx[2:], across, along, inset):
+                    findings.append(QAFinding(where, "nesting", "label block in the margin"))
+            sheet_entry = by_sheet.get(str(placed["sheet"]))
+            if sheet_entry is not None and "colours" in sheet_entry:
+                findings += _page_colours(sheet_entry, placed, chunk)
+            cut = dxfs.get(f"{CAD_DIR}/{placed['sheet']}.dxf", {}).get("cut")
+            if cut is None:
+                findings.append(QAFinding(where, "nesting", "no cut outline in its DXF"))
+                continue
+            ring = np.asarray(cut, dtype=np.float64)
+            if len(ring) > 1 and np.allclose(ring[0], ring[-1]):
+                ring = ring[:-1]
+            out = turn_points(ring, float(placed["turn_deg"])) + np.asarray(placed["origin_mm"])
+            lo, hi = out.min(axis=0), out.max(axis=0)
+            if not _within(lo, hi, across, along, inset):
+                where_off = "into the margin" if inset else "off the sheet"
+                findings.append(QAFinding(where, "nesting", f"piece runs {where_off}"))
+            outlines.append(out)
+        if len(outlines) == len(entry["placements"]):
+            findings += _check_text(
+                f"{name} sheet {k}", content, (w, h), [o / 1000.0 * PT_PER_M for o in outlines]
+            )
+        for i, j, gap in clearances([o / 1000.0 for o in outlines]):
+            if gap * 1000.0 < gap_mm - NEST_TOLERANCE_MM:
+                a = entry["placements"][i]["template"]
+                b = entry["placements"][j]["template"]
+                findings.append(
+                    QAFinding(
+                        f"{name} sheet {k}",
+                        "nesting",
+                        f"{a} and {b} are {gap * 1000:.1f} mm apart, gap {gap_mm:.0f} mm",
+                    )
+                )
+    return findings
+
+
+def _within(
+    lo: Sequence[float] | FloatArray,
+    hi: Sequence[float] | FloatArray,
+    across: float,
+    along: float,
+    inset: float,
+) -> bool:
+    """Whether the box ``lo``-``hi`` (mm) lies on a sheet ``across`` x ``along`` mm,
+    ``inset`` mm in from every edge (within :data:`NEST_TOLERANCE_MM`)."""
+    tol = NEST_TOLERANCE_MM
+    return bool(
+        lo[0] >= inset - tol
+        and lo[1] >= inset - tol
+        and hi[0] <= across - inset + tol
+        and hi[1] <= along - inset + tol
+    )
+
+
+def _nested_paper_size(
+    name: str,
+    k: int,
+    across: float,
+    along: float,
+    entry: dict[str, Any],
+    model: dict[str, Any],
+    limit_mm: float,
+) -> list[QAFinding]:
+    """A scale model's nested sheet (mm) is one sheet of its paper, portrait or landscape;
+    with only a width set, exactly that wide and no longer than the nesting limit."""
+    pw, ph = float(model["paper_width_mm"]), model.get("paper_height_mm")
+    if ph is None:
+        ok = abs(across - pw) <= 1.0 and along <= limit_mm + 1.0
+    else:
+        ph = float(ph)
+        ok = (abs(across - pw) <= 1.0 and abs(along - ph) <= 1.0) or (
+            abs(across - ph) <= 1.0 and abs(along - pw) <= 1.0
+        )
+    listed = (float(entry.get("page_width_mm", -1e9)), float(entry.get("page_height_mm", -1e9)))
+    if not ok or abs(listed[0] - across) > 1.0 or abs(listed[1] - along) > 1.0:
+        paper = f"{pw:.0f} x {'any' if ph is None else f'{ph:.0f}'}"
+        return [
+            QAFinding(
+                name, "page size", f"sheet {k}: {across:.0f} x {along:.0f} mm, paper {paper} mm"
+            )
+        ]
+    return []
+
+
+#: A line of text in a page stream (as :class:`envelopelab.report.pdf.PdfCanvas` writes it).
+TEXT_OP = re.compile(
+    r"BT [\d.]+ [\d.]+ [\d.]+ rg /F(\d) (-?[\d.]+) Tf (-?[\d.]+) (-?[\d.]+) Td "
+    r"\(((?:\\.|[^\\)])*)\) Tj ET"
+)
+#: A stroked or filled path: a move and its line segments, closed by ``h`` or not.
+PATH_OP = re.compile(r"(-?[\d.]+) (-?[\d.]+) m((?: -?[\d.]+ -?[\d.]+ l)+)( h)?")
+LABELS = re.compile(r"%LABELS (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) (-?[\d.]+)")
+#: Measuring slack of a text box, pt (positions are written to 0.01 pt).
+TEXT_SLACK = 0.25
+
+
+def _placed_outline(root: Path, entry: dict[str, Any]) -> FloatArray | None:
+    """A template page's piece outline on its page, pt (None: no DXF to read)."""
+    from envelopelab.export.templates import turn_points
+
+    path = root / CAD_DIR / f"{entry['sheet']}.dxf"
+    if not path.is_file():
+        return None
+    cut = _read_dxf(path)["cut"]
+    if cut is None:
+        return None
+    ring = np.asarray(cut, dtype=np.float64)
+    if len(ring) > 1 and np.allclose(ring[0], ring[-1]):
+        ring = ring[:-1]
+    out: FloatArray = (
+        (turn_points(ring, float(entry["turn_deg"])) + np.asarray(entry["origin_mm"]))
+        / 1000.0
+        * PT_PER_M
+    )
+    return out
+
+
+def _text_items(content: str) -> list[tuple[tuple[float, float, float, float], float, str]]:
+    """Every line of text in a page stream: its box (pt), size (pt) and text."""
+    from envelopelab.export.page_layout import text_box
+
+    out = []
+    for m in TEXT_OP.finditer(content):
+        text = re.sub(r"\\(.)", r"\1", m[5])
+        size = float(m[2])
+        out.append((text_box(float(m[3]), float(m[4]), text, size, m[1] == "2"), size, text))
+    return out
+
+
+#: A clipped window of a page stream (:meth:`envelopelab.report.pdf.PdfCanvas.begin_window`):
+#: its rectangle (x, y, width, height) and the shift of what is drawn in it, pt.
+WINDOW = re.compile(
+    r"q (-?[\d.]+) (-?[\d.]+) ([\d.]+) ([\d.]+) re W n 1 0 0 1 (-?[\d.]+) (-?[\d.]+) cm\n"
+    r"(.*?)\nQ(?:\n|$)",
+    re.S,
+)
+#: No clip: the whole plane.
+_NO_CLIP = (-np.inf, -np.inf, np.inf, np.inf)
+
+
+def _stroke_segments(content: str) -> tuple[FloatArray, FloatArray]:
+    """Every line segment drawn in a page stream, shape (n, 2, 2), pt, and the rectangle
+    each is clipped to, shape (n, 4) (x0, y0, x1, y1; infinite when it is not): a page of
+    a piece split along its length (ADR-0087) draws the whole piece clipped to the part
+    it prints."""
+    segs: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    clips: list[tuple[float, float, float, float]] = []
+
+    def add(text: str, clip: tuple[float, float, float, float], dx: float, dy: float) -> None:
+        for m in PATH_OP.finditer(text):
+            pts = [(float(m[1]) + dx, float(m[2]) + dy)]
+            nums = [float(v) for v in m[3].replace(" l", "").split()]
+            pts += [(x + dx, y + dy) for x, y in zip(nums[0::2], nums[1::2], strict=True)]
+            if m[4]:
+                pts.append(pts[0])
+            for a, b in zip(pts[:-1], pts[1:], strict=True):
+                segs.append((a, b))
+                clips.append(clip)
+
+    end = 0
+    for w in WINDOW.finditer(content):
+        add(content[end : w.start()], _NO_CLIP, 0.0, 0.0)
+        x, y, width, height = (float(w[k]) for k in range(1, 5))
+        add(w[7], (x, y, x + width, y + height), float(w[5]), float(w[6]))
+        end = w.end()
+    add(content[end:], _NO_CLIP, 0.0, 0.0)
+    out: FloatArray = np.asarray(segs, dtype=np.float64).reshape(-1, 2, 2)
+    box: FloatArray = np.asarray(clips, dtype=np.float64).reshape(-1, 4)
+    return out, box
+
+
+def _by_clip(segs: FloatArray, clips: FloatArray) -> list[tuple[FloatArray, FloatArray]]:
+    """The segments grouped by the rectangle they are clipped to: (rectangle, segments)."""
+    return [(clip, segs[np.all(clips == clip, axis=1)]) for clip in np.unique(clips, axis=0)]
+
+
+def _hits(groups: Sequence[tuple[FloatArray, FloatArray]], box: tuple[float, ...]) -> bool:
+    """Whether a segment passes through ``box`` (pt) within the window it is clipped to
+    (``groups``: :func:`_by_clip`)."""
+    from envelopelab.export.page_layout import segments_hit_box
+
+    for clip, segs in groups:
+        inner = (
+            max(box[0], float(clip[0])),
+            max(box[1], float(clip[1])),
+            min(box[2], float(clip[2])),
+            min(box[3], float(clip[3])),
+        )
+        if inner[0] >= inner[2] or inner[1] >= inner[3]:
+            continue
+        if segments_hit_box(segs, inner).any():
+            return True
+    return False
+
+
+def _check_text(
+    where: str,
+    content: str,
+    size: tuple[float, float],
+    outlines: Sequence[FloatArray | None],
+) -> list[QAFinding]:
+    """The legibility of every label on one page (module docstring): ``outlines`` are the
+    pieces' cut outlines on the page (pt), in the order the stream draws them (after each
+    ``%PLACE``, or the page's one piece)."""
+    from envelopelab.export.nesting import _inside
+    from envelopelab.export.page_layout import MIN_TEXT_PT, boxes_overlap
+
+    findings: list[QAFinding] = []
+    body, _sep, footer = content.partition("%FOOTER")
+    chunks = body.split("%PLACE ")
+    chunks = chunks[1:] if len(chunks) > 1 else chunks
+    items: list[tuple[tuple[float, float, float, float], float, str, int | None]] = []
+    bands: list[tuple[float, float, float, float] | None] = []
+    for k, chunk in enumerate(chunks):
+        m = LABELS.search(chunk)
+        bands.append(None if m is None else (float(m[1]), float(m[2]), float(m[3]), float(m[4])))
+        items += [(b, sz, t, k) for b, sz, t in _text_items(chunk)]
+    items += [(b, sz, t, None) for b, sz, t in _text_items(footer)]
+    groups = _by_clip(*_stroke_segments(content))
+    e = TEXT_SLACK
+    boxes = [(b[0] + e, b[1] + e, b[2] - e, b[3] - e) for b, _s, _t, _k in items]
+    for n, ((_b, sz, text, owner), box) in enumerate(zip(items, boxes, strict=True)):
+        label = f"{where}: {text[:40]!r}"
+        if sz < MIN_TEXT_PT - 0.01:
+            findings.append(QAFinding(label, "text", f"{sz:.1f} pt, below {MIN_TEXT_PT:g} pt"))
+        hit = next(
+            (other for other in range(n + 1, len(items)) if boxes_overlap(box, boxes[other])), None
+        )
+        if hit is not None:
+            findings.append(QAFinding(label, "text", f"overlaps {items[hit][2][:40]!r}"))
+        band = None if owner is None else bands[owner]
+        in_band = band is not None and (
+            band[0] - e <= box[0]
+            and box[2] <= band[2] + e
+            and band[1] - e <= box[1]
+            and box[3] <= band[3] + e
+        )
+        # In a label block the cut and sewn lines run on over the text's white backing.
+        if not in_band and _hits(groups, box):
+            findings.append(QAFinding(label, "text", "crosses a drawn line"))
+        if owner is None or owner >= len(outlines):
+            if box[0] < 0 or box[1] < 0 or box[2] > size[0] or box[3] > size[1]:
+                findings.append(QAFinding(label, "text", "runs off the page"))
+            continue
+        poly = outlines[owner]
+        if poly is None:
+            # No DXF of this outline in the pack (a half-gore row's whole panel under its
+            # markings): the size, overlap and line checks above still apply.
+            continue
+        corners = [(box[0], box[1]), (box[2], box[1]), (box[0], box[3]), (box[2], box[3])]
+        in_piece = all(_inside(np.array(c), poly) for c in corners)
+        if not (in_band or in_piece):
+            findings.append(QAFinding(label, "text", "outside its piece's cut outline"))
+    return findings
+
+
 #: Pack formats whose template pages are drawn in the roll's frame (ADR-0042): the page
 #: width runs across the roll.
 ROLL_FRAME_FORMATS = (
@@ -564,6 +977,7 @@ ROLL_FRAME_FORMATS = (
     "envelopelab-build-pack/6",
     "envelopelab-build-pack/7",
     "envelopelab-build-pack/8",
+    "envelopelab-build-pack/9",
 )
 #: Pack formats with every template in the print folder (ADR-0064).
 PRINT_FOLDER_FORMATS = (
@@ -571,6 +985,7 @@ PRINT_FOLDER_FORMATS = (
     "envelopelab-build-pack/6",
     "envelopelab-build-pack/7",
     "envelopelab-build-pack/8",
+    "envelopelab-build-pack/9",
 )
 
 

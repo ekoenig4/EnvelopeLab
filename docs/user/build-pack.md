@@ -25,11 +25,51 @@ panel); the pack format is described in [Build pack](../formats/build-pack.md).
   The dialog starts from the **Print roll width** in **Preferences**; with that width
   the Special shapes panel and **Validation / Warnings** already warn about every panel
   larger than the roll before you export.
+  Beside it, **longest page** (0.2 m to 100 m, default 5 m) is the longest page your
+  roll printer or print shop takes, along the roll. No page is longer; nested sheets
+  are up to that long; a longer piece is printed on several pages along its length
+  (see *Long pieces* below). It starts from **Print roll longest page** in
+  **Preferences**. Pages longer than 5.08 m (200 in) use the PDF 1.6 page unit
+  (*UserUnit*): print them from a reader that honours it, such as Adobe Acrobat. Some
+  viewers ignore it and show such a page several times too short, so the export says
+  when a pack has such pages; measure the calibration lines before cutting.
+* **Printing - Nest pieces on shared sheets** (off by default; remembered): also
+  writes `<name>-nested-roll.pdf`, every 1:1 template nested several to a page across the
+  full roll width, so far fewer sheets need printing (see *Nested roll sheets* below). The
+  one-page-per-piece templates are still written. For a scale model the pieces are
+  nested on sheets of its paper instead (see *Nesting a scale model* below).
 * **Include**: the documents (all ticked by default). The cutting sheets are always
   written.
 
 The pack is not written while a special shape is being placed or cannot be placed, so
 it never leaves a shape out without saying so.
+
+While the pack is written, a progress window says what is being written (each piece's
+template, the nesting, each document). **Cancel** stops the export at its next step; the
+files already written stay in the folder, but without `cad/index.json` the pack is
+incomplete: export it again.
+
+When the pack is written, a message (and the status bar) says what it takes to print:
+
+* the pages (or sheets of paper) of the templates in `print/`, how many pieces they hold
+  and, for a scale model, how many pieces are split across several sheets;
+* with nesting, the nested file and where it is: in the **pack folder**, next to `print/`,
+  not inside it; how many pieces it holds on how many pages; which pieces could not be
+  nested and why; and what printing takes with nesting against without, with the
+  saving.
+
+On the roll (full size) and on a scale model's *Maximum width only* paper, every page is
+as long as it needs to be, so the message gives the **length** of roll or paper as well
+as the pages, and the saving in length: four nested pages up to 5 m long are not four
+sheets. For example, a 1:3 model on 1067 mm wide paper reads *With nesting: 4 pages,
+19.4 m of paper in all, instead of 49 pages, 38.8 m - saves 19.4 m of paper (45 fewer
+pages)*. On a fixed paper size (Letter, A4, custom width x height) every page is one
+sheet, and the message counts sheets.
+
+For example, a 1:3 model of a 2,600 m³ special shape on US Letter takes 410 sheets: 48 of
+its 49 pieces are larger than a sheet and are split across several. Those cannot share a
+sheet, so nesting saves nothing, and the message suggests a larger paper or a smaller
+scale.
 
 ## Scale models on paper
 
@@ -55,8 +95,9 @@ fit.
   top of each other and tape it, then cut the piece out.
 * **Paper**: US Letter (8.5 x 11 in), US Legal, Tabloid (11 x 17 in), A4, A3,
   **Custom width x height** (type both under *Print size*), or **Maximum width only**
-  (type the width: for a roll or a strip, each page is that wide and as long as its
-  piece).
+  (for a roll or a strip: type the width and the **longest page** under *Print size*,
+  default 5000 mm, up to 100 000 mm; each page is that wide and as long as its piece,
+  up to the longest page; a longer piece is printed on several pages along its length).
 * **Margin**: the blank border your printer needs on every side (default 12.7 mm,
   0.5 in).
 * **Seam allowance**: ticked (*Set at model size*, the default), every piece gets the
@@ -64,6 +105,27 @@ fit.
   allowance is scaled with the piece (an exact 1:n copy, often only a millimetre or two).
 * **Model**: the model's volume, height and widest diameter at the scale set (the volume
   is the full-size volume / n³), updated as you change the scale.
+
+**Nesting a scale model.** Tick *Nest pieces on shared sheets* as well to fit several
+small pieces on each sheet of your paper: the pack also writes
+`<name> model 1-n-nested-paper.pdf` (for example `generic-model-1-20-nested-paper.pdf`).
+Print it **instead of** the `print/` folder, then print from `print/` only the pieces
+the cover index lists as not nested (those too large to share a sheet).
+
+* Every page is a sheet of your paper, set portrait or landscape (whichever needs fewer
+  sheets). With *Maximum width only*, the page is that wide and no longer than the
+  paper's longest page.
+* Every piece, label and line stays inside your margin, and the pieces are at least
+  10 mm apart.
+* Each sheet has **one pair of calibration lines** for all its pieces: along the bottom,
+  and up the left side. Measure both before you cut anything out: once the pieces are cut
+  apart they have no calibration lines of their own.
+* The footer names the sheet, the scale and the paper.
+
+For example, a 2,000 m³ sample with two shapes at 1:20 on US Letter prints 10 small
+pieces on 4 sheets instead of 10. Only pieces that fit on one sheet can be nested: a
+piece split across several sheets (*Large pieces*) prints from `print/`, so at a large
+scale on small paper nesting may save nothing (the message after the export says so).
 
 The pack holds the same files as the full-size pack, named `<design> model 1-n` (for
 example `generic-model-1-20-panel-A.pdf`), with every document you tick: the build-pack
@@ -100,6 +162,7 @@ model says nothing about the full-size envelope's strength
 | `<name>-<shape>-3d.html` | Each special shape in 3D, designed and inflated, with its simulation's metrics |
 | `print/<name>-<shape>-G1.pdf`, … | Cutting each special shape: one PDF per distinct skin piece, the whole piece at 1:1. Identical pieces share one (below) |
 | `print/<name>-parachute-panel.pdf`, `print/<name>-parachute-centre.pdf` | Cutting the parachute |
+| `<name>-nested-roll.pdf` | Only with *Nest pieces on shared sheets*: the same 1:1 templates nested several to a roll-wide page, to print fewer sheets. Print it **instead of** the `print/` folder (it is kept out of that folder so the pieces are not printed twice) |
 | `<name>-panels.dxf`, `<name>-panel-templates.dxf`, `<name>-appendage-patterns.dxf` (+ PNG previews) | CAD: the whole envelope developed with its features, the panels on a grid, and the appendage and parachute pieces, in mm |
 | `cad/` | One DXF per piece (mm) and `index.json`, for CAD programs and the automatic checks |
 | `<name>-layout-diagram.html` | The whole envelope as a gore x row grid in its fabric colours, with every feature located |
@@ -128,6 +191,30 @@ panel PDF says under its header how many to cut in each colour and for which gor
 swatch per colour), and every special
 shape's skin piece names its colour. The DXFs carry the same line under their header and
 `cad/index.json` lists the colours of every sheet. The 3D view shows the colours.
+
+**Long pieces.** A piece longer than the roll's longest page is printed on consecutive pages
+of its PDF in `print/`, page 1 at the piece's foot. Each page says `<piece> - PAGE k OF n
+ALONG THE PIECE` in its footer and has its own pair of calibration lines (across, above
+the footer, and up the left margin): measure them on every page. Neighbouring pages
+overlap by 10 mm, with a dashed join line and crosses across the overlap. Trim one page
+on the dashed line, lay it on the next so the crosses match, and tape. Page breaks are
+placed between labels, so no label is cut in half. On a scale model's *Maximum width
+only* paper the pieces are split the same way at the paper's longest page (sheet k of
+n).
+
+**Nested roll sheets.** With *Nest pieces on shared sheets* ticked, print
+`<name>-nested-roll.pdf` **instead of** the PDFs in `print/`. Every page is
+exactly the width of your roll and up to its longest page (default 5 m); it holds several templates at 1:1,
+each with its own header, marks, colours and UP / warp arrow, at least 10 mm apart.
+Each page has **one pair of calibration lines** for all its pieces: along the bottom,
+above the footer, and up the left side. Measure both before you cut anything out: once
+the pieces are cut apart they have no calibration lines of their own. Tapered pieces are often laid head to tail (a half turn against their
+neighbour) and any piece may be turned a quarter: lay each template on the cloth by its
+own warp arrow, never by the page. Cut the paper templates apart on their cut lines. A
+piece wider than the roll at any turn cannot share a sheet: print it from its own PDF.
+The cover index says how many pieces were nested, on how many sheets, the roll they use
+against one page each, and how many must be printed from their own PDF;
+`cad/index.json` lists them by name under `nested.not_nested`.
 
 **Identical pieces share a template.** Special-shape skin pieces that are the same shape
 within 1 mm are printed once: a **mirrored appendage** is cut from its twin's templates
@@ -182,6 +269,16 @@ each frame, and the pack's check repeats the verification from the pattern files
 **Before cutting**, print every 1:1 file at 100 % (never *fit to page*) and measure both
 calibration lines on every page (across and along): each must measure what its label
 says. Solid = cut, dotted = sew (finished), red = feature marks, blue = finished sizes.
+
+**Labels.** Every label sits inside its piece where it can, clear of every line and of
+every other label, and is at least 8 pt (about 3 mm) tall. A mark's number that had to
+move away from its mark is joined to it by a thin line. When a piece is too small or too
+oddly shaped for its text, the header, notes and title (and a calibration line or the
+warp arrow if those don't fit either) are printed together in one small block that may
+hang over the cut line. Its text has a white backing, and the cut and sew lines are drawn
+through it, so cut straight on along the line. A red *CHECK THE DESIGN: match mark N
+falls off this piece* means the design puts that mark outside the piece: check the shape
+before cutting.
 
 ## The 3D view page
 

@@ -1,6 +1,6 @@
 # ADR-0073: Scale-model pieces split across sheets
 
-- Status: Accepted
+- Status: Accepted; on paper with only a width, pieces are also split along their length, superseded in part by ADR-0087
 - Date: 2026-11-29
 
 ## Context

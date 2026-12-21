@@ -466,3 +466,84 @@ def test_model_summary_is_geometrically_similar() -> None:
 
     s = model_summary(2000.0, 17.0, 16.0, ScaleModel(20.0))
     assert (s.volume, s.height, s.max_diameter) == pytest.approx((0.25, 0.85, 0.8))
+
+
+def test_sewing_directions_of_small_pieces_stay_on_the_piece() -> None:
+    """A skin piece's sewing directions sit a little inside the edge they name: never
+    across a small (scale-model) piece and off its far side."""
+    from envelopelab.export.nesting import _inside
+
+    model = ScaleModel(20.0)
+    surface = EnvelopeSurface.from_design(DESIGN)
+    tube = design_primitive(Tube("tube", Placement(7, 10.0, lean_deg=20), 0.8, 0.3, 2.0), surface)
+    scaled = scale_inputs(DESIGN, [tube], None, [], model)
+    sheets = pack_sheets(scaled.design, scaled.primitives)[0]
+    skins = [s for s in sheets if s.kind == "skin piece" and s.texts]
+    assert skins
+    for sheet in skins:
+        for x, y, text in sheet.texts:
+            assert _inside(np.array([x, y]), sheet.finished), (sheet.name, text)
+
+
+@pytest.mark.parametrize("denominator", [5.0, 20.0])
+def test_a_scaled_shape_is_cut_from_the_full_size_pieces_scaled(denominator: float) -> None:
+    """A special shape designed again at model size is the full-size one scaled (its
+    developed pieces geometrically similar): no length threshold of the design switches
+    method between the two sizes (the bulb's footprint rises a few mm across a gore at
+    full size, a fraction of a mm at 1:20)."""
+    from envelopelab.export.scale_model import scale_primitive_design
+
+    model = ScaleModel(denominator)
+    surface = EnvelopeSurface.from_design(DESIGN)
+    bulb = Revolved("bulb", Placement(10, 11.0), ((0.4, 0.0), (0.7, 0.5), (0.0, 1.2)))
+    full = design_primitive(bulb, surface)
+    small_surface = EnvelopeSurface.from_design(scale_design(DESIGN, model))
+    small = scale_primitive_design(full, small_surface, model)
+    assert len(small.pieces) == len(full.pieces)
+    k = model.factor
+    for a, b in zip(full.pieces, small.pieces, strict=True):
+        height = float(np.ptp(a.finished[:, 1])) * k
+        assert np.abs(a.finished * k - b.finished).max() <= 1e-4 * height, a.label
+
+
+def test_a_models_marks_are_the_full_size_marks_scaled(tmp_path: Path) -> None:
+    """A scale model's tick marks, sewing directions and match marks are the full-size
+    sheet's scaled, not drawn at their full-size distances (a 40 mm tick spacing or an
+    80 mm text inset on a piece a few cm across)."""
+    from ezdxf.filemanagement import readfile
+
+    from envelopelab.export.build_pack import write_dxf
+
+    model = ScaleModel(20.0)
+    surface = EnvelopeSurface.from_design(DESIGN)
+    prims = [
+        design_primitive(Dome("dome", Placement(3, 12.0, across=0.5), 1.0, 1.2, 16), surface),
+        design_primitive(Tube("tube", Placement(7, 10.0, lean_deg=20), 0.8, 0.3, 2.0), surface),
+        design_primitive(
+            Revolved("bulb", Placement(10, 11.0), ((0.4, 0.0), (0.7, 0.5), (0.0, 1.2))), surface
+        ),
+    ]
+    full, *_ = pack_sheets(DESIGN, prims)
+    scaled = scale_inputs(DESIGN, prims, None, [], model)
+    small, *_ = pack_sheets(scaled.design, scaled.primitives, mark_scale=model.mark_scale)
+    k = model.factor
+    want = {s.name: scale_sheet(s, k) for s in full}
+    got = {s.name: s for s in small}
+    assert set(want) == set(got)
+    for name, a in want.items():
+        b = got[name]
+        assert b.mark_scale == pytest.approx(k), name
+        assert len(a.ticks) == len(b.ticks), name
+        for x, y in zip(a.ticks, b.ticks, strict=True):
+            np.testing.assert_allclose(y, x, atol=1e-6, err_msg=name)
+        for field in ("texts", "marks"):
+            pairs = zip(getattr(a, field), getattr(b, field), strict=True)
+            for (xa, ya, ta), (xb, yb, tb) in pairs:
+                assert ta == tb and math.hypot(xa - xb, ya - yb) < 1e-6, (name, ta)
+    # The DXF's annotations shrink with the piece: a match mark's cross and text.
+    sheet = next(s for s in small if s.marks)
+    doc = readfile(write_dxf(sheet, tmp_path / "piece.dxf"))
+    cross = next(e for e in doc.modelspace().query("LINE[layer=='MARKS']"))
+    assert (cross.dxf.end - cross.dxf.start).magnitude == pytest.approx(20.0 * k)
+    text = next(e for e in doc.modelspace().query("TEXT[layer=='MARKS']"))
+    assert text.dxf.height == pytest.approx(25.0 * k)

@@ -96,16 +96,29 @@ class Drawing:
             q = (pts - lo) * scale + pad
             if closed:
                 q = np.vstack((q, q[:1]))
-            for a, b in zip(q[:-1], q[1:], strict=True):
-                _line(img, a, b, colour)
+            _polyline(img, q, colour)
         return write_png(path, img)
 
 
-def _line(img: np.ndarray, a: FloatArray, b: FloatArray, colour: tuple[int, int, int]) -> None:
+def _polyline(img: np.ndarray, q: FloatArray, colour: tuple[int, int, int]) -> None:
+    """Every segment of the polyline ``q`` (pixels, x right and y up) drawn in ``colour``
+    on ``img``, all at once: each segment sampled at one point per pixel along its longer
+    axis (``np.linspace``'s arithmetic, so the pixels are those of a segment-by-segment
+    loop) and rounded to the nearest pixel; points off the image are skipped."""
+    if len(q) < 2:
+        return
+    a, b = q[:-1], q[1:]
+    n = np.maximum(np.abs(b[:, 0] - a[:, 0]), np.abs(b[:, 1] - a[:, 1])).astype(int) + 1
+    seg = np.repeat(np.arange(len(n)), n)
+    first = np.cumsum(n) - n
+    i = np.arange(len(seg)) - first[seg]
+    div = np.maximum(n - 1, 1)[seg]
+    pts = i[:, None] * ((b - a)[seg] / div[:, None]) + a[seg]
+    last = (first + n - 1)[n > 1]
+    pts[last] = b[n > 1]
+    xs = np.rint(pts[:, 0]).astype(int)
+    ys = np.rint(pts[:, 1]).astype(int)
     h, w = img.shape[:2]
-    n = int(max(abs(b[0] - a[0]), abs(b[1] - a[1]))) + 1
-    xs = np.rint(np.linspace(a[0], b[0], n)).astype(int)
-    ys = np.rint(np.linspace(a[1], b[1], n)).astype(int)
     keep = (xs >= 0) & (xs < w) & (ys >= 0) & (ys < h)
     img[h - 1 - ys[keep], xs[keep]] = colour
 
@@ -135,10 +148,11 @@ def _add_sheet(d: Drawing, sheet: Sheet, dx: float, dy: float, marks: bool = Tru
     d.polyline("CUT", sheet.cut * MM + off, True)
     d.polyline("SEW", sheet.finished * MM + off, True)
     if marks:
+        arm = 10.0 * sheet.mark_scale  # mm: full size times the sheet's mark scale
         for x, y, _t in sheet.marks:
             c = np.array([x, y]) * MM + off
-            d.polyline("MARKS", np.array([c - (10, 0), c + (10, 0)]))
-            d.polyline("MARKS", np.array([c - (0, 10), c + (0, 10)]))
+            d.polyline("MARKS", np.array([c - (arm, 0), c + (arm, 0)]))
+            d.polyline("MARKS", np.array([c - (0, arm), c + (0, arm)]))
 
 
 def development(ctx: PackContext) -> Drawing:
@@ -148,6 +162,7 @@ def development(ctx: PackContext) -> Drawing:
     if not rows:
         return d
     widest = max(float(np.ptp(s.finished[:, 0])) for s in rows) * MM
+    ms = rows[0].mark_scale  # annotation sizes (mm) shrink with a scale model's pieces
     marks: dict[tuple[int, str], list[Sheet]] = {}
     for s in ctx.sheets:
         if s.kind == "marking":
@@ -170,9 +185,11 @@ def development(ctx: PackContext) -> Drawing:
                     ring = np.column_stack((cx + r * np.cos(t), cy + r * np.sin(t))) * MM + off
                     d.polyline("FEATURE", ring, True)
             if g == 1:
-                d.text("LABEL", x0 - widest * 0.7, y + s.finished_size[1] * MM / 2, 120, letter)
+                d.text(
+                    "LABEL", x0 - widest * 0.7, y + s.finished_size[1] * MM / 2, 120 * ms, letter
+                )
             y += s.finished_size[1] * MM
-        d.text("LABEL", x0 - 60, -300, 160, str(g))
+        d.text("LABEL", x0 - 60 * ms, -300 * ms, 160 * ms, str(g))
     return d
 
 
@@ -190,7 +207,8 @@ def templates_grid(sheets: Sequence[Sheet], columns: int = 6) -> Drawing:
         dy = -row * cell_h - lo[1]
         _add_sheet(d, s, dx, dy)
         label = f"{s.piece.upper()}  CUT {s.cut_count}"
-        d.text("LABEL", col * cell_w, -row * cell_h - 150, 90, label)
+        ms = s.mark_scale
+        d.text("LABEL", col * cell_w, -row * cell_h - 150 * ms, 90 * ms, label)
     return d
 
 

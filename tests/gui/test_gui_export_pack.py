@@ -129,6 +129,72 @@ def test_each_special_shape_gets_its_own_3d_page(gore_window: MainWindow, tmp_pa
     assert (tmp_path / "pack" / f"{stem}-assembly-Dome.pdf").is_file()
 
 
+def test_export_dialog_nests_on_request(
+    gore_window: MainWindow, qtbot: QtBot, tmp_path: Path
+) -> None:
+    from envelopelab.export.nesting import NestSettings
+    from envelopelab.export.templates import nested_file_name
+    from envelopelab_app.export_dialog import ExportPackDialog
+
+    dialog = ExportPackDialog(gore_window, "/tmp/pack")
+    qtbot.addWidget(dialog)
+    assert dialog.nest() is None  # off unless asked for
+    dialog.nest_box.setChecked(True)
+    assert dialog.nest() == NestSettings()
+    assert ExportPackDialog(gore_window, "/tmp/pack", nest=True).nest() is not None
+    design = gore_window.controller.design
+    assert design is not None
+    index = gore_window.export_build_pack(tmp_path / "pack", frozenset(), nest=NestSettings())
+    assert index is not None and check_pack(tmp_path / "pack") == []
+    nested = (tmp_path / "pack" / nested_file_name(design.meta.name)).is_file()
+    import json
+
+    record = json.loads(index.read_text(encoding="utf-8"))["nested"]
+    assert nested == bool(record["pages"])
+    # The longest page belongs to the roll (ADR-0087), set beside its width, and to a
+    # print size with only a width; the nesting has no length of its own.
+    assert dialog.roll_length.isEnabled() and dialog.roll_max_length() == pytest.approx(5.0)
+    dialog.roll_length.setValue(2.5)
+    assert dialog.roll_max_length() == pytest.approx(2.5)
+    dialog.model_box.setChecked(True)
+    assert not dialog.roll_length.isEnabled()
+    assert dialog.nest_box.isEnabled() and dialog.nest() == NestSettings()
+    model = dialog.scale_model()
+    assert model is not None and model.paper.max_length is None  # US Letter
+    assert dialog.print_length.isHidden()
+    dialog.paper.setCurrentIndex(dialog.paper.findData("width"))
+    assert not dialog.print_length.isHidden() and dialog.print_height.isHidden()
+    dialog.print_length.setValue(1500.0)
+    model = dialog.scale_model()
+    assert model is not None and model.paper.max_length == pytest.approx(1.5)
+    assert dialog.model_state()["print_length_mm"] == pytest.approx(1500.0)
+    dialog.nest_box.setChecked(False)
+    assert dialog.nest() is None
+
+
+def test_preferences_hold_the_roll_longest_page(qtbot: QtBot) -> None:
+    from envelopelab_app.dialogs import PreferencesDialog
+    from envelopelab_app.settings import Preferences
+
+    dialog = PreferencesDialog(Preferences(print_roll_length=3.0))
+    qtbot.addWidget(dialog)
+    assert dialog.result_preferences().print_roll_length == pytest.approx(3.0)
+    dialog.print_roll_length.setValue(2.0)
+    assert dialog.result_preferences().print_roll_length == pytest.approx(2.0)
+
+
+def test_the_longest_page_splits_long_pieces(gore_window: MainWindow, tmp_path: Path) -> None:
+    import json
+
+    index = gore_window.export_build_pack(tmp_path / "pack", frozenset(), roll_length=1.0)
+    assert index is not None and check_pack(tmp_path / "pack") == []
+    record = json.loads(index.read_text(encoding="utf-8"))
+    assert record["max_page_length_mm"] == pytest.approx(1000.0)
+    pages = [p for t in record["templates"] for p in t["pages"]]
+    assert all(p["along_roll_mm"] <= 1000.1 for p in pages)
+    assert any(p.get("tiles", 1) > 1 for p in pages)
+
+
 def test_scale_model_dialog_fits_the_paper(gore_window: MainWindow, qtbot: QtBot) -> None:
     from envelopelab.export.scale_model import (
         ScaleModel,
@@ -202,14 +268,22 @@ def test_scale_model_dialog_fits_the_paper(gore_window: MainWindow, qtbot: QtBot
 def test_export_scale_model_writes_every_document(gore_window: MainWindow, tmp_path: Path) -> None:
     import json
 
+    from envelopelab.export.nesting import NestSettings
     from envelopelab.export.scale_model import PAPER_SIZES, ScaleModel
 
     model = ScaleModel(40.0, PAPER_SIZES["letter"], seam_allowance=0.005)
-    index = gore_window.export_scale_model(tmp_path / "model", model)
+    index = gore_window.export_scale_model(tmp_path / "model", model, nest=NestSettings())
     assert index is not None and check_pack(tmp_path / "model") == []
     data = json.loads(index.read_text())
+    # Nested on sheets of the paper too (ADR-0085).
+    assert data["nested"]["paper"] == model.paper.name
+    assert data["nested"]["file"].endswith("-nested-paper.pdf")
+    assert (tmp_path / "model" / data["nested"]["file"]).is_file()
     assert data["scale_model"]["scale"] == "1:40"
     assert data["scale_model"]["seam_allowance_mm"] == 5.0
+    # The status bar says what it takes to print, and where the nested sheets are.
+    status = gore_window.statusBar().currentMessage()
+    assert "Templates in print/:" in status and data["nested"]["file"] in status
     files = {d["file"] for d in data["documents"]}
     assert any(f.endswith("-00-BUILD-PACK-INDEX.pdf") for f in files)
     assert any(f.endswith("-sewing-schedule.html") for f in files)
@@ -332,3 +406,33 @@ def test_large_model_pieces_can_be_split_across_sheets(
     assert index is not None and check_pack(tmp_path / "model") == []
     data = json.loads(index.read_text())
     assert any("tile" in p for t in data["templates"] for p in t["pages"])
+
+
+def test_a_cancelled_export_says_so(gore_window: MainWindow, tmp_path: Path) -> None:
+    from envelopelab.export.build_pack import ExportCancelledError
+
+    seen: list[float] = []
+
+    def cancel(text: str, done: float) -> None:
+        seen.append(done)
+        if text.startswith("Writing template"):
+            raise ExportCancelledError(text)
+
+    assert gore_window.export_build_pack(tmp_path, frozenset(), progress=cancel) is None
+    assert seen and "Export cancelled" in gore_window.statusBar().currentMessage()
+
+
+def test_the_export_progress_dialog_follows_and_cancels(gore_window: MainWindow) -> None:
+    import pytest
+
+    from envelopelab.export.build_pack import ExportCancelledError
+
+    dialog, report = gore_window._export_progress()
+    try:
+        report("Writing template 3 of 10", 0.5)
+        assert dialog.value() == 500 and dialog.labelText() == "Writing template 3 of 10"
+        dialog.cancel()
+        with pytest.raises(ExportCancelledError):
+            report("Writing template 4 of 10", 0.6)
+    finally:
+        dialog.close()

@@ -1,6 +1,6 @@
 # ADR-0038: One 1:1 PDF per piece, the whole piece on one page
 
-- Status: Accepted
+- Status: Accepted; a piece longer than the longest page is split along its length, superseded in part by ADR-0087
 - Date: 2026-11-04
 - Supersedes: the template grouping and banding of ADR-0037 (pair files, grouped file,
   per-shape pattern files, banded pages); amends AGENTS.md §6.6

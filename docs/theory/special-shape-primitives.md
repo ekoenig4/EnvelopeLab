@@ -318,8 +318,9 @@ gores (see [Special-shape primitives](../validation/special-shape-primitives.md)
 tier: its lower edge is not one parallel. Laying the band's own rows (which end on the
 footprint) straight across would put the footprint on \(y = 0\) and lose the cloth between
 its lowest and highest point; the loss grows with the lean (about 6 %, 17 % in total for a
-5 m stalk-and-ball at 20°, 35°). Where the footprint rises more than 1 mm (assumed) across
-a gore, the gore is therefore developed like one under a moved cap: classic, on the
+5 m stalk-and-ball at 20°, 35°). Where the footprint rises more than 1 mm (assumed; a scale
+model scales the threshold with the shape, so its pieces stay the full-size ones scaled)
+across a gore, the gore is therefore developed like one under a moved cap: classic, on the
 parallels \(u\) = const from the footprint's lowest point in the gore, and cut along the
 footprint where it lies. It is then stretched and sheared as above and widened towards the
 footprint, \(x' = x\,(1 + \delta\,(1 - y/Y)^2) + \kappa y,\ y' = (1 + \alpha)\,y\), with

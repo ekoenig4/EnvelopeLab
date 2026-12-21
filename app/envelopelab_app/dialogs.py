@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from envelopelab.export.build_pack import MAX_ROLL_LENGTH
 from envelopelab.materials.repository import (
     SOURCE_TAGS,
     Fabric,
@@ -86,6 +87,18 @@ class PreferencesDialog(QDialog):
             "Roll the 1:1 templates are printed on (and the cloth is cut from): a panel "
             "whose page is wider than it both ways gets a warning"
         )
+        self.print_roll_length = QDoubleSpinBox()
+        self.print_roll_length.setObjectName("printRollLength")
+        self.print_roll_length.setRange(0.2, MAX_ROLL_LENGTH)
+        self.print_roll_length.setDecimals(2)
+        self.print_roll_length.setSingleStep(0.1)
+        self.print_roll_length.setSuffix(" m")
+        self.print_roll_length.setValue(min(max(prefs.print_roll_length, 0.2), MAX_ROLL_LENGTH))
+        self.print_roll_length.setToolTip(
+            "Longest page the roll printer takes: a longer piece is printed on several "
+            "overlapping pages along its length, and nested sheets are up to this long "
+            "(up to 100 m; pages over 5.08 m need a PDF reader that honours UserUnit)"
+        )
         self.position_units = QComboBox()
         self.position_units.setObjectName("positionUnits")
         for units in POSITION_UNITS:
@@ -110,6 +123,7 @@ class PreferencesDialog(QDialog):
         form.addRow("Recovery folder", self.recovery)
         form.addRow("Fabric library file (next start)", self.material_library)
         form.addRow("Print roll width", self.print_roll)
+        form.addRow("Print roll longest page", self.print_roll_length)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
@@ -142,6 +156,7 @@ class PreferencesDialog(QDialog):
             recovery_dir=self.recovery.text().strip(),
             material_library=self.material_library.text().strip(),
             print_roll_width=float(self.print_roll.value()) * INCH,
+            print_roll_length=float(self.print_roll_length.value()),
             position_units=str(self.position_units.currentData()),
         )
 

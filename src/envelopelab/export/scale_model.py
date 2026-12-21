@@ -82,17 +82,27 @@ class PaperSize:
     height : float or None
         Height, m; None: any length (a roll or a strip of paper only ``width`` wide,
         each page as long as its piece).
+    max_length : float or None
+        Longest page of paper with only a width, m (ADR-0087): a piece whose page would
+        be longer is printed on consecutive overlapping pages, and nested sheets are no
+        longer; None: no limit. Only with ``height`` None.
     """
 
     name: str
     width: float
     height: float | None
+    max_length: float | None = None
 
     def __post_init__(self) -> None:
         if not (self.width > 0.0 and math.isfinite(self.width)):
             raise BuildPackError("the print width must be a positive length")
         if self.height is not None and not (self.height > 0.0 and math.isfinite(self.height)):
             raise BuildPackError("the print height must be a positive length")
+        if self.max_length is not None:
+            if self.height is not None:
+                raise BuildPackError("only paper with only a width has a longest page")
+            if not (self.max_length > 0.0 and math.isfinite(self.max_length)):
+                raise BuildPackError("the longest page must be a positive length")
 
     @property
     def unbounded(self) -> bool:
@@ -100,11 +110,17 @@ class PaperSize:
         return self.height is None
 
     @classmethod
-    def custom(cls, width: float, height: float | None = None) -> PaperSize:
+    def custom(
+        cls, width: float, height: float | None = None, max_length: float | None = None
+    ) -> PaperSize:
         """A print size set by the builder: ``width`` by ``height`` m, or only a maximum
-        ``width`` (m) when ``height`` is None."""
+        ``width`` (m) when ``height`` is None, with pages up to ``max_length`` m long
+        (None: any length)."""
         if height is None:
-            return cls(f"max width {width * 1000:.0f} mm, any length", width, None)
+            length = (
+                "any length" if max_length is None else f"pages up to {max_length * 1000:.0f} mm"
+            )
+            return cls(f"max width {width * 1000:.0f} mm, {length}", width, None, max_length)
         return cls(f"custom {width * 1000:.0f} x {height * 1000:.0f} mm", width, height)
 
 
@@ -120,6 +136,11 @@ PAPER_SIZES: dict[str, PaperSize] = {
 #: Printer margin left blank on every side, m (0.5 in; home printers need about 0.25 in;
 #: source: assumed).
 DEFAULT_PAPER_MARGIN = 0.5 * INCH
+
+#: Smallest scale of a model's drawn marks against their full-size sizes (ticks, text
+#: offsets, merge distances, DXF annotations), dimensionless: below 1:20 they stay at
+#: their 1:20 size, so a 40 mm tick is still 2 mm (source: assumed).
+MIN_MARK_SCALE = 0.05
 
 #: Turns tried on every piece besides its hull-edge directions, deg.
 _GRID_TURNS = np.arange(0.0, 180.0, 1.0)
@@ -176,6 +197,13 @@ class ScaleModel:
             math.inf if h is None else h - 2.0 * self.margin,
         )
 
+    @property
+    def mark_scale(self) -> float:
+        """Scale of the drawn marks against their full-size sizes, dimensionless: the
+        model's factor, at least :data:`MIN_MARK_SCALE`
+        (:attr:`envelopelab.export.build_pack.Sheet.mark_scale`)."""
+        return max(self.factor, MIN_MARK_SCALE)
+
     def label(self) -> str:
         """The scale as builders write it, e.g. ``1:20`` or ``1:12.5``."""
         return f"1:{self.denominator:g}"
@@ -224,6 +252,7 @@ def scale_sheet(sheet: Sheet, factor: float, seam_allowance: float | None = None
         notes=list(sheet.notes),
         whole=None if sheet.whole is None else scale_sheet(sheet.whole, factor, seam_allowance),
         colours=[(c, list(w)) for c, w in sheet.colours],
+        mark_scale=sheet.mark_scale * k,
     )
 
 
@@ -391,26 +420,36 @@ def tiling(cut: FloatArray, model: ScaleModel) -> Tiling:
     printed on; a piece that fits takes one sheet). Every turn :func:`paper_fit` tries is
     tried, portrait and landscape.
 
+    A print size with only a width has pages of any length, so a piece is split across
+    it only when it is wider; with a longest page (:attr:`PaperSize.max_length`,
+    ADR-0087) it is also split along its length into pages no longer than that, never
+    turned landscape (the width runs across the printer). Without
+    :attr:`ScaleModel.tile` a piece is only split along its length (one column), at a
+    turn where it fits the width when there is one.
+
     Raises
     ------
     BuildPackError
         When the printable area is no longer than the overlap.
     """
     pw, ph = model.printable
+    if model.paper.max_length is not None:
+        ph = model.paper.max_length - 2.0 * model.margin
     if min(pw, ph) <= 2.0 * TILE_OVERLAP:
         raise BuildPackError("the printable area is too small to split pieces across sheets")
     turns, ws, hs = _spans(_hull(cut))
-    best: tuple[int, float, Tiling] | None = None
-    layouts = [(False, (pw, ph))] + ([] if not math.isfinite(ph) else [(True, (ph, pw))])
+    best: tuple[int, int, float, Tiling] | None = None
+    layouts = [(False, (pw, ph))] + ([] if model.paper.height is None else [(True, (ph, pw))])
     for landscape, (aw, ah) in layouts:
         for t, w, h in zip(turns, ws, hs, strict=True):
             cols, rows = _count(float(w), aw), _count(float(h), ah)
-            key = (cols * rows, float(w * h))
-            if best is None or key < best[:2]:
+            # Without tiling, a split across the paper's width comes last.
+            key = (0 if model.tile or cols == 1 else 1, cols * rows, float(w * h))
+            if best is None or key < best[:3]:
                 tile = Tiling(float(t), landscape, cols, rows, float(w), float(h), (aw, ah))
-                best = (key[0], key[1], tile)
+                best = (key[0], key[1], key[2], tile)
     assert best is not None
-    return best[2]
+    return best[3]
 
 
 def tile_counts(sheets: Sequence[Sheet], model: ScaleModel) -> dict[str, int]:
@@ -716,8 +755,8 @@ def scale_primitive_design(
 ) -> PrimitiveDesign:
     """A placed special shape designed again at model size on the scaled envelope
     ``surface``: the primitive scaled (:func:`scale_primitive`) and its design inputs
-    (seam allowance, feed holes, check tolerance, feed-hole clearance) scaled with it,
-    the seam allowance being the model's fixed one when it has one.
+    (seam allowance, feed holes, check tolerance, feed-hole clearance, footprint slant)
+    scaled with it, the seam allowance being the model's fixed one when it has one.
 
     Raises
     ------
@@ -741,6 +780,7 @@ def scale_primitive_design(
         samples=inputs.samples,
         feed_holes=[(s * k, theta, r * k) for s, theta, r in inputs.feed_holes],
         seam_clearance=inputs.seam_clearance * k,
+        footprint_slant=inputs.footprint_slant * k,
     )
 
 
