@@ -154,6 +154,7 @@ nav:
       - ADR-0087: adr/ADR-0087-longest-page-on-stock-of-any-length.md
       - ADR-0088: adr/ADR-0088-pages-longer-than-200-in.md
       - ADR-0089: adr/ADR-0089-moved-shapes-drawn-at-once.md
+      - ADR-0090: adr/ADR-0090-newton-finish-of-the-preview-solver.md
 theme:
   name: material
 markdown_extensions:
