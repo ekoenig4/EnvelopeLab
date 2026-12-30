@@ -591,19 +591,37 @@ def _add_feature_loop(
 # --------------------------------------------------------------------------------------
 
 
-def _edge_allowance(instance: Instance, points: FloatArray) -> float | None:
+#: Allowances already measured: (``id`` of the piece, mirrored, edge points) -> m. The
+#: piece object, not its name: pieces given by a caller may share a name.
+AllowanceCache = dict[tuple[int, bool, bytes], float]
+
+
+def _edge_allowance(
+    instance: Instance, points: FloatArray, known: AllowanceCache | None = None
+) -> float | None:
+    """Median distance from a finished edge to its piece's cut outline, m (None when the
+    piece has no drawn sew line). Every gore repeats the same row pieces, so ``known``
+    keeps the distances found for one assembly: each distinct edge is measured once."""
     piece = instance.piece
     if piece.outline_source != "sew" or len(points) < 2:
         return None
+    key = (id(piece), instance.mirrored, points.tobytes())
+    if known is not None and key in known:
+        return known[key]
     cut = piece.local(piece.cut_outline)
     if instance.mirrored:
         cut = _mirror(cut, True)
     # Interior vertices only: the corners sit on the corner treatment of the cut line.
     sample = points[1:-1] if len(points) > 2 else (points[:1] + points[-1:]) / 2.0
-    return float(np.median(distance_to_polyline(sample, cut, closed=True)))
+    allowance = float(np.median(distance_to_polyline(sample, cut, closed=True)))
+    if known is not None:
+        known[key] = allowance
+    return allowance
 
 
-def _add_instance_nodes(graph: SeamGraph, instance: Instance) -> None:
+def _add_instance_nodes(
+    graph: SeamGraph, instance: Instance, allowances: AllowanceCache | None = None
+) -> None:
     piece = instance.piece
     edge_kind: NodeKind = "panel_edge" if piece.kind == "panel" else "feature_edge"
     for name, edge in instance.edges.items():
@@ -617,7 +635,7 @@ def _add_instance_nodes(graph: SeamGraph, instance: Instance) -> None:
             length=edge.length,
             closed=edge.closed_loop,
             points=edge.points,
-            measured_allowance=_edge_allowance(instance, edge.points),
+            measured_allowance=_edge_allowance(instance, edge.points, allowances),
             mirrored=instance.mirrored,
             provenance=piece.sew_provenance or piece.provenance,
         )
@@ -790,8 +808,9 @@ def build_assembly(
             for feat in override.marks:
                 _add_feature_loop(inst, feat.name, feat.feature, "mark", "mark", None)
 
+    allowances: AllowanceCache = {}
     for inst in instances.values():
-        _add_instance_nodes(graph, inst)
+        _add_instance_nodes(graph, inst, allowances)
         for loop in inst.loops.values():
             if loop.note is not None:
                 warnings.append(
