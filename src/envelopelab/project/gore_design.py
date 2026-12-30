@@ -2111,14 +2111,12 @@ def display_surface(design: DesignDocument, per_gore: int = 6, per_row: int = 8)
 
     xy, dz = section(s, r, per_gore)
     pts = np.column_stack((xy, np.repeat(z, m) + dz))
-    faces, gores, rows = [], [], []
-    for i in range(len(s) - 1):
-        for j in range(m):
-            a = i * m + j
-            b = i * m + (j + 1) % m
-            faces += [[a, b, b + m], [a, b + m, a + m]]
-            gores += [j // per_gore + 1] * 2
-            rows += [s_row[i]] * 2
+    j = np.arange(m, dtype=np.int64)
+    ring = np.arange(len(s) - 1, dtype=np.int64)[:, None] * m
+    a, b = ring + j, ring + (j + 1) % m
+    faces = np.stack([a, b, b + m, a, b + m, a + m], axis=-1).reshape(-1, 3)
+    gores = np.tile(np.repeat(j // per_gore + 1, 2), len(s) - 1)
+    rows = np.repeat(np.asarray(s_row[: len(s) - 1], dtype=np.int64), 2 * m)
     seams_h = []
     for bound in dict.fromkeys(bounds):
         sb = np.array([bound])
@@ -2134,9 +2132,9 @@ def display_surface(design: DesignDocument, per_gore: int = 6, per_row: int = 8)
     ]
     return DisplaySurface(
         points=pts,
-        faces=np.array(faces, dtype=np.int64),
-        face_gore=np.array(gores, dtype=np.int64),
-        face_row=np.array(rows, dtype=np.int64),
+        faces=faces,
+        face_gore=gores,
+        face_row=rows,
         vertical_seams=seams_v,
         horizontal_seams=seams_h,
         row_letters=[row.letter for row in design.gores.panel_rows],

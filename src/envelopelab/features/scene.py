@@ -39,14 +39,12 @@ if TYPE_CHECKING:
 
 def _grid(points: FloatArray, rows: int, cols: int, periodic: bool) -> IntArray:
     """Two triangles per quad of a (rows x cols) point grid (row-major)."""
-    tris = []
     last = cols if periodic else cols - 1
-    for i in range(rows - 1):
-        for j in range(last):
-            a, b = i * cols + j, i * cols + (j + 1) % cols
-            c, d = a + cols, b + cols
-            tris += [[a, b, d], [a, d, c]]
-    return np.asarray(tris, dtype=np.int64)
+    j = np.arange(last, dtype=np.int64)
+    start = np.arange(rows - 1, dtype=np.int64)[:, None] * cols
+    a, b = start + j, start + (j + 1) % cols
+    c, d = a + cols, b + cols
+    return np.stack([a, b, d, a, d, c], axis=-1).reshape(-1, 3)
 
 
 def envelope_object(surface: EnvelopeSurface, rings: int = 120, per_gore: int = 8) -> MeshObject:
