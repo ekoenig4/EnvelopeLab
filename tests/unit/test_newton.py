@@ -34,7 +34,10 @@ RIPSTOP = replace(
 
 
 def _wrinkled_tube() -> SolverModel:
-    """A pressurized ripstop tube, fixed below and pulled sideways: taut and wrinkled."""
+    """A pressurized ripstop tube, fixed below and pulled sideways: taut and wrinkled.
+
+    The pull stays below the tube's collapse. At three times the pull it folds into one of
+    two stable shapes, and round-off decides which, for either method."""
     mesh = cylinder(1.0, 3.0, 24, 10)
     top = mesh.node_sets["top"]
     return SolverModel.uniform(
@@ -44,7 +47,7 @@ def _wrinkled_tube() -> SolverModel:
         RIPSTOP,
         OperatingConditions(1.2, 1.2, uniform_pressure=50.0, self_weight=False),
         constraints=[NodeConstraint("bottom", mesh.node_sets["bottom"])],
-        point_loads=[PointLoad("pull", top, np.array([6.0, 0.0, 6.0]))],
+        point_loads=[PointLoad("pull", top, np.array([2.0, 0.0, 6.0]))],
     )
 
 

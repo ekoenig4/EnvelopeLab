@@ -42,8 +42,8 @@ gradient. Tapes add :math:`(EA/L_0)\,uu^\mathsf{T} + (T/L)(I - uu^\mathsf{T})` w
 The change of the load that a closure cap hands to its ring is left out: it affects only
 how fast the steps converge, never the residual that decides convergence.
 
-Why the result is the same equilibrium
---------------------------------------
+Why the result is an equilibrium of the same kind
+-------------------------------------------------
 * Convergence is decided by the same relative residual, from the same force evaluation, as
   dynamic relaxation.
 * Steps go down the energy: a factorization with a non-positive pivot (an indefinite
@@ -54,6 +54,11 @@ Why the result is the same equilibrium
   The pivot test is exact for a symmetric tangent; the pressure and gravity loads here
   have a potential, so the assembled tangent is symmetric up to the closure caps and the
   edge of an open mouth.
+
+Where a model has one stable equilibrium near the start, both methods find it. A model
+loaded past collapse (a folded tube) can have several. Which one a solve reaches then
+depends on the path, down to round-off, with these steps as with relaxation alone; one
+converged result does not show that it is the only shape.
 
 Anything else (no convergence in :data:`MAX_STEPS`, an unstable state) returns None, and
 dynamic relaxation continues from where it was.

@@ -28,7 +28,7 @@ is unchanged.
 * The tangent is exact, including the turning of the wrinkles and the follower pressure,
   except for the change of the load of closure caps. It is factorized with SciPy's SuperLU
   in a nested-dissection order. No new dependency.
-* The equilibrium is the one dynamic relaxation finds: the same residual from the same
+* A result meets the same conditions as before: the same residual from the same
   force evaluation decides convergence, steps only go down the energy, and a state is
   accepted only if its tangent has positive pivots (a stable equilibrium).
 * If an attempt fails, dynamic relaxation goes on from the state it had, so nothing that
@@ -50,6 +50,12 @@ Positions agree within 0.011 mm (the relaxed ones were themselves only converged
 the envelope's volume agrees within 1e-8 and every wrinkle state is
 the same. Every benchmark and golden value is
 unchanged. An envelope mesh of 23,200 nodes (250 mm) converges in 23 s.
+
+A model with several stable equilibria has no single answer, with either method. A test tube
+pulled sideways past its collapse has two, 0.53 m apart at the worst node, and relaxation
+alone switches between them when its start moves by 1e-12 m. The Newton finish neither
+causes nor removes this, and the solver does not detect it. The project above does not
+behave like this: starts disturbed by up to 1 mm return to the same shapes within 0.011 mm.
 
 A Newton step costs about as much as 40 to 110 relaxation iterations, and a failed attempt costs
 at most 200 of them. A wrong tangent cannot give a wrong result, only a slow or a failed

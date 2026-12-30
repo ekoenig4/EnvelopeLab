@@ -226,9 +226,12 @@ to zero as full steps succeed. A factorization with a non-positive pivot is disc
 the step has clearly reversed. The matrix is factorized in a nested-dissection order of
 the nodes, which keeps fine meshes affordable.
 
-**Same equilibrium.** The convergence criterion below is applied to the same force
+**Accepted states.** The convergence criterion below is applied to the same force
 evaluation as in dynamic relaxation. A converged state is accepted only if its own tangent
-has positive pivots, that is, if the equilibrium is stable. If the steps do not get there,
+has positive pivots, that is, if the equilibrium is stable. Where there is one stable
+equilibrium near the start, both methods find it. A model loaded past collapse, such as a
+folded tube, can have several; which one a solve reaches then depends on the path, down to
+round-off, with or without Newton steps. If the steps do not get there,
 dynamic relaxation goes on from where it was. `SolverSettings(newton=False)` relaxes to the
 end. The steps are counted in `iterations` and reported as `newton_steps`.
 
