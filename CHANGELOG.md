@@ -5,6 +5,8 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 - Changed: the envelope's seam model is built faster: an edge outline that repeats on every
   gore has its seam allowance measured once. The model is unchanged, bit for bit.
+- Changed: placing domes and revolved shapes is faster: a lookup table that only
+  simulations need is made when one asks for it. Every piece is unchanged, bit for bit.
 - Changed: the **longest page** of the print roll and of width-only paper now goes up to
   **100 m** (was 5 m), and nested sheets are up to that long (ADR-0088). Pages over
   5.08 m (200 in) are written with the PDF 1.6 page unit (*UserUnit*); the export says so,

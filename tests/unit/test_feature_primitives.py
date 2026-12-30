@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from envelopelab.atmosphere import celsius_to_kelvin
+from envelopelab.features import primitives
 from envelopelab.features.builder import build_appendage
 from envelopelab.features.primitives import (
     DEFAULT_TOLERANCE,
@@ -120,6 +121,21 @@ def test_dome_gores_match_at_every_seam_and_converge_with_gore_count() -> None:
         assert np.abs(piece.rim[:, 1]).max() < 1e-9
         assert np.isclose(piece.finished[:, 1], piece.finished[:, 1].max()).sum() == 1
     assert d16.designed_height == pytest.approx(0.8, abs=2e-3)
+
+
+def test_gore_lookup_table_follows_the_equalised_outline_and_is_made_on_demand() -> None:
+    dome = design_primitive(Dome("dome", Placement(3, EQUATOR), 0.6, 0.45, gores=8), SPHERE)
+    assert isinstance(dome.primitive, Dome)
+    band = primitives._bands(dome._skin, dome.primitive)[0]
+    piece = primitives._GorePiece(band, 0.0, math.pi / 4.0)
+    assert piece._distinct is None  # sorting the grid is left until it is needed
+    t, phi = np.meshgrid(np.linspace(0.1, 0.8, 7), np.linspace(0.05, 0.7, 6))
+    for grow in (1.0, 1.01):  # as developed, then stretched to longer seams
+        left, right = piece.edge_lengths()
+        piece.equalise(left * grow, right * grow)
+        back_t, back_phi = piece.inverse(piece.flat(t, phi))
+        assert np.allclose(back_t, t.ravel(), atol=2e-3)
+        assert np.allclose(back_phi, phi.ravel(), atol=2e-3)
 
 
 def test_attachment_lines_split_at_load_tapes_and_rows() -> None:

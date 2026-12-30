@@ -2238,9 +2238,19 @@ class _GorePiece(_Piece):
         self._forward = RegularGridInterpolator(
             (self.t, self.ph), xy, bounds_error=False, fill_value=None
         )
-        flat_pts = xy.reshape(-1, 2)
-        _, first = np.unique(np.round(flat_pts, 10), axis=0, return_index=True)
-        self._pts, self._params = flat_pts[first], self._params_grid[first]
+        self._distinct: tuple[FloatArray, FloatArray] | None = None
+
+    def _inverse_table(self) -> tuple[FloatArray, FloatArray]:
+        """Distinct flat grid points (m) and their ``(t, phi)``, for :meth:`inverse`.
+
+        Made on first use: most pieces are never looked up backwards, and sorting the
+        grid took half the time of placing a dome.
+        """
+        if self._distinct is None:
+            flat_pts = self.xy.reshape(-1, 2)
+            _, first = np.unique(np.round(flat_pts, 10), axis=0, return_index=True)
+            self._distinct = flat_pts[first], self._params_grid[first]
+        return self._distinct
 
     def edge_lengths(self) -> tuple[float, float]:
         """Flat lengths of the left and right seam edges, m."""
@@ -2319,10 +2329,11 @@ class _GorePiece(_Piece):
     def inverse(self, xy: FloatArray) -> tuple[FloatArray, FloatArray]:
         from scipy.interpolate import LinearNDInterpolator, NearestNDInterpolator
 
-        val = LinearNDInterpolator(self._pts, self._params)(xy)
+        pts, params = self._inverse_table()
+        val = LinearNDInterpolator(pts, params)(xy)
         bad = np.isnan(val).any(axis=1)
         if bad.any():
-            val[bad] = NearestNDInterpolator(self._pts, self._params)(xy[bad])
+            val[bad] = NearestNDInterpolator(pts, params)(xy[bad])
         return val[:, 0], val[:, 1]
 
 
