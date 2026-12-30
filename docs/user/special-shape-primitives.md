@@ -45,14 +45,15 @@ shades, a flat tip disc in its own shade, and its seams and horizontal splits dr
 them, so the panel layout can be judged on the balloon. The selected shape's panels are
 tinted magenta with magenta seams; the axes are green.
 
-Changes show at once, as in a game engine's viewport: while you type, scroll or hold a
-value, every view of the balloon (this tab, the 3D views of the other modes and the 3D /
-Simulation view) draws a fast preview of the shape's skin, within a tenth of a second or
-so. When you stop for about a third of a second the shape is placed in full (its pieces
+Changes show at once, as in a game engine's viewport. A shape you move (drag, nudge or type
+a new position) is drawn at its new place straight away, and its mirror twin with it. While
+you type, scroll or hold any other value, every view of the balloon (this tab, the 3D views
+of the other modes and the 3D / Simulation view) draws a fast preview of the shape's skin,
+within a few tenths of a second. When you stop for about a third of a second the shape is placed in full (its pieces
 flattened and checked) and the preview is replaced; until then the status line says
 *updating…*. The checks, cut pieces, markings, simulations and exports never use a
-preview, only the full placement. A shape imported from a mesh has no preview and
-updates when it is placed. The views follow every number you type
+preview, only the full placement. Until the preview arrives, the edge of a shape moved up
+or down the tape can stand off the envelope a little. The views follow every number you type
 in the editor next to them, and you can move the selected shape on either:
 
 * **Nudge**: the ◀ ▶ buttons move the selected shape round the envelope, ▲ ▼ up and down
@@ -234,9 +235,7 @@ in the editor next to them, and you can move the selected shape on either:
      then is. **Back to the tip** (or a double click in the circle) centres it again.
      On a **mesh** shape (for example an eye pod) the seams are cut straight from the
      rim to the point, with or without a cap; the crown seam turn and widths stay as at
-     the rim. A mesh shape is placed again in full on every change (about a second for
-     an eye pod; it has no fast preview), so drag the point and let go, or type the
-     numbers. A dome or revolved shape needs a cap (**Feed holes & cap**): the panels
+     the rim. A dome or revolved shape needs a cap (**Feed holes & cap**): the panels
      meet round the cap's edge. The cap stays a flat disc square to the skin there, the
      same depth as before; the gores on that side end lower on a slant and those
      opposite reach higher. The cap must still cover the tip, so the point moves by less
@@ -323,8 +322,8 @@ in the editor next to them, and you can move the selected shape on either:
    sewn to the envelope drawn as dark lines.
 4. To move a shape by hand, press **Drag in 3D view…** (or tick **Drag special shapes**
    in the 3D View). Press the left mouse button on a shape and drag it over the
-   envelope: a magenta ring shows where its base will sit, and the 3D View's info line
-   gives the gore, the tape position from the mouth and the position across the gore.
+   envelope: the shape follows the pointer, its mirror twin moves with it, a magenta ring
+   shows where its base will sit, and the 3D View's info line gives the gore, the tape position from the mouth and the position across the gore.
    Release to place it there; the shape is placed again in the background and the move
    is one undo step (**Edit ▸ Undo** moves it back). The lean set in the form is kept.
    Pressing anywhere else still turns the view. The ring is an approximate preview (a

@@ -20,7 +20,7 @@ from envelopelab.project.shapes import (
     mesh_shape,
     shape_design,
 )
-from envelopelab.project.symmetry import axis_gore_label
+from envelopelab.project.symmetry import axis_gore_label, linked_placements
 from envelopelab.validation.primitives import ellipsoid_mesh
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "standard_gore" / "design.elproj"
@@ -227,3 +227,18 @@ def test_changing_the_gore_count_mirrors_the_twins_again(session: ProjectSession
     (axis,) = session.state.symmetry_axes
     assert axis.line == pytest.approx(LINE * 10 / n)
     _is_mirror(session, "Ear", "Ear mirror", axis.line)
+
+
+@pytest.mark.parametrize("moved", ["Ear", "Ear mirror"])
+def test_linked_placements_are_where_the_edit_puts_the_shape_and_its_twin(
+    session: ProjectSession, moved: str
+) -> None:
+    assert edits.mirror_shape(session, "Ear", "Face centre") == "Ear mirror"
+    old = _shape(session, moved).placement
+    new = old.model_copy(update={"gore": old.gore % _n(session) + 1, "tape_position": 7.25})
+    state = session.state
+    shown = linked_placements(state.shapes, state.symmetry_axes, moved, new, _n(session))
+    assert edits.update_shape(session, moved, {"placement": new.model_dump()})
+    assert set(shown) == {"Ear", "Ear mirror"}
+    for name, placement in shown.items():
+        assert placement == _shape(session, name).placement

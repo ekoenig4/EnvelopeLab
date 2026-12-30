@@ -316,6 +316,9 @@ class PlacementData:
     context: list[np.ndarray] = field(default_factory=list)
     hint: Any = None
     hint_face: bool = False
+    #: ``motions(name, placement)``: rigid motions (4 x 4, m) by shape name that draw a
+    #: dragged shape, and the shapes mirrored with it, at ``placement`` (None: a marker).
+    motions: Callable[[str, Any], dict[str, np.ndarray]] | None = None
     #: Gore or panel of the selected shape being edited (0-based; None: none).
     edited_piece: int | None = None
     #: Panel colours drawn on the envelope and the shapes (ADR-0055; None: not shown).
@@ -1263,7 +1266,7 @@ class BalloonGpuView(QWidget):
             self._sketch = sketch
         keys = set()
         for shape in data.shapes:
-            key = f"shape:{shape.name}"
+            key = actor_name(f"shape:{shape.name}")
             keys.add(key)
             selected = shape.name == data.selected
             edited = data.edited_piece if selected else None
@@ -1470,7 +1473,8 @@ class BalloonGpuView(QWidget):
         if hit is None or not hit[0].startswith("shape:"):
             style.OnLeftButtonDown()
             return
-        self._drag = (hit[0].removeprefix("shape:"), None)
+        name = next(s.name for s in self.data.shapes if actor_name(f"shape:{s.name}") == hit[0])
+        self._drag = (name, None)
 
     def _move(self, style: Any, _event: str) -> None:
         if self.axis_mode and (self._axis_drag or not style.GetState()):
@@ -1485,17 +1489,32 @@ class BalloonGpuView(QWidget):
             return
         hit = self._pick(["envelope"])
         if hit is not None:
+            self.drag_to(self._drag[0], hit[1])
+
+    def drag_to(self, name: str, point: np.ndarray) -> None:
+        """Draw shape ``name`` (and the shapes mirrored with it) as dragged to ``point``
+        (m, on the envelope); an overlay, or a shape not placed yet, as a marker."""
+        self._drag = (name, point)
+        p, data = self.plotter, self.data
+        motions = (
+            {}
+            if data.motions is None or data.place_at is None
+            else data.motions(name, data.place_at(name, point))
+        )
+        if motions:
+            pose_shapes(p, motions)
+        else:
             import pyvista as pv
 
-            self._drag = (self._drag[0], hit[1])
-            self.plotter.add_mesh(
-                pv.Sphere(radius=0.15, center=hit[1]),
+            p.add_mesh(
+                pv.Sphere(radius=0.15, center=point),
                 color=SELECTED,
                 name="drag-marker",
                 pickable=False,
                 reset_camera=False,
+                render=False,
             )
-            self.plotter.render()
+        p.render()
 
     def _release(self, style: Any, _event: str) -> None:
         if self._axis_drag:
@@ -1505,10 +1524,39 @@ class BalloonGpuView(QWidget):
         if drag is None:
             style.OnLeftButtonUp()
             return
-        self.plotter.remove_actor("drag-marker")
-        self.plotter.render()
+        self.plotter.remove_actor("drag-marker", render=False)
+        # Back to where they are drawn, but not shown there: the move just below draws
+        # them at the new place.
+        reset_shape_poses(self.plotter)
         if drag[1] is not None and self.data.place_at is not None:
             self.shapeMoved.emit(drag[0], self.data.place_at(drag[0], drag[1]))
+        self.plotter.render()
+
+
+def actor_name(key: str) -> str:
+    """The name of the actor that draws ``key``. PyVista takes ``A-2`` for a part of ``A``
+    and removes it with it, so a hyphen (allowed in a shape's name) is written as a
+    non-breaking one."""
+    return key.replace("-", "\N{NON-BREAKING HYPHEN}")
+
+
+def pose_shapes(plotter: Any, motions: dict[str, np.ndarray]) -> None:
+    """Draw the special shapes in ``motions`` (by name) moved by their 4 x 4 rigid motion
+    (m): the skin and its lines, whose actors are named ``shape:<name>`` and
+    ``shape:<name>:<lines>``. Only the actors' matrices change, no geometry."""
+    posed = {actor_name(name): motion for name, motion in motions.items()}
+    for key, actor in plotter.actors.items():
+        kind, _, rest = key.partition(":")
+        motion = posed.get(rest.partition(":")[0]) if kind == "shape" else None
+        if motion is not None:
+            actor.user_matrix = motion
+
+
+def reset_shape_poses(plotter: Any) -> None:
+    """Undo :func:`pose_shapes` (not rendered)."""
+    for key, actor in plotter.actors.items():
+        if key.startswith("shape:"):
+            actor.user_matrix = np.eye(4)
 
 
 def _lines(polylines: list[np.ndarray]) -> Any:

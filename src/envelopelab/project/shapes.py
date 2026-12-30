@@ -942,7 +942,7 @@ def shape_preview(spec: ShapeSpec, surface: EnvelopeSurface) -> PrimitiveDesign:
     Raises
     ------
     PrimitiveError
-        When the shape does not fit, or it has no fast preview (a mesh shape).
+        When the shape does not fit.
     """
     from envelopelab.features.primitives import preview_primitive
 
@@ -1294,6 +1294,99 @@ def display_offset(design: DesignDocument, placed: PrimitiveDesign) -> FloatArra
     on_display = display_points(design, s, theta)[0]
     on_revolution = placed.surface.point(s, theta)[0]
     return np.asarray(on_display - on_revolution, dtype=np.float64)
+
+
+def display_motion(
+    design: DesignDocument, placed: PrimitiveDesign, placement: ShapePlacement
+) -> FloatArray | None:
+    r"""Rigid motion that carries a drawn shape to another placement, 4 x 4 (m).
+
+    With :math:`F = [b_1\ b_2\ a]` the shape's frame (up the tape, across it, along its
+    axis) and :math:`p` its base point on the display surface (:func:`display_offset`), a
+    drawn point :math:`x` goes to
+
+    .. math:: x' = R\,(x - p_0) + p_1, \qquad R = F_1 F_0^T
+
+    Display only (ADR-0089): the views show it from the moment a shape is moved until it
+    is placed there. The skin and its footprint are the ones of the old place, so its edge
+    may stand off or dip into the envelope by the change of curvature between the two.
+
+    Parameters
+    ----------
+    design : DesignDocument
+        Standard-gore design the shape sits on.
+    placed : PrimitiveDesign
+        The shape as drawn, m.
+    placement : ShapePlacement
+        Where it goes (m, deg).
+
+    Returns
+    -------
+    ndarray, shape (4, 4), or None
+        Homogeneous transform of display points, m; None when the placement is unchanged
+        or off the envelope.
+    """
+    from envelopelab.features.primitives import Placement, _axis_frame
+    from envelopelab.project.gore_design import display_points
+
+    old = placed.primitive.placement
+    new = Placement(
+        placement.gore,
+        placement.tape_position,
+        placement.across,
+        placement.lean_deg,
+        placement.lean_toward_deg,
+    )
+    surface = placed.surface
+    s = new.tape_position
+    if new == old or not 1 <= new.gore <= surface.gore_count:
+        return None
+    if not 0.0 < s < surface.profile.meridian_length:
+        return None
+    theta = surface.theta_at(new.gore, new.across)
+    _base, axis, b1, b2 = _axis_frame(surface, new, s, theta)
+    turn = np.column_stack([b1, b2, axis]) @ np.vstack([placed.b1, placed.b2, placed.axis])
+    start = placed.base_point + display_offset(design, placed)
+    end = display_points(design, np.array([s]), np.array([theta]))[0]
+    out = np.eye(4)
+    out[:3, :3] = turn
+    out[:3, 3] = end - turn @ start
+    return out
+
+
+def drag_motion(
+    design: DesignDocument,
+    placed: PrimitiveDesign,
+    drawn_at: ShapePlacement,
+    placement: ShapePlacement,
+) -> FloatArray:
+    """Rigid motion that carries a shape as it is drawn at ``drawn_at`` (itself moved
+    there by :func:`display_motion` while it waits to be placed) to ``placement``.
+
+    Parameters
+    ----------
+    design : DesignDocument
+        Standard-gore design the shape sits on.
+    placed : PrimitiveDesign
+        The shape as last placed, m.
+    drawn_at, placement : ShapePlacement
+        Where it is drawn, and where it goes (m, deg).
+
+    Returns
+    -------
+    ndarray, shape (4, 4)
+        Homogeneous transform of display points, m (the identity for no change).
+    """
+    there = display_motion(design, placed, placement)
+    here = display_motion(design, placed, drawn_at)
+    out = np.eye(4) if there is None else there
+    return out if here is None else np.asarray(out @ np.linalg.inv(here), dtype=np.float64)
+
+
+def moved_points(motion: FloatArray, points: FloatArray) -> FloatArray:
+    """``points`` (n x 3, m) carried by the 4 x 4 ``motion`` (:func:`display_motion`), m."""
+    pts = np.asarray(points, dtype=np.float64)
+    return np.asarray(pts @ motion[:3, :3].T + motion[:3, 3], dtype=np.float64)
 
 
 def feed_hole_rings(

@@ -19,9 +19,13 @@ again. Moving an axis therefore moves its twins.
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field
+
+if TYPE_CHECKING:
+    from envelopelab.project.shapes import ShapePlacement, ShapeSpec
 
 NAME_PATTERN = r"^[A-Za-z0-9_\- ]+$"
 
@@ -148,6 +152,56 @@ def sync_twins(
         new = mirrored_data(source, lines[link["axis"]], gores)
         new.update(name=name, mirror=link, group=source.get("group"))
         shapes[index[name]] = new
+
+
+def linked_placements(
+    shapes: Sequence[ShapeSpec],
+    axes: Sequence[SymmetryAxis],
+    name: str,
+    placement: ShapePlacement,
+    gores: int,
+) -> dict[str, ShapePlacement]:
+    """Where shape ``name`` and every shape mirrored with it go when it is placed at
+    ``placement``: what :func:`sync_twins` makes of the edit, without the edit (for
+    drawing the shapes while one is dragged, ADR-0089).
+
+    Parameters
+    ----------
+    shapes, axes : sequence of ShapeSpec, SymmetryAxis
+        The project's shapes and symmetry axes.
+    name : str
+        The shape moved (a source or a twin).
+    placement : ShapePlacement
+        Its new placement (m, deg).
+    gores : int
+        Number of gores N.
+
+    Returns
+    -------
+    dict of str to ShapePlacement
+        New placement (m, deg) of ``name`` and of its source and twins.
+    """
+    from envelopelab.project.shape_groups import mirror_placement
+
+    lines = {a.name: float(a.line) for a in axes}
+
+    def across_axis(p: ShapePlacement, axis: str) -> ShapePlacement:
+        data = p.model_dump()
+        mirror_placement(data, lines[axis], gores)
+        return type(p)(**data)
+
+    out = {name: placement}
+    spec = next((s for s in shapes if s.name == name), None)
+    if spec is None:
+        return out
+    source = name
+    if spec.mirror is not None:
+        source = spec.mirror.of
+        out[source] = across_axis(placement, spec.mirror.axis)
+    for s in shapes:
+        if s.mirror is not None and s.mirror.of == source and s.name != name:
+            out[s.name] = across_axis(out[source], s.mirror.axis)
+    return out
 
 
 def symmetry_lines(design: Any, axes: list[SymmetryAxis], samples: int = 121) -> list[Any]:

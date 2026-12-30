@@ -3,6 +3,12 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Changed: **special shapes move at once in the 3D views** (ADR-0089). A shape you nudge or
+  type a new position for is drawn at its new place in the next frame, and a dragged shape
+  follows the pointer together with its mirror twin (before, only a ring or a ball moved).
+  **Mesh shapes** now have a fast preview like the others. The main 3D view redraws only
+  what changed instead of rebuilding the whole scene on every edit. Designs, build packs
+  and results are unchanged.
 - Changed: editing a project with mesh shapes is faster: the mesh is no longer copied
   number by number on every edit. Nothing in the project file changes.
 - Changed: the envelope's seam model is built faster: an edge outline that repeats on every

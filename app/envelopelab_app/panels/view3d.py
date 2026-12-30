@@ -21,7 +21,7 @@ import json
 import math
 import os
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from html import escape
 from typing import Any
@@ -86,6 +86,7 @@ from envelopelab.project.shapes import (
     display_offset,
     feed_hole_rings,
     footprint_preview,
+    moved_points,
     placement_at,
     shape_fabrics,
 )
@@ -106,6 +107,12 @@ from envelopelab_app.camera import (
 )
 from envelopelab_app.controller import WorkspaceController
 from envelopelab_app.navigation import Turntable
+from envelopelab_app.placement_view import (
+    NUDGE_STEPS_MM,
+    actor_name,
+    pose_shapes,
+    reset_shape_poses,
+)
 from envelopelab_app.refresh import Refresher
 from envelopelab_app.result_view import (
     CONTINUOUS_CMAP,
@@ -176,6 +183,8 @@ SMOOTH_KINDS = ("design", "shape", "envelopelab-preview", "calculix", "shape-sim
 #: Colour and actor name of the footprint outline shown while dragging a shape.
 DRAG_COLOR = "#ff00ff"
 DRAG_ACTOR = "shape-drag-outline"
+#: Key of the legend among what the scene was drawn from (no actor has it).
+LEGEND = "<legend>"
 #: Colour of the selected element's highlight (as the placement views' selection).
 SELECTION_COLOR = "#d6008f"
 #: Colour of the hint: where the value pointed at or edited acts (as the placement views').
@@ -305,6 +314,37 @@ class Layer:
         flags = (("NOT CONVERGED", not self.converged), ("stale", self.stale))
         status = [word for word, on in flags if on]
         return f"{self.short} ({', '.join(status)})" if status else self.short
+
+
+def _same(a: Any, b: Any) -> bool:
+    """Whether two scene contents (nested tuples, lists and dicts of arrays and plain
+    values) are equal; arrays kept from the last refresh are the same object."""
+    if a is b:
+        return True
+    if isinstance(a, np.ndarray) or isinstance(b, np.ndarray):
+        return isinstance(a, np.ndarray) and isinstance(b, np.ndarray) and np.array_equal(a, b)
+    if isinstance(a, list | tuple) and isinstance(b, list | tuple):
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b, strict=True))
+    return bool(a == b)
+
+
+def _surface_mesh(points: np.ndarray, faces: np.ndarray, rgb: np.ndarray | None = None) -> Any:
+    """Triangles (points in m) as a PyVista mesh, with a colour each as ``rgb``."""
+    import pyvista as pv
+
+    cells = np.hstack([np.full((len(faces), 1), 3), faces]).ravel()
+    mesh = pv.PolyData(np.asarray(points, dtype=float), cells)
+    if rgb is not None:
+        mesh.cell_data["rgb"] = rgb
+    return mesh
+
+
+def _edge_mesh(points: np.ndarray, edges: np.ndarray) -> Any:
+    """Edges (node pairs of ``points``, m) as one PyVista line mesh."""
+    import pyvista as pv
+
+    lines = np.hstack([np.full((len(edges), 1), 2), edges]).ravel()
+    return pv.PolyData(np.asarray(points, dtype=float), lines=lines)
 
 
 def _merged_lines(polylines: list[Any]) -> Any:
@@ -825,6 +865,16 @@ class View3DPanel(QWidget):
         self._faced: str | None = None
         controller.selectionChanged.connect(lambda _t: self.show_selection())
         controller.hintChanged.connect(self.show_hint)
+        #: Layers kept from the last refresh by group: what they were built from, and them.
+        self._built: dict[str, tuple[tuple[Any, ...], dict[str, Layer]]] = {}
+        #: Each shape's designed skin, shift and feed holes as last drawn (see
+        #: :meth:`_designed`).
+        self._designed_shapes: dict[str, tuple[Any, ...]] = {}
+        #: What each actor of the scene was drawn from (:meth:`_build_scene`); None when
+        #: the next scene has to be built from scratch.
+        self._drawn: dict[str, tuple[Any, ...]] | None = None
+        #: Picks the point under the mouse while a shape is dragged.
+        self._picker: Any = None
         self.refresh()
 
     def load_renderer(self) -> bool:
@@ -863,80 +913,11 @@ class View3DPanel(QWidget):
         #: A shape simulation layer's simulation and designed skin (envelope frame, m).
         self._shape_runs: dict[str, tuple[Any, Any]] = {}
         session = self.controller.session
-        if session is not None and session.design.gores is not None:
-            try:
-                surface = display_surface(session.design)
-                n = session.design.gores.count
-                gores = session.design.gores
-                what = "profile"
-                if gores.construction == "flat_chord":
-                    what = "profile, flat-chord gores with " + (
-                        "crest loft"
-                        if gores.crest_loft is not None
-                        else "crest from the seam bows"
-                        if any(r.bow_top for r in gores.panel_rows)
-                        else "straight seams"
-                    )
-                elif gores.loft is not None:
-                    what = "profile, lobe loft"
-                self.layers["design"] = Layer(
-                    "design",
-                    "design",
-                    f"Design surface ({what}, current): {n} gores x "
-                    f"{len(surface.row_letters)} panel rows, seams dark",
-                    surface.points,
-                    surface.faces,
-                    polylines={
-                        "vertical_seams": surface.vertical_seams,
-                        "horizontal_seams": surface.horizontal_seams,
-                    },
-                    face_colors=self._face_colors(surface),
-                )
-            except ValueError:
-                pass
-            try:
-                marks = envelope_marks(session.design, session.patterns, self.controller.rows())
-            except ValueError:
-                marks = {}
-            if marks:
-                parts = ", ".join(k.replace("_", " ") for k in marks)
-                self.layers["marks"] = Layer(
-                    "marks",
-                    "marks",
-                    f"Panel details (design, current): {parts}",
-                    np.zeros((0, 3)),
-                    np.zeros((0, 3), dtype=np.int64),
-                    polylines=marks,
-                )
-            axes = session.state.symmetry_axes
-            if axes:
-                n = session.design.gores.count
-                self.layers["symmetry"] = Layer(
-                    "symmetry",
-                    "symmetry",
-                    "Symmetry axes (design, current): "
-                    + ", ".join(
-                        f"{a.name} ({axis_gore_label(a.line, n, self.controller.position_units)})"
-                        for a in axes
-                    ),
-                    np.zeros((0, 3)),
-                    np.zeros((0, 3), dtype=np.int64),
-                    polylines={"symmetry_axes": symmetry_lines(session.design, axes)},
-                )
-            lines = self.controller.rigging_polylines()
-            if lines:
-                parts = ", ".join(k.replace("_", " ") for k in lines)
-                self.layers["rigging"] = Layer(
-                    "rigging",
-                    "rigging",
-                    f"Parachute and rigging (design, current): {parts}",
-                    np.zeros((0, 3)),
-                    np.zeros((0, 3), dtype=np.int64),
-                    polylines=lines,
-                )
         if session is not None:
+            self._take(self._design_layers, "design", self._design_inputs())
             self._shape_layers()
-            self._overlay_layers()
+            overlays = [o.model_dump(mode="json") for o in session.state.overlays]
+            self._take(self._overlay_layers, "overlays", (self._design_inputs(), overlays))
         cache = self.controller.model_cache
         if session is not None and cache is not None:
             model = cache.built.model
@@ -1016,6 +997,118 @@ class View3DPanel(QWidget):
         self.seam_number.setMaximum(self._gore_count())
         self._fill_saved()
         self.redraw()
+
+    def _take(
+        self, build: Callable[[], dict[str, Layer]], what: str, inputs: tuple[Any, ...]
+    ) -> None:
+        """Add the layers ``build()`` makes, built again only when ``inputs`` (everything
+        they are made from) changed since the last time: moving a special shape does not
+        tessellate the envelope again (ADR-0089)."""
+        kept = self._built.get(what)
+        if kept is None or kept[0] != inputs:
+            kept = self._built[what] = (inputs, build())
+        for key, layer in kept[1].items():
+            self.layers[key] = replace(layer)  # its own visibility, the same arrays
+
+    def _design_inputs(self) -> tuple[Any, ...]:
+        """Everything the envelope's own layers are drawn from: the design (without its
+        dates and hash), the patterns, the symmetry axes, the fabrics' colours, the panel
+        colours and the position units."""
+        session = self.controller.session
+        assert session is not None
+        design = session.design.model_dump(by_alias=True, mode="json", exclude={"meta"})
+        fabrics = []
+        for fabric_id in sorted({f for f in session.design.zones.values() if f}):
+            fabric = self.controller.fabrics.fabric(fabric_id)
+            fabrics.append((fabric_id, None if fabric is None else fabric.color))
+        colours = self._panel_colours()
+        return (
+            design,
+            session.patterns.model_dump(mode="json"),
+            [a.model_dump(mode="json") for a in session.state.symmetry_axes],
+            fabrics,
+            None if colours is None else colours.to_data(),
+            self.controller.position_units,
+        )
+
+    def _design_layers(self) -> dict[str, Layer]:
+        """The envelope's own layers: the design surface, the panel details, the symmetry
+        axes and the rigging (none without a standard-gore design)."""
+        layers: dict[str, Layer] = {}
+        session = self.controller.session
+        if session is None or session.design.gores is None:
+            return layers
+        try:
+            surface = display_surface(session.design)
+            n = session.design.gores.count
+            gores = session.design.gores
+            what = "profile"
+            if gores.construction == "flat_chord":
+                what = "profile, flat-chord gores with " + (
+                    "crest loft"
+                    if gores.crest_loft is not None
+                    else "crest from the seam bows"
+                    if any(r.bow_top for r in gores.panel_rows)
+                    else "straight seams"
+                )
+            elif gores.loft is not None:
+                what = "profile, lobe loft"
+            layers["design"] = Layer(
+                "design",
+                "design",
+                f"Design surface ({what}, current): {n} gores x "
+                f"{len(surface.row_letters)} panel rows, seams dark",
+                surface.points,
+                surface.faces,
+                polylines={
+                    "vertical_seams": surface.vertical_seams,
+                    "horizontal_seams": surface.horizontal_seams,
+                },
+                face_colors=self._face_colors(surface),
+            )
+        except ValueError:
+            pass
+        try:
+            marks = envelope_marks(session.design, session.patterns, self.controller.rows())
+        except ValueError:
+            marks = {}
+        if marks:
+            parts = ", ".join(k.replace("_", " ") for k in marks)
+            layers["marks"] = Layer(
+                "marks",
+                "marks",
+                f"Panel details (design, current): {parts}",
+                np.zeros((0, 3)),
+                np.zeros((0, 3), dtype=np.int64),
+                polylines=marks,
+            )
+        axes = session.state.symmetry_axes
+        if axes:
+            n = session.design.gores.count
+            layers["symmetry"] = Layer(
+                "symmetry",
+                "symmetry",
+                "Symmetry axes (design, current): "
+                + ", ".join(
+                    f"{a.name} ({axis_gore_label(a.line, n, self.controller.position_units)})"
+                    for a in axes
+                ),
+                np.zeros((0, 3)),
+                np.zeros((0, 3), dtype=np.int64),
+                polylines={"symmetry_axes": symmetry_lines(session.design, axes)},
+            )
+        lines = self.controller.rigging_polylines()
+        if lines:
+            parts = ", ".join(k.replace("_", " ") for k in lines)
+            layers["rigging"] = Layer(
+                "rigging",
+                "rigging",
+                f"Parachute and rigging (design, current): {parts}",
+                np.zeros((0, 3)),
+                np.zeros((0, 3), dtype=np.int64),
+                polylines=lines,
+            )
+        return layers
 
     # -- what each object is drawn as ----------------------------------------------------
 
@@ -1155,17 +1248,18 @@ class View3DPanel(QWidget):
         self._seen_session = None
         self._seen_runs = None
 
-    def _overlay_layers(self) -> None:
+    def _overlay_layers(self) -> dict[str, Layer]:
         """Every overlay (appliqué, ADR-0056) as a patch on the design surface, in its
         panel colour (else the shape colour); one that cannot be laid is left out."""
         from envelopelab.project.colours import PanelRef
         from envelopelab.project.gore_design import display_points
         from envelopelab.project.overlays import overlay_layout, overlay_mesh
 
+        layers: dict[str, Layer] = {}
         session = self.controller.session
         surface = self.controller.envelope_surface()
         if session is None or surface is None or session.design.gores is None:
-            return
+            return layers
         design = session.design
         n = surface.gore_count
 
@@ -1186,7 +1280,7 @@ class View3DPanel(QWidget):
             q = QColor(colour or LAYER_COLORS["shape"])
             rgb = np.tile([q.red(), q.green(), q.blue()], (len(triangles), 1)).astype(np.uint8)
             key = f"overlay:{spec.name}"
-            self.layers[key] = Layer(
+            layers[key] = Layer(
                 key,
                 "shape",
                 f"Overlay {spec.name} (appliqué, as designed)",
@@ -1194,6 +1288,7 @@ class View3DPanel(QWidget):
                 triangles,
                 face_colors=rgb,
             )
+        return layers
 
     def _shape_layers(self) -> None:
         """Special shapes as sewn: the latest simulation of each shape (the skin sewn from
@@ -1206,6 +1301,10 @@ class View3DPanel(QWidget):
         session = self.controller.session
         design = self.controller.design
         host = design if design is not None and design.gores is not None else None
+        inputs = None if session is None else self._design_inputs()
+        self._designed_shapes = {
+            k: v for k, v in self._designed_shapes.items() if k in service.keys
+        }
         specs = {s.name: s for s in session.state.shapes} if session is not None else {}
         designed: dict[str, Any] = {}
         for name in service.keys:
@@ -1213,20 +1312,21 @@ class View3DPanel(QWidget):
             if result is None or result.design is None:
                 continue
             state = "updating" if service.updating(name) else "current"
-            shown = designed_display(result.design)
+            shown, points, lines = self._designed(name, result.design, host, inputs)
             designed[name] = shown
-            # Sit the shape and its feed holes on the drawn envelope (display only).
-            shift = display_offset(host, result.design) if host else np.zeros(3)
-            holes = feed_hole_rings(host, result.design) if host else []
-            lines = self._shifted_lines(shown, shift)
-            if holes:
-                lines["feed_holes"] = holes
+            holes = lines.get("feed_holes", [])
+            motion = self.controller.shape_motion(name)
+            if motion is not None:
+                # Moved, and not placed there yet: the skin of the old place carried to the
+                # new one, until its preview or placement arrives (ADR-0089).
+                points = moved_points(motion, points)
+                lines = {k: [moved_points(motion, x) for x in v] for k, v in lines.items()}
             layer = Layer(
                 f"shape:{name}",
                 "shape",
                 f"Special shape {name} (as designed, {state})"
                 + (f", {len(holes)} feed hole(s)" if holes else ""),
-                shown.points + shift,
+                points,
                 shown.triangles,
                 polylines=lines,
                 face_colors=self._piece_colors(shown, specs.get(name), result.design),
@@ -1261,6 +1361,26 @@ class View3DPanel(QWidget):
                 polylines=self._shifted_lines(shown, shift),
                 face_colors=self._piece_colors(shown, specs.get(name), placed),
             )
+
+    def _designed(
+        self, name: str, placed: Any, host: Any, inputs: Any
+    ) -> tuple[Any, np.ndarray, dict[str, list[np.ndarray]]]:
+        """Shape ``name``'s designed skin, and its points and lines on the drawn envelope
+        (display only), m; made again only when its placement or the envelope changed."""
+        from envelopelab.features.scene import designed_display
+
+        kept = self._designed_shapes.get(name)
+        if kept is None or kept[0] is not placed or kept[1] != inputs:
+            shown = designed_display(placed)
+            shift = display_offset(host, placed) if host else np.zeros(3)
+            lines = self._shifted_lines(shown, shift)
+            holes = feed_hole_rings(host, placed) if host else []
+            if holes:
+                lines["feed_holes"] = holes
+            kept = (placed, inputs, (shown, shown.points + shift, lines))
+            self._designed_shapes[name] = kept
+        out: tuple[Any, np.ndarray, dict[str, list[np.ndarray]]] = kept[2]
+        return out
 
     @staticmethod
     def _shifted_lines(shown: Any, shift: np.ndarray) -> dict[str, list[np.ndarray]]:
@@ -1987,22 +2107,43 @@ class View3DPanel(QWidget):
         plotter.render()
 
     def _build_scene(self, plotter: Any) -> None:
-        import pyvista as pv
+        # Without widgets or a colour scale only the actors whose content changed are
+        # touched; otherwise the scene is built from scratch, as after one that had them.
+        plain = not (
+            self.section.isChecked()
+            or self.spline.isChecked()
+            or isinstance(self.field_choice.currentData(), str)
+        )
+        old = self._drawn if plain else None
+        if old is None:
+            plotter.clear()
+            plotter.clear_plane_widgets()
+            plotter.clear_spline_widgets()
+        drawn: dict[str, tuple[Any, ...]] = {}
+        # The camera stays where it is while the scene is only updated.
+        camera: dict[str, Any] = {} if old is None else {"reset_camera": False}
 
-        plotter.clear()
-        plotter.clear_plane_widgets()
-        plotter.clear_spline_widgets()
-        legend = []
+        def add(name: str, mesh: Callable[[], Any], content: tuple[Any, ...], **look: Any) -> None:
+            """Draw actor ``name``, unless it shows ``content`` in this look already."""
+            made_from = (*content, look)
+            name = actor_name(name)
+            drawn[name] = made_from
+            if old is not None and name in plotter.actors and _same(old.get(name), made_from):
+                return
+            plotter.add_mesh(mesh(), name=name, **look, **camera)
+
+        legend: list[list[str]] = []
         for layer in self.layers.values():
             if layer.visible and layer.polylines:
                 for kind, polylines in layer.polylines.items():
-                    merged = _merged_lines(polylines)
-                    if merged is None:
+                    if not any(len(line) >= 2 for line in polylines):
                         continue
                     # One actor per kind of line: far cheaper to build and to render
                     # than one actor per polyline.
-                    plotter.add_mesh(
-                        merged,
+                    add(
+                        f"{layer.key}:{kind}",
+                        partial(_merged_lines, polylines),
+                        (polylines,),
                         color=RIGGING_COLORS.get(kind, layer.color),
                         line_width=LINE_WIDTHS.get(kind, 2),
                     )
@@ -2010,8 +2151,7 @@ class View3DPanel(QWidget):
                     legend.append([layer.legend_name, layer.color])
             if not layer.visible or len(layer.faces) == 0:
                 continue
-            faces = np.hstack([np.full((len(layer.faces), 1), 3), layer.faces]).ravel()
-            mesh = pv.PolyData(np.asarray(layer.points, dtype=float), faces)
+            surface = partial(_surface_mesh, layer.points, layer.faces)
             mode = self.display_mode.currentText()
             wire = layer.kind == "rest" or mode == "Wireframe"
             style = "wireframe" if wire else "surface"
@@ -2020,9 +2160,10 @@ class View3DPanel(QWidget):
             deviation = self._design_deviation(layer)
             if deviation is not None:
                 # The deviation from the design is drawn on the design surface itself.
+                mesh = surface()
                 plotter.add_mesh(
                     mesh,
-                    name=layer.key,
+                    name=actor_name(layer.key),
                     show_edges=with_edges,
                     style=style,
                     **self._deviation_kwargs(mesh, deviation),
@@ -2030,16 +2171,16 @@ class View3DPanel(QWidget):
                 legend.append([layer.legend_name, layer.color])
                 continue
             if self.shows_panel_colours(layer.key) and layer.face_colors is not None:
-                mesh.cell_data["rgb"] = layer.face_colors
                 rgb_kwargs: dict[str, Any] = {"show_edges": with_edges}
                 if not layer.converged:
                     # Never drawn like a normal result: red mesh edges over its colours.
                     rgb_kwargs = {"show_edges": True, "edge_color": "#b42318"}
-                plotter.add_mesh(
-                    mesh,
+                add(
+                    layer.key,
+                    partial(_surface_mesh, layer.points, layer.faces, layer.face_colors),
+                    (layer.points, layer.faces, layer.face_colors),
                     scalars="rgb",
                     rgb=True,
-                    name=layer.key,
                     style=style,
                     **rgb_kwargs,
                 )
@@ -2055,7 +2196,9 @@ class View3DPanel(QWidget):
                 colour_by = None
                 style, opacity = "wireframe", 0.25
             kwargs: dict[str, Any]
+            mesh = None
             if colour_by is not None and not layer.stale and layer.converged:
+                mesh = surface()
                 kwargs = self._field_kwargs(mesh, colour_by)
             else:
                 kwargs = {"color": layer.color}
@@ -2066,22 +2209,35 @@ class View3DPanel(QWidget):
                 # Never drawn like a normal result: red mesh edges over the layer colour.
                 kwargs.update(show_edges=True, edge_color="#b42318")
             if self.section.isChecked() and layer.kind != "design":
-                plotter.add_mesh_clip_plane(mesh, **kwargs)
+                plotter.add_mesh_clip_plane(surface() if mesh is None else mesh, **kwargs)
             else:
                 kwargs.setdefault("show_edges", with_edges or layer.kind not in SMOOTH_KINDS)
-                plotter.add_mesh(mesh, name=layer.key, **kwargs)
+                if mesh is not None:
+                    plotter.add_mesh(mesh, name=actor_name(layer.key), **kwargs)
+                else:
+                    add(layer.key, surface, (layer.points, layer.faces), **kwargs)
             if layer.tapes:
                 # Every tape in one line actor (one actor per tape was 462 actors on the
                 # full-size fixture, each a draw call in every frame).
                 edges = np.vstack([np.asarray(e).reshape(-1, 2) for e in layer.tapes.values()])
-                lines = np.hstack([np.full((len(edges), 1), 2), edges]).ravel()
-                plotter.add_mesh(
-                    pv.PolyData(np.asarray(layer.points, dtype=float), lines=lines),
+                add(
+                    f"{layer.key}:tapes",
+                    partial(_edge_mesh, layer.points, edges),
+                    (layer.points, edges),
                     color="#d62728",
                     line_width=3,
                 )
             legend.append([layer.legend_name, layer.color])
-        if legend:
+        if old is not None:
+            for name in old.keys() - drawn.keys():
+                plotter.remove_actor(name)
+        if old is not None and _same(old.get(LEGEND), (legend,)):
+            pass  # shown already
+        elif not legend and old is not None:
+            plotter.remove_legend()
+        elif legend:
+            if old is not None:
+                plotter.remove_legend()
             # Lower left: the view cube is top right and the colour scale on the right.
             # VTK scales the text to fill the box: keep it small for the short names.
             height = min(0.04 * len(legend), 0.2)
@@ -2100,6 +2256,8 @@ class View3DPanel(QWidget):
                 resolution=200,
                 interaction_event="end",
             )
+        drawn[LEGEND] = (legend,)
+        self._drawn = drawn if plain else None
         self._add_selection_actor(plotter)
         self._add_hint_actor(plotter)
 
@@ -2109,8 +2267,6 @@ class View3DPanel(QWidget):
         """The selection row: what is selected, Face selection, the nudge arrows and
         step for a selected special shape, and Symmetry axis… (as the Special shapes'
         On the balloon tab)."""
-        from envelopelab_app.placement_view import NUDGE_STEPS_MM
-
         row = QHBoxLayout()
         row.setSpacing(4)
         row.addWidget(QLabel("Selected:"))
@@ -2512,20 +2668,25 @@ class View3DPanel(QWidget):
         p = drag.placement
         where = self.controller.describe_position(p.gore, p.across, p.tape_position)
         self.info.setText(f"Moving {drag.name}: {where}; release to place it")
-        self._draw_drag_outline()
+        self._draw_drag(self.controller.drag_motions(drag.name, p))
         return drag.placement
 
     def end_shape_drag(self) -> bool:
         """Place the dragged shape where its preview is (one undo step); True if it moved."""
         drag, self.drag = self.drag, None
-        self._remove_drag_outline()
         if drag is None:
+            self._end_drag_drawing()
             return False
         p, s = drag.placement, drag.start
         if (p.gore, p.tape_position, p.across) == (s.gore, s.tape_position, s.across):
+            self._end_drag_drawing()
             self.info.setText("")
             return False
+        # Not rendered before the move, which draws the shapes at the new place at once.
+        self._end_drag_drawing(render=False)
         moved = self.controller.place_shape(drag.name, p)
+        if self.plotter is not None:
+            self.plotter.render()
         where = self.controller.describe_position(p.gore, p.across, p.tape_position)
         self.info.setText(
             f"Moved {drag.name} to {where}; it is being placed (see Special shapes)"
@@ -2537,15 +2698,18 @@ class View3DPanel(QWidget):
     def cancel_shape_drag(self) -> None:
         """Stop dragging without moving the shape."""
         self.drag = None
-        self._remove_drag_outline()
+        self._end_drag_drawing()
         self.info.setText("")
 
-    def _draw_drag_outline(self) -> None:
+    def _draw_drag(self, motions: dict[str, np.ndarray]) -> None:
+        """Draw the dragged shape (and the shapes mirrored with it) moved by ``motions``,
+        and its footprint at the new place, in one frame."""
         plotter, drag = self.plotter, self.drag
         if plotter is None or drag is None or drag.outline is None:
             return
         import pyvista as pv
 
+        pose_shapes(plotter, motions)
         plotter.add_mesh(
             pv.lines_from_points(drag.outline),
             color=DRAG_COLOR,
@@ -2553,13 +2717,19 @@ class View3DPanel(QWidget):
             name=DRAG_ACTOR,
             pickable=False,
             reset_camera=False,
+            render=False,
         )
         plotter.render()
 
-    def _remove_drag_outline(self) -> None:
-        if self.plotter is not None and DRAG_ACTOR in self.plotter.actors:
-            self.plotter.remove_actor(DRAG_ACTOR)
-            self.plotter.render()
+    def _end_drag_drawing(self, render: bool = True) -> None:
+        """Remove the drag's outline and put the shapes back where they are drawn."""
+        plotter = self.plotter
+        if plotter is None or DRAG_ACTOR not in plotter.actors:
+            return
+        plotter.remove_actor(DRAG_ACTOR, render=False)
+        reset_shape_poses(plotter)
+        if render:
+            plotter.render()
 
     def _toggle_drag(self, on: bool) -> None:
         if on:
@@ -2580,12 +2750,15 @@ class View3DPanel(QWidget):
             return None
         from vtkmodules.vtkRenderingCore import vtkCellPicker
 
-        actors = {k: plotter.actors[k] for k in keys if k in plotter.actors}
+        actors = {k: plotter.actors[n] for k in keys if (n := actor_name(k)) in plotter.actors}
         if not actors:
             return None
-        picker = vtkCellPicker()
-        picker.SetTolerance(0.0005)
-        picker.PickFromListOn()
+        if self._picker is None:
+            self._picker = vtkCellPicker()
+            self._picker.SetTolerance(0.0005)
+            self._picker.PickFromListOn()
+        picker = self._picker
+        picker.InitializePickList()
         for actor in actors.values():
             picker.AddPickList(actor)
         x, y = plotter.iren.interactor.GetEventPosition()

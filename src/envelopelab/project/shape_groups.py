@@ -177,6 +177,14 @@ def _angle(deg: float) -> float:
     return 180.0 if out == -180.0 else out
 
 
+def mirror_placement(pl: dict[str, Any], line: float, gores: int) -> None:
+    """Mirror placement data ``pl`` (m, deg; changed in place) in the meridian plane at
+    gore position ``line`` (gore widths) of ``gores`` gores."""
+    g = 2.0 * line - _gore_position(pl["gore"], pl["across"])
+    pl["gore"], pl["across"] = _from_gore_position(g, gores)
+    pl["lean_toward_deg"] = _angle(-float(pl["lean_toward_deg"]))
+
+
 def mirrored(spec: ShapeSpec, line: float, gores: int) -> dict[str, Any]:
     """JSON data of ``spec`` mirrored in the meridian plane at gore position ``line``
     (module docstring): placement, lean direction, feed holes, seam turn, panel widths
@@ -198,10 +206,7 @@ def mirrored(spec: ShapeSpec, line: float, gores: int) -> dict[str, Any]:
         The mirrored shape's data (m, deg), under the same name.
     """
     data = spec.model_dump(mode="json")
-    pl = data["placement"]
-    g = 2.0 * line - _gore_position(pl["gore"], pl["across"])
-    pl["gore"], pl["across"] = _from_gore_position(g, gores)
-    pl["lean_toward_deg"] = _angle(-float(pl["lean_toward_deg"]))
+    mirror_placement(data["placement"], line, gores)
     for hole in data["feed_holes"]:  # round the envelope flips, up the tape stays
         hole["across"] = -float(hole["across"])
     data["seam_offset_deg"] = _angle(-float(data["seam_offset_deg"]))

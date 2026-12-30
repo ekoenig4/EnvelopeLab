@@ -7,11 +7,13 @@ specification and envelope (a key from both), recomputes only the shapes whose k
 changed, in a worker thread, and announces new results with ``updated``. A result
 computed for an older key is never taken as current.
 
-Edits show at once, as in a game engine's viewport: every change first gets a *preview*
-(:func:`envelopelab.project.shapes.shape_preview`: the 3D skin only, tens of ms) from its
-own worker, drawn as soon as it arrives; the full placement (pieces flattened, checks run)
-starts once the edits pause for :attr:`ShapeService.settle_ms`. While a shape waits for
-its full placement the views draw the newest preview or placement
+Edits show at once, as in a game engine's viewport: a shape that is moved is drawn at its
+new place in the same frame, its last skin carried there as a rigid body
+(:func:`envelopelab.project.shapes.display_motion`, ADR-0089). Every change also gets a
+*preview* (:func:`envelopelab.project.shapes.shape_preview`: the 3D skin only, about 0.1 s
+to 0.3 s) from its own worker, drawn as soon as it arrives; the full placement (pieces
+flattened, checks run) starts once the edits pause for :attr:`ShapeService.settle_ms`.
+While a shape waits for its full placement the views draw the newest preview or placement
 (:meth:`ShapeService.shown`), never nothing. Previews are drawing aids only: checks, cut
 pieces, simulations and exports always use the full placement (:meth:`ShapeService.
 result`). The envelope surface the shapes sit on is built once per envelope (its host
@@ -208,6 +210,9 @@ class ShapeService(QObject):
         self._pending: _Batch | None = None
         self._preview_worker: _DesignWorker | None = None
         self._preview_queued: _Batch | None = None
+        self._preview_soon = QTimer(self)
+        self._preview_soon.setSingleShot(True)
+        self._preview_soon.timeout.connect(self._next_preview)
         #: What each shape is drawn as (newest preview or placement with a design), and
         #: the order in which keys became current (a late result never replaces a newer).
         self._latest: dict[str, ShapeResult] = {}
@@ -225,6 +230,7 @@ class ShapeService(QObject):
         self.solver_simulations = {}
         self._queued = self._pending = self._preview_queued = None
         self._settle.stop()
+        self._preview_soon.stop()
         self._latest, self._order = {}, {}
         self._host = None
 
@@ -300,12 +306,22 @@ class ShapeService(QObject):
             for s in shapes
             if self.results.get(s.name) is None or self.results[s.name].key != self.keys[s.name]
         ]
+        if changed:
+            # Before the workers start: the views first draw a moved shape at its new place
+            # (ADR-0089), without sharing the interpreter with a placement.
+            self.updated.emit()
+            if self.keys is not keys:
+                return  # a listener made another edit, which placed the shapes
         if jobs:
             previews = [
                 job for job in jobs if job[0] in self._latest and self._latest[job[0]].key != job[1]
             ]
             if previews:  # shapes already drawn: show the edit at once
-                self._start_preview(design, patterns, previews)
+                if self.settle_ms > 0:  # once the edit is drawn (the event loop's next turn)
+                    self._preview_queued = (design, patterns, previews)
+                    self._preview_soon.start(0)
+                else:
+                    self._start_preview(design, patterns, previews)
             if self.settle_ms > 0 and previews:
                 if self._pending is None:
                     self.busyChanged.emit(True)
@@ -313,8 +329,6 @@ class ShapeService(QObject):
                 self._settle.start(self.settle_ms)
             else:
                 self._start(design, patterns, jobs)
-        if changed:
-            self.updated.emit()
 
     def _settled(self) -> None:
         """The edits paused: place the shapes in full."""
@@ -352,10 +366,16 @@ class ShapeService(QObject):
             if built is not None and built[0] == self.host_hash and self._host != built:
                 self._host = built  # the current envelope's surface: the placement reuses it
             worker.deleteLater()
+        self._next_preview()
+
+    def _next_preview(self) -> None:
+        """Start the previews waiting, if they are still wanted."""
         if self._preview_queued is not None:
             design, patterns, jobs = self._preview_queued
             self._preview_queued = None
-            jobs = [(n, k, s) for n, k, s in jobs if self.keys.get(n) == k]
+            jobs = [
+                (n, k, s) for n, k, s in jobs if self.keys.get(n) == k and self.result(n) is None
+            ]
             if jobs:
                 self._start_preview(design, patterns, jobs)
 

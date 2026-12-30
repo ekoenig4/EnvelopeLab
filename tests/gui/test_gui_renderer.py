@@ -18,6 +18,7 @@ from pytestqt.qtbot import QtBot
 
 from envelopelab.project.simulation import build_solver_model
 from envelopelab_app.main_window import MainWindow
+from envelopelab_app.placement_view import actor_name
 
 from .gui_support import GORE_PROJECT
 
@@ -629,4 +630,152 @@ def test_the_turntable_survives_picking_and_lets_the_drag_tool_move_shapes(
     np.testing.assert_allclose(view.turntable.pose().position, still.position)
     view.drag_shapes.setChecked(False)
     assert view.turntable.press_hook is None
+    w.close()
+
+
+def _scene(plotter: Any) -> dict[str, tuple[np.ndarray, Any, Any]]:
+    """Every layer's actor: its points (m), its colours and its look."""
+    out = {}
+    for name, actor in plotter.actors.items():
+        data = getattr(getattr(actor, "mapper", None), "dataset", None)
+        if data is None or not name.startswith(("design", "shape", "marks", "symmetry", "rigging")):
+            continue
+        rgb = data.cell_data.get("rgb")
+        look = (actor.prop.style, actor.prop.show_edges, actor.prop.color.hex_rgb)
+        out[name] = (np.asarray(data.points), None if rgb is None else np.asarray(rgb), look)
+    return out
+
+
+def test_the_scene_is_updated_to_what_a_rebuild_draws(qtbot: QtBot, settings: QSettings) -> None:
+    w = MainWindow(settings, enable_3d=True, interactive=False)
+    qtbot.addWidget(w)
+    w.show()
+    session = w.open_project(GORE_PROJECT)
+    assert session is not None
+    view, service, plotter = w.view3d, w.controller.shapes, w.view3d.plotter
+    w.show_panel("view3d")
+    w.shapes.add_shape("dome")
+    w.shapes.add_shape("tube")
+    assert service.wait(120_000)
+    # PyVista takes a name with a hyphen for a part of the name before it.
+    assert w.controller.edit("update_shape", session.state.shapes[1].name, {"name": "Dome-2"})
+    assert service.wait(120_000)
+    dome, tube = (s.name for s in session.state.shapes)
+    assert (dome, tube) == ("Dome", "Dome-2")
+    plotter.camera.position = (30.0, 5.0, 12.0)
+
+    def check(kept: str | None, changed: str | None) -> None:
+        """The updated scene is the rebuilt one, and only what changed was drawn again."""
+        plotter.render()
+        actors = dict(plotter.actors)
+        if kept is not None:
+            assert actors[kept] is before[kept]
+        if changed is not None:
+            assert actors[changed] is not before[changed]
+        updated = _scene(plotter)
+        view._drawn = None  # build the next one from scratch
+        camera = plotter.camera.position
+        view.redraw()
+        plotter.camera.position = camera
+        rebuilt = _scene(plotter)
+        assert updated.keys() == rebuilt.keys()
+        for name, (points, rgb, look) in updated.items():
+            np.testing.assert_array_equal(points, rebuilt[name][0], err_msg=name)
+            assert look == rebuilt[name][2]
+            assert (rgb is None) == (rebuilt[name][1] is None)
+            if rgb is not None:
+                np.testing.assert_array_equal(rgb, rebuilt[name][1], err_msg=name)
+
+    before = dict(plotter.actors)
+    place = session.state.shapes[0].placement
+    camera = plotter.camera.position
+    assert w.controller.place_shape(dome, place.model_copy(update={"gore": place.gore + 1}))
+    assert plotter.camera.position == camera
+    check(actor_name(f"shape:{tube}"), f"shape:{dome}")
+    assert service.wait(120_000)
+    before = dict(plotter.actors)
+    assert w.controller.edit("set_gore_count", 14)
+    assert service.wait(120_000)
+    check(None, "design")
+    before = dict(plotter.actors)
+    view.display_mode.setCurrentText("Wireframe")
+    view.redraw()
+    check(None, "design")
+    before = dict(plotter.actors)
+    assert w.controller.edit("remove_shape", tube)
+    check("design", None)
+    assert not any(name.startswith(actor_name(f"shape:{tube}")) for name in plotter.actors)
+    assert f"shape:{dome}" in plotter.actors
+    # A widget, and back.
+    view.section.setChecked(True)
+    view.section.setChecked(False)
+    before = dict(plotter.actors)
+    check(None, None)
+    w.close()
+
+
+def test_a_dragged_shape_and_its_twin_move_with_the_pointer(
+    qtbot: QtBot, settings: QSettings
+) -> None:
+    from envelopelab.project import edits
+
+    w = MainWindow(settings, enable_3d=True, interactive=False)
+    qtbot.addWidget(w)
+    w.resize(1600, 1000)
+    w.show()
+    session = w.open_project(GORE_PROJECT)
+    assert session is not None
+    w.shapes.add_shape("dome")
+    assert edits.add_symmetry_axis(session, "Face centre", 5.0)
+    twin = edits.mirror_shape(session, "Dome", "Face centre")
+    service = w.controller.shapes
+    assert service.wait(120_000)
+    start = session.state.shapes[0].placement
+    surface = w.controller.envelope_surface()
+    assert surface is not None
+    point = surface.point(np.array([start.tape_position]), np.array([surface.theta_at(3)]))[0]
+
+    def drawn(plotter: Any, name: str) -> np.ndarray:
+        actor = plotter.actors[f"shape:{name}"]
+        points = np.asarray(actor.mapper.dataset.points)
+        return np.asarray(points @ actor.user_matrix[:3, :3].T + actor.user_matrix[:3, 3])
+
+    w.show_panel("view3d")
+    view, plotter = w.view3d, w.view3d.plotter
+    plotter.render()  # VTK fills the actors' data when they are first drawn
+    at_rest = {n: drawn(plotter, n) for n in ("Dome", twin)}
+    # Cancelled: everything is back.
+    assert view.begin_shape_drag("Dome")
+    view.drag_shape_to(point)
+    dragged = {n: drawn(plotter, n) for n in ("Dome", twin)}
+    assert all(np.abs(dragged[n] - at_rest[n]).max() > 0.5 for n in dragged)
+    view.cancel_shape_drag()
+    for name, points in at_rest.items():
+        np.testing.assert_allclose(drawn(plotter, name), points, atol=1e-9)
+    # Released: drawn where it was let go at once, and that is where it is placed.
+    assert view.begin_shape_drag("Dome")
+    view.drag_shape_to(point)
+    assert view.end_shape_drag()
+    for name, points in dragged.items():
+        np.testing.assert_allclose(drawn(plotter, name), points, atol=1e-6)
+    assert service.wait(120_000)
+    for name, points in dragged.items():
+        np.testing.assert_allclose(drawn(plotter, name), points, atol=1e-6)
+    # The same in the On the balloon tab.
+    w.show_panel("shapes")
+    qtbot.waitUntil(lambda: w.shapes.placement.gpu_view is not None, timeout=10_000)
+    gpu = w.shapes.placement.gpu_view
+    assert gpu is not None
+    back = surface.point(np.array([start.tape_position]), np.array([surface.theta_at(2)]))[0]
+    gpu.plotter.render()
+    at_rest = {n: drawn(gpu.plotter, n) for n in ("Dome", twin)}
+    gpu.drag_to("Dome", back)
+    assert "drag-marker" not in gpu.plotter.actors
+    dragged = {n: drawn(gpu.plotter, n) for n in ("Dome", twin)}
+    assert all(np.abs(dragged[n] - at_rest[n]).max() > 0.5 for n in dragged)
+    gpu._release(None, "")
+    for name, points in dragged.items():
+        np.testing.assert_allclose(drawn(gpu.plotter, name), points, atol=1e-6)
+    assert session.state.shapes[0].placement.gore == 2
+    assert service.wait(120_000)
     w.close()

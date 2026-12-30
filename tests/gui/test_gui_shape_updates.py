@@ -96,3 +96,70 @@ def test_an_edit_is_previewed_at_once_and_placed_when_the_edits_pause(
     assert result is not None and result.design is not None and not result.design.preview
     shown = service.shown(spec.name)
     assert shown is result
+
+
+def test_a_moved_shape_is_drawn_at_its_new_place_at_once(gore_window: MainWindow) -> None:
+    gore_window.show_panel("shapes")
+    panel, view = gore_window.shapes, gore_window.view3d
+    service = gore_window.controller.shapes
+    panel.add_shape("dome")
+    assert service.wait(120_000)
+    spec = panel.spec()
+    assert spec is not None
+    before = panel.placement_data().shapes[0]
+    view.refresh()
+    key = f"shape:{spec.name}"
+    drawn = view.layers[key].points
+    # A quarter of the way round: the move is a rigid turn about the envelope's axis.
+    assert gore_window.controller.design is not None
+    gores = gore_window.controller.design.gores
+    assert gores is not None
+    there = spec.placement.model_copy(update={"gore": spec.placement.gore + 2})
+    assert gore_window.controller.place_shape(spec.name, there)
+    assert service.result(spec.name) is None  # not placed there yet
+    during = panel.placement_data().shapes[0]
+    a = 2.0 * np.pi * 2 / gores.count
+    turn = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
+    np.testing.assert_allclose(during.points, before.points @ turn.T, atol=1e-6)
+    np.testing.assert_allclose(during.base3d, turn @ before.base3d, atol=1e-6)
+    assert panel.placement_data().shapes[0].points is during.points  # drawn once per move
+    view.refresh()
+    np.testing.assert_allclose(view.layers[key].points, drawn @ turn.T, atol=1e-6)
+    assert "updating" in view.layers[key].label
+    # Placed there, it is where it was drawn.
+    assert service.wait(120_000)
+    view.refresh()
+    np.testing.assert_allclose(view.layers[key].points, drawn @ turn.T, atol=1e-6)
+    assert "current" in view.layers[key].label
+
+
+def test_moving_a_shape_does_not_build_the_envelope_layers_again(
+    gore_window: MainWindow, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from envelopelab_app.panels import view3d
+
+    calls: list[int] = []
+    build = view3d.display_surface  # type: ignore[attr-defined]
+
+    def counted(*args: object, **kwargs: object) -> object:
+        calls.append(1)
+        return build(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(view3d, "display_surface", counted)
+    controller, view = gore_window.controller, gore_window.view3d
+    gore_window.shapes.add_shape("dome")
+    assert controller.shapes.wait(120_000)
+    view.refresh()
+    calls.clear()
+    surface = view.layers["design"].points
+    assert controller.session is not None
+    spec = controller.session.state.shapes[0]
+    there = spec.placement.model_copy(update={"gore": spec.placement.gore + 1})
+    assert controller.place_shape(spec.name, there)
+    assert controller.shapes.wait(120_000)
+    view.refresh()
+    assert calls == [] and view.layers["design"].points is surface
+    # An edit of the envelope does.
+    assert controller.edit("set_gore_count", 14)
+    view.refresh()
+    assert len(calls) == 1 and view.layers["design"].points is not surface

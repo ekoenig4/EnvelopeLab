@@ -52,8 +52,14 @@ from envelopelab.project.session import (
     ProjectSession,
 )
 from envelopelab.project.shape_runs import auto_mesh_size
-from envelopelab.project.shapes import envelope_surface, shape_fabrics
+from envelopelab.project.shapes import (
+    display_motion,
+    drag_motion,
+    envelope_surface,
+    shape_fabrics,
+)
 from envelopelab.project.simulation import BuiltModel
+from envelopelab.project.symmetry import linked_placements
 from envelopelab.rigging import RiggingOutputs, rigging_polylines
 from envelopelab_app.settings import Preferences
 from envelopelab_app.shapes_service import ShapeService, ShapeSimulator, ShapeSolveRequest
@@ -432,6 +438,39 @@ class WorkspaceController(QObject):
         self.selectionChanged.emit(target)
 
     # -- special shapes -----------------------------------------------------------------
+
+    def shape_motion(self, name: str) -> Any:
+        """Rigid motion (4 x 4, m) that draws shape ``name`` where it now is while it
+        waits to be placed there (:func:`envelopelab.project.shapes.display_motion`; None:
+        it is drawn where it was placed, or there is nothing to move)."""
+        spec, shown = self._drawn_shape(name)
+        if spec is None or shown is None or self.design is None:
+            return None
+        return display_motion(self.design, shown, spec.placement)
+
+    def drag_motions(self, name: str, placement: Any) -> dict[str, Any]:
+        """Rigid motions (4 x 4, m) that carry shape ``name`` and the shapes mirrored
+        with it from where they are drawn to where they would go with ``name`` at
+        ``placement``, for the views to draw while it is dragged (by shape name; one never
+        placed is left out)."""
+        session, design = self.session, self.design
+        if session is None or design is None or design.gores is None:
+            return {}
+        out = {}
+        for other, target in linked_placements(
+            session.state.shapes, session.state.symmetry_axes, name, placement, design.gores.count
+        ).items():
+            spec, shown = self._drawn_shape(other)
+            if spec is not None and shown is not None:
+                out[other] = drag_motion(design, shown, spec.placement, target)
+        return out
+
+    def _drawn_shape(self, name: str) -> tuple[Any, Any]:
+        """Shape ``name``'s specification and the design it is drawn from (None: none)."""
+        shapes = [] if self.session is None else self.session.state.shapes
+        spec = next((s for s in shapes if s.name == name), None)
+        shown = self.shapes.shown(name)
+        return spec, None if shown is None else shown.design
 
     def shape_host_hash(self) -> str:
         """Hash of the envelope inputs the special shapes are placed from."""
