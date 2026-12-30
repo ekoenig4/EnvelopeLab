@@ -32,7 +32,7 @@ from envelopelab.io.pattern_import import PatternImport
 
 REST_MODEL_FORMAT = "envelopelab.rest-model"
 REST_MODEL_VERSION = 1
-_DEPENDENCIES = ("envelopelab", "numpy", "scipy", "ezdxf", "gmsh", "pydantic", "PyYAML")
+_DEPENDENCIES = ("envelopelab", "numpy", "scipy", "numba", "ezdxf", "gmsh", "pydantic", "PyYAML")
 
 
 def git_commit() -> str:

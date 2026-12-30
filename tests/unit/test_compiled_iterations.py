@@ -15,7 +15,6 @@ import pytest
 import envelopelab.solvers.dynamic_relaxation as dr
 from envelopelab.materials.membrane import MaterialValue, MembraneMaterial, TapeMaterial
 from envelopelab.solvers.dynamic_relaxation import CancellationToken, SolverProgress, solve
-from envelopelab.solvers.kernels import HAVE_NUMBA
 from envelopelab.solvers.model import (
     AMBIENT,
     MAIN_CHAMBER,
@@ -32,8 +31,6 @@ from envelopelab.solvers.model import (
     SymmetryPlane,
 )
 from envelopelab.validation.meshes import cylinder, sheet, sphere
-
-pytestmark = pytest.mark.skipif(not HAVE_NUMBA, reason="the compiled loop needs numba")
 
 ISO = MembraneMaterial.isotropic("iso", 1.0e5, 0.3, areal_mass=0.05)
 TAPE = TapeMaterial(

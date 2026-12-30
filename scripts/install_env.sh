@@ -44,7 +44,7 @@ ZYPPER_XVFB="xvfb-run xauth"
 ZYPPER_REGISTRATION="libusb-1_0-0"
 
 # --- options -------------------------------------------------------------------------
-EXTRAS="dev,docs,gui,fast"
+EXTRAS="dev,docs,gui"
 VENV=".venv"
 PYTHON="${PYTHON:-python3}"
 PM=""
@@ -60,7 +60,7 @@ usage() {
     cat <<'EOF'
 Usage: bash scripts/install_env.sh [options]
 
-  --extras LIST          pip extras to install (default: dev,docs,gui,fast)
+  --extras LIST          pip extras to install (default: dev,docs,gui)
   --venv DIR             virtualenv directory (default: .venv; "none" installs into
                          the current Python environment)
   --python EXE           Python >= 3.12 used to create the virtualenv (default: python3)

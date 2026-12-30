@@ -236,13 +236,13 @@ end. The steps are counted in `iterations` and reported as `newton_steps`.
 
 Each iteration evaluates every triangle's deformation gradient, strain, tension-field
 stress, internal corner forces and consistent pressure loads, and sums them onto the
-nodes (`envelopelab.solvers.kernels.element_forces`). With the optional `fast` extra
-(Numba, ADR-0019) this runs as one compiled loop. Otherwise the vectorized NumPy
-functions of `envelopelab.solvers.membrane` are used. The two give the same forces to
+nodes (`envelopelab.solvers.kernels.element_forces`). This runs as one
+loop compiled by Numba (ADR-0019, ADR-0091). The vectorized NumPy functions of
+`envelopelab.solvers.membrane` are the reference, used with `ENVELOPELAB_NO_JIT=1`. The two give the same forces to
 round-off (relative 1e-12, `tests/unit/test_solver_kernels.py`), so the choice changes
 only run time.
 
-With Numba the whole iteration also runs compiled (ADR-0028). That includes the step,
+The whole iteration also runs compiled (ADR-0028). That includes the step,
 kinetic-energy resets with their new masses, tapes, closures, the projection and the
 residual. It returns to Python every `progress_interval` iterations for the progress
 report, cancellation and time limit. The Python loop is the reference. Forces and masses

@@ -6,11 +6,9 @@ import numpy as np
 import pytest
 from scipy.sparse import csr_matrix
 
-from envelopelab.solvers.kernels import HAVE_NUMBA, element_forces, pressure_corner_forces
+from envelopelab.solvers.kernels import element_forces, pressure_corner_forces
 from envelopelab.solvers.membrane import SLACK, TAUT, WRINKLED, rest_geometry
 from envelopelab.validation.preview_solver import GENERIC_FABRIC
-
-pytestmark = pytest.mark.skipif(not HAVE_NUMBA, reason="the compiled kernel needs numba")
 
 
 def _case(seed: int, n_tri: int = 400) -> tuple[np.ndarray, ...]:

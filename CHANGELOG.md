@@ -3,6 +3,9 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Changed: **Numba is a normal dependency** (ADR-0091), so every installation has the
+  compiled preview solver; `pip install -e ".[gui]"` alone used to leave it out without
+  saying so. The `fast` extra is empty and still accepted. Results are unchanged.
 - Changed: the **preview solver finishes with Newton steps** (ADR-0090), which makes
   special shapes 5 to 20 times faster and a full envelope about 5 times (a 2,656 m³ project
   at the default mesh: envelope 17.9 s to 3.2 s, its slowest shape 88 s to 3.7 s). The

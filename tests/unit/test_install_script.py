@@ -63,7 +63,7 @@ def test_dry_run_prints_the_install_commands() -> None:
     qt = " ".join(script_lists()["APT_QT"])
     assert f"apt-get install -y --no-install-recommends {qt}" in out
     assert "calculix-ccx" in out and "xvfb" in out
-    assert "-m pip install -e .[dev,docs,gui,fast]" in out
+    assert "-m pip install -e .[dev,docs,gui]" in out
     minimal = subprocess.run(
         ["bash", str(SCRIPT), "--dry-run", "--no-system", "--extras", "gui", "--venv", "none"],
         capture_output=True,
@@ -94,11 +94,11 @@ def test_windows_script_dry_run_prints_the_install_commands(tmp_path: Path) -> N
         check=True,
     ).stdout
     assert f"-m venv {venv}" in out
-    assert "-m pip install -e .[gui,fast]" in out
+    assert "-m pip install -e .[gui]" in out
     dev = subprocess.run(
         [pwsh, "-NoProfile", "-File", str(WINDOWS_SCRIPT), "-DryRun", "-Dev", "-Venv", str(venv)],
         capture_output=True,
         text=True,
         check=True,
     ).stdout
-    assert "-m pip install -e .[dev,docs,gui,fast]" in dev
+    assert "-m pip install -e .[dev,docs,gui]" in dev
