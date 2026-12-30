@@ -3,6 +3,8 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Changed: editing a project with mesh shapes is faster: the mesh is no longer copied
+  number by number on every edit. Nothing in the project file changes.
 - Changed: the envelope's seam model is built faster: an edge outline that repeats on every
   gore has its seam allowance measured once. The model is unchanged, bit for bit.
 - Changed: placing domes and revolved shapes is faster: a lookup table that only

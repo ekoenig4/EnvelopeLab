@@ -10,7 +10,7 @@ can be replayed to any point. Artifact staleness is decided by fingerprints
 
 from __future__ import annotations
 
-import copy
+import pickle
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -137,6 +137,13 @@ def _state_data(state: DesignState) -> tuple[dict[str, Any], dict[str, Any]]:
 
 def _shapes_data(state: DesignState) -> list[dict[str, Any]]:
     return [s.model_dump(mode="json") for s in state.shapes]
+
+
+def _copied[Data](data: Data) -> Data:
+    """A deep copy of JSON data (several times faster than ``copy.deepcopy`` for the
+    thousands of vertices of a mesh shape)."""
+    out: Data = pickle.loads(pickle.dumps(data, pickle.HIGHEST_PROTOCOL))
+    return out
 
 
 def _axes_data(state: DesignState) -> list[dict[str, Any]]:
@@ -459,7 +466,7 @@ class ProjectSession:
         """
         design, patterns = _state_data(self.project.state)
         letters = _row_letters(design)
-        design, patterns = copy.deepcopy(design), copy.deepcopy(patterns)
+        design, patterns = _copied(design), _copied(patterns)
         mutate(design, patterns)
         # Row-anchored crest-loft stations follow their rows through every edit.
         sync_taper_anchors(design)
@@ -474,14 +481,14 @@ class ProjectSession:
 
             new_frame = _envelope_frame(DesignDocument.model_validate(design))
             if new_frame is not None:
-                moved = copy.deepcopy((shapes, overlays, axes))
+                moved = _copied((shapes, overlays, axes))
                 if follow_envelope([*moved[0], *moved[1]], moved[2], old_frame, new_frame):
                     shapes, overlays, axes = moved
         if axes and gores.get("count"):
             # A gore count change moves the axes' azimuths: mirror the twins again.
             from envelopelab.project.symmetry import sync_twins
 
-            shapes = copy.deepcopy(shapes)
+            shapes = _copied(shapes)
             sync_twins(shapes, shapes, axes, int(gores["count"]))
         # A renamed row keeps its panel colours.
         colours = renamed(self.project.state.colours, letters, _row_letters(design), shapes=False)
@@ -535,8 +542,8 @@ class ProjectSession:
 
         design, patterns = _state_data(self.project.state)
         before = _shapes_data(self.project.state)
-        shapes = copy.deepcopy(before)
-        axes = copy.deepcopy(_axes_data(self.project.state))
+        shapes = _copied(before)
+        axes = _copied(_axes_data(self.project.state))
         mutate(shapes, axes)
         gores = self.project.state.design.gores
         if gores is not None:
@@ -579,7 +586,7 @@ class ProjectSession:
         state = self.project.state
         design, patterns = _state_data(state)
         before = _overlays_data(state)
-        overlays = copy.deepcopy(before)
+        overlays = _copied(before)
         mutate(overlays)
         colours = renamed(
             state.colours,

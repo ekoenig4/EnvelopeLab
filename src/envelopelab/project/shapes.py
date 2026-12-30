@@ -431,6 +431,14 @@ class MeshShape(_ShapeBase):
     source: str = ""
     panels: int = Field(default=12, ge=2, le=64)
 
+    def __deepcopy__(self, memo: dict[int, Any] | None = None) -> MeshShape:
+        # The rows are tuples of numbers, so new lists of the same rows are a full copy;
+        # visiting every number of a large mesh took most of the time of an edit.
+        memo = {} if memo is None else memo
+        for rows in (self.vertices, self.triangles):
+            memo[id(rows)] = list(rows)
+        return super().__deepcopy__(memo)
+
 
 ShapeSpec = Annotated[
     DomeShape | TubeShape | RevolvedShape | MeshShape, Field(discriminator="kind")
