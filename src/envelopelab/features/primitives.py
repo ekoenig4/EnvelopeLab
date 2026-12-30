@@ -2238,9 +2238,19 @@ class _GorePiece(_Piece):
         self._forward = RegularGridInterpolator(
             (self.t, self.ph), xy, bounds_error=False, fill_value=None
         )
-        flat_pts = xy.reshape(-1, 2)
-        _, first = np.unique(np.round(flat_pts, 10), axis=0, return_index=True)
-        self._pts, self._params = flat_pts[first], self._params_grid[first]
+        self._distinct: tuple[FloatArray, FloatArray] | None = None
+
+    def _inverse_table(self) -> tuple[FloatArray, FloatArray]:
+        """Distinct flat grid points (m) and their ``(t, phi)``, for :meth:`inverse`.
+
+        Made on first use: most pieces are never looked up backwards, and sorting the
+        grid took half the time of placing a dome.
+        """
+        if self._distinct is None:
+            flat_pts = self.xy.reshape(-1, 2)
+            _, first = np.unique(np.round(flat_pts, 10), axis=0, return_index=True)
+            self._distinct = flat_pts[first], self._params_grid[first]
+        return self._distinct
 
     def edge_lengths(self) -> tuple[float, float]:
         """Flat lengths of the left and right seam edges, m."""
@@ -2319,10 +2329,11 @@ class _GorePiece(_Piece):
     def inverse(self, xy: FloatArray) -> tuple[FloatArray, FloatArray]:
         from scipy.interpolate import LinearNDInterpolator, NearestNDInterpolator
 
-        val = LinearNDInterpolator(self._pts, self._params)(xy)
+        pts, params = self._inverse_table()
+        val = LinearNDInterpolator(pts, params)(xy)
         bad = np.isnan(val).any(axis=1)
         if bad.any():
-            val[bad] = NearestNDInterpolator(self._pts, self._params)(xy[bad])
+            val[bad] = NearestNDInterpolator(pts, params)(xy[bad])
         return val[:, 0], val[:, 1]
 
 
@@ -3232,19 +3243,21 @@ def preview_primitive(
     """A placed primitive's 3D skin and footprint only, fast enough to draw on every edit.
 
     The skin is built exactly as :func:`design_primitive` builds it (same base frame,
-    profile, seams, splits and cap), with ``samples`` footprint points instead of 720. The
+    profile, seams, splits and cap), with ``samples`` footprint points instead of 720 (a
+    free-form mesh is clipped and cut along its seams as for its placement, ADR-0089). The
     cut pieces are not flattened and nothing is checked, so the result is a drawing aid
     only (``preview`` is True; its pieces, attachment, marks and checks are empty): the
     design, its checks and the build pack always come from :func:`design_primitive`.
 
     Parameters
     ----------
-    primitive : Dome, Tube or Revolved
-        Feature definition, m and deg (a free-form shape has no preview).
+    primitive : Dome, Tube, Revolved or FreeformShape
+        Feature definition, m and deg.
     surface : EnvelopeSurface
         Host envelope.
     samples : int
-        Footprint samples round the axis.
+        Footprint samples round the axis (a free-form shape's footprint keeps its own
+        vertices).
 
     Returns
     -------
@@ -3254,10 +3267,8 @@ def preview_primitive(
     Raises
     ------
     PrimitiveError
-        When the primitive cannot be placed, or it is a free-form shape.
+        When the primitive cannot be placed.
     """
-    if isinstance(primitive, FreeformShape):
-        raise PrimitiveError(f"{primitive.name}: a free-form shape has no fast preview")
     primitive.validate()
     pl = primitive.placement
     if not 1 <= pl.gore <= surface.gore_count:
@@ -3267,10 +3278,20 @@ def preview_primitive(
         raise PrimitiveError(f"{primitive.name}: tape position must be within (0, {length:.3f}) m")
     s0, theta0 = pl.tape_position, surface.theta_at(pl.gore, pl.across)
     base, axis, b1, b2 = _axis_frame(surface, pl, s0, theta0)
-    skin = _Skin(primitive, surface, base, axis, b1, b2, samples)
-    fp = skin.at(np.zeros(samples), skin.phi)
+    skin: Any
+    if isinstance(primitive, FreeformShape):
+        from envelopelab.features.freeform import build_mesh_skin
+
+        try:
+            skin = build_mesh_skin(primitive, surface, base, axis, b1, b2, flatten=False)
+        except FeatureBuildError as exc:
+            raise PrimitiveError(str(exc)) from exc
+        fp_phi, fp = _mesh_footprint(skin)
+    else:
+        skin = _Skin(primitive, surface, base, axis, b1, b2, samples)
+        fp_phi, fp = skin.phi, skin.at(np.zeros(samples), skin.phi)
+        _check_splits(primitive, skin)
     fp_s, fp_theta, _ = surface.locate(fp)
-    _check_splits(primitive, skin)
     return PrimitiveDesign(
         primitive=primitive,
         surface=surface,
@@ -3280,7 +3301,7 @@ def preview_primitive(
         axis=axis,
         b1=b1,
         b2=b2,
-        footprint_phi=skin.phi,
+        footprint_phi=fp_phi,
         footprint_points=fp,
         footprint_s=fp_s,
         footprint_theta=fp_theta,
@@ -4197,6 +4218,13 @@ def primitive_appendage(
     )
 
 
+def _mesh_footprint(skin: Any) -> tuple[FloatArray, FloatArray]:
+    """A free-form skin's footprint in increasing angle round the axis: rad, m."""
+    phi = np.mod(skin.rim_phi, 2.0 * math.pi)
+    order = np.argsort(phi)
+    return phi[order], skin.x[skin.rim_loop][order]
+
+
 def _design_freeform(
     shape: FreeformShape,
     surface: EnvelopeSurface,
@@ -4224,9 +4252,7 @@ def _design_freeform(
         skin = build_mesh_skin(shape, surface, base, axis, b1, b2)
     except FeatureBuildError as exc:
         raise PrimitiveError(str(exc)) from exc
-    order = np.argsort(np.mod(skin.rim_phi, 2.0 * math.pi))
-    fp = skin.x[skin.rim_loop][order]
-    fp_phi = np.mod(skin.rim_phi, 2.0 * math.pi)[order]
+    fp_phi, fp = _mesh_footprint(skin)
     fp_s, fp_theta, _ = surface.locate(fp)
     g_centre = shape.placement.gore - 0.5 + shape.placement.across
     pieces: list[CutPiece] = []

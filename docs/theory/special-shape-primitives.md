@@ -92,7 +92,25 @@ closer than the sample spacing is not detected.
 flattened, no allowance offset, no mark, attachment line or check. Its skin differs from
 the designed one only through the footprint interpolation (under 0.1 mm for the fixture
 shapes, `tests/unit/test_shape_preview.py`). It is a drawing aid while a value is
-edited (ADR-0051), flagged `preview`, and never used as a result.
+edited (ADR-0051), flagged `preview`, and never used as a result. A free-form mesh is
+clipped and cut into its panels exactly as for its placement; only the flattening is left
+out, so its preview is the designed skin itself (ADR-0089).
+
+### Drawing a moved shape
+
+From the moment a shape is moved until its preview arrives, the views draw its last skin
+carried to the new place as a rigid body (`project.shapes.display_motion`, ADR-0089). With
+\(F = [\mathbf{b}_1\ \mathbf{b}_2\ \mathbf{a}]\) the shape's frame and \(\mathbf{p}\)
+its base point on the drawn envelope, before (0) and after (1) the move, a drawn point goes
+to
+
+\[
+\mathbf{x}' = R\,(\mathbf{x} - \mathbf{p}_0) + \mathbf{p}_1, \qquad R = F_1 F_0^T .
+\]
+
+Round the axis of the envelope this is exact, since the envelope is a surface of
+revolution. Up the tape the curvature changes, so the footprint of the old place does not
+lie exactly on the envelope at the new one.
 
 ## Cutting pattern
 

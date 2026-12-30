@@ -3,6 +3,28 @@
 All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
+- Changed: **Numba is a normal dependency** (ADR-0091), so every installation has the
+  compiled preview solver; `pip install -e ".[gui]"` alone used to leave it out without
+  saying so. The `fast` extra is empty and still accepted. Results are unchanged.
+- Changed: the **preview solver finishes with Newton steps** (ADR-0090), which makes
+  special shapes 5 to 20 times faster and a full envelope about 5 times (a 2,656 m³ project
+  at the default mesh: envelope 17.9 s to 3.2 s, its slowest shape 88 s to 3.7 s). The
+  physics and the convergence criterion are the same. Results move within the solver's
+  tolerance: there, positions by at most 0.011 mm, stresses by 2.5e-5 and tape tensions
+  by 2.4e-6 of their maximum; no benchmark value changes. Should the steps fail, the solver
+  relaxes to the end as before. `SolverSettings(newton=False)` turns them off.
+- Changed: **special shapes move at once in the 3D views** (ADR-0089). A shape you nudge or
+  type a new position for is drawn at its new place in the next frame, and a dragged shape
+  follows the pointer together with its mirror twin (before, only a ring or a ball moved).
+  **Mesh shapes** now have a fast preview like the others. The main 3D view redraws only
+  what changed instead of rebuilding the whole scene on every edit. Designs, build packs
+  and results are unchanged.
+- Changed: editing a project with mesh shapes is faster: the mesh is no longer copied
+  number by number on every edit. Nothing in the project file changes.
+- Changed: the envelope's seam model is built faster: an edge outline that repeats on every
+  gore has its seam allowance measured once. The model is unchanged, bit for bit.
+- Changed: placing domes and revolved shapes is faster: a lookup table that only
+  simulations need is made when one asks for it. Every piece is unchanged, bit for bit.
 - Changed: the **longest page** of the print roll and of width-only paper now goes up to
   **100 m** (was 5 m), and nested sheets are up to that long (ADR-0088). Pages over
   5.08 m (200 in) are written with the PDF 1.6 page unit (*UserUnit*); the export says so,

@@ -787,6 +787,10 @@ class ShapesPanel(QWidget):
         #: Each placed shape's drawing: (placed design, gore map, 3D points, triangles,
         #: footprint on the map, base point), rebuilt when the shape is placed again.
         self._drawn: dict[str, tuple[Any, ...]] = {}
+        #: The overlays as last drawn: the gore map, their data and how they are drawn.
+        self._overlays_drawn: tuple[Any, list[dict[str, Any]], list[PlacedShape]] | None = None
+        #: The same moved to where a shape waits to be placed (see :meth:`_moved`).
+        self._moved_drawn: dict[str, tuple[Any, ...]] = {}
         #: The lines of each placed shape the hints draw (its seams, rim, base point).
         self._hint_lines: dict[str, tuple[Any, ...]] = {}
         self._placement_cache: tuple[Any, Any] = (None, None)
@@ -2583,6 +2587,30 @@ class ShapesPanel(QWidget):
 
     # -- where the shapes sit -------------------------------------------------------
 
+    def _moved(self, spec: Any, placed: Any, drawn: tuple[Any, ...]) -> tuple[Any, ...]:
+        """A shape's skin, base point, footprint and seams (m) carried to where it waits
+        to be placed (:meth:`WorkspaceController.shape_motion`); as they are otherwise.
+        The arrays stay the same objects until it moves again, so the views redraw it only
+        then."""
+        from envelopelab.project.shapes import moved_points
+
+        motion = self.controller.shape_motion(spec.name)
+        if motion is None:
+            self._moved_drawn.pop(spec.name, None)
+            return drawn
+        hit = self._moved_drawn.get(spec.name)
+        if hit is not None and hit[0] is placed and np.array_equal(hit[1], motion):
+            return tuple(hit[2])
+        points, base3d, fp3d, seams = drawn
+        out = (
+            moved_points(motion, points),
+            moved_points(motion, base3d),
+            moved_points(motion, fp3d),
+            [moved_points(motion, seam) for seam in seams],
+        )
+        self._moved_drawn[spec.name] = (placed, motion, out)
+        return out
+
     def placement_data(self) -> PlacementData:
         """What the 3D sketch and the gore map draw: the envelope, every shape (as placed,
         or only its base point while it is being placed or cannot be), its feed holes and
@@ -2660,6 +2688,9 @@ class ShapesPanel(QWidget):
                     seams,
                     tier,
                 ) = cached
+                points, base3d, fp3d, seams = self._moved(
+                    spec, placed, (points, base3d, fp3d, seams)
+                )
             else:
                 theta = surface.theta_at(spec.placement.gore, spec.placement.across)
                 base3d = display_points(design, np.array([s]), np.array([theta]))[0]
@@ -2685,7 +2716,13 @@ class ShapesPanel(QWidget):
                     tier,
                 )
             )
-        shapes += self._placed_overlays(design, gore_map)
+        # The overlays as last drawn, while neither they nor the envelope change.
+        overlays = [o.model_dump(mode="json") for o in self.overlays()]
+        kept = self._overlays_drawn
+        if kept is None or kept[0] is not gore_map or kept[1] != overlays:
+            kept = (gore_map, overlays, self._placed_overlays(design, gore_map))
+            self._overlays_drawn = kept
+        shapes += kept[2]
         specs: dict[str, Any] = {s.name: s for s in session.state.shapes}
         specs.update({o.name: o for o in session.state.overlays})
 
@@ -2693,6 +2730,7 @@ class ShapesPanel(QWidget):
             return placement_at(surface, point, specs[name].placement)
 
         data = PlacementData(gore_map, sketch, axes, shapes, self.selected, place_at)
+        data.motions = self.controller.drag_motions
         data.edited_piece = self.edited_piece
         if self.controller.show_panel_colours and not session.state.colours.is_empty():
             data.colours = session.state.colours

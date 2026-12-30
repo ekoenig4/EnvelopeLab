@@ -9,7 +9,7 @@
 
       1. finds Python 3.12 or newer (the "py" launcher first, then "python"), or installs
          Python 3.12 with winget when -InstallPython is given;
-      2. creates the virtualenv .venv and runs pip install -e ".[gui,fast]" (-Dev: also the
+      2. creates the virtualenv .venv and runs pip install -e ".[gui]" (-Dev: also the
          test and docs tools, and the pre-commit hooks);
       3. checks that the library and Gmsh import, reports whether CalculiX (ccx) is found,
          and starts the main window headless to prove Qt works;
@@ -29,8 +29,8 @@
 [CmdletBinding()]
 param(
     # pip extras to install (default: the application with the compiled solver kernel).
-    [string]$Extras = "gui,fast",
-    # Developer setup: extras dev,docs,gui,fast and the pre-commit hooks.
+    [string]$Extras = "gui",
+    # Developer setup: extras dev,docs,gui and the pre-commit hooks.
     [switch]$Dev,
     # Virtualenv directory, relative to the repository (default .venv).
     [string]$Venv = ".venv",
@@ -49,7 +49,7 @@ param(
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
-if ($Dev) { $Extras = "dev,docs,gui,fast" }
+if ($Dev) { $Extras = "dev,docs,gui" }
 $ExtrasList = $Extras.Split(",") | ForEach-Object { $_.Trim() } | Where-Object { $_ }
 
 # The virtualenv layout: Scripts\*.exe on Windows. PowerShell 7 on Linux or macOS (used to

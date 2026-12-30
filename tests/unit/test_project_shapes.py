@@ -460,3 +460,16 @@ def test_widest_radius_of_every_kind(session: ProjectSession) -> None:
     assert widest_radius(tube) == pytest.approx(max(tube.base_radius, tube.tip_radius))
     dome = _dome(session)
     assert widest_radius(dome) == pytest.approx(dome.base_radius, rel=1e-6)
+
+
+def test_a_copied_state_shares_no_list_with_a_mesh_shape(session: ProjectSession) -> None:
+    before = _blob(session)
+    copy = session.state.model_copy(deep=True).shapes[0]
+    assert isinstance(copy, MeshShape) and copy == before
+    copy.vertices[0] = (9.0, 9.0, 9.0)
+    copy.triangles.pop()
+    copy.placement.gore = before.placement.gore + 1
+    assert session.state.shapes[0]
+    assert copy.vertices[0] != before.vertices[0]
+    assert len(copy.triangles) == len(before.triangles) - 1
+    assert copy.placement.gore != before.placement.gore

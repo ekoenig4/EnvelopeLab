@@ -37,6 +37,13 @@ the estimated energy peak, :math:`x^\ast = x^t - \tfrac12 \Delta t\, v^{t-\frac1
 [Topping]_, and the velocities are zeroed. *Viscous damping* uses
 :math:`v^{t+\frac12} = [(1 - c/2)\, v^{t-\frac12} + R/m] / (1 + c/2)`.
 
+Newton finish
+-------------
+After a few hundred iterations a kinetically damped solve is finished by Newton steps on
+the exact tangent (:mod:`envelopelab.solvers.newton`, ADR-0090) where they reach a stable
+equilibrium; otherwise the relaxation goes on. ``SolverSettings(newton=False)`` relaxes to
+the end.
+
 Convergence
 -----------
 Converged when :math:`\|P R\|_2 / \|F^{ext}\|_2 <` ``tolerance`` (default :math:`10^{-6}`).
@@ -88,6 +95,12 @@ from envelopelab.solvers.membrane import (
     rest_geometry,
 )
 from envelopelab.solvers.model import AMBIENT, MAIN_CHAMBER, SolverModel, SolverSettings
+from envelopelab.solvers.newton import (
+    ATTEMPT_GROWTH,
+    FIRST_ATTEMPT,
+    NewtonResult,
+    newton_finish,
+)
 
 SolveStatus = Literal["converged", "max_iterations", "time_limit", "cancelled", "diverged"]
 Severity = Literal["info", "warning", "error"]
@@ -195,7 +208,7 @@ class Convergence:
     status : str
         ``converged``, ``max_iterations``, ``time_limit``, ``cancelled`` or ``diverged``.
     iterations : int
-        Iterations performed.
+        Iterations performed: relaxation iterations plus ``newton_steps``.
     residual : float
         Final relative residual :math:`\\|PR\\|/\\|F_{ext}\\|`, dimensionless.
     tolerance : float
@@ -205,7 +218,11 @@ class Convergence:
     run_time : float
         Wall time, s.
     history : list of (int, float)
-        (iteration, relative residual) samples every ``progress_interval``.
+        (iteration, relative residual) samples every ``progress_interval`` and after
+        every Newton step.
+    newton_steps : int
+        Newton steps (:mod:`envelopelab.solvers.newton`), those of an attempt that was
+        given up included.
     """
 
     status: SolveStatus
@@ -215,6 +232,7 @@ class Convergence:
     resets: int
     run_time: float
     history: list[tuple[int, float]]
+    newton_steps: int = 0
 
     @property
     def converged(self) -> bool:
@@ -953,12 +971,14 @@ def _compiled_iterations(
     mass: FloatArray,
     residual: float,
     checkpoint: Callable[[int, float, float], SolveStatus | None],
+    finish: Callable[[int, FloatArray], tuple[SolveStatus | None, NewtonResult | None]],
 ) -> tuple[int, SolveStatus, float, float, int, FloatArray, FloatArray, FloatArray, dict[str, Any]]:
     """The iteration loop of :func:`solve` in compiled chunks.
 
     A chunk runs until a progress report is due (every ``progress_interval`` iterations,
-    ``checkpoint``) or the solve stops; kinetic-energy resets and their new fictitious
-    masses are computed inside it, with the same arithmetic as the Python loop.
+    ``checkpoint``), a Newton finish is tried (``finish``) or the solve stops;
+    kinetic-energy resets and their new fictitious masses are computed inside it, with the
+    same arithmetic as the Python loop.
     Returns the iteration, status, residual, kinetic energy, reset count, positions, and
     the final residual, external force and intermediate data.
     """
@@ -976,7 +996,9 @@ def _compiled_iterations(
     status: SolveStatus = "max_iterations"
     iteration = 0
     first = 1
+    attempt = FIRST_ATTEMPT
     while first <= settings.max_iterations:
+        last = min(attempt, settings.max_iterations)
         code, iteration = kernel(
             x,
             v,
@@ -985,7 +1007,7 @@ def _compiled_iterations(
             mass,
             scalars,
             first,
-            settings.max_iterations,
+            last,
             settings.progress_interval,
             settings.tolerance,
             settings.damping == "kinetic",
@@ -1013,7 +1035,7 @@ def _compiled_iterations(
             float(settings.mass_factor),
         )
         residual = float(scalars[3])
-        if code == RELAX_LIMIT:
+        if code == RELAX_LIMIT and iteration >= settings.max_iterations:
             break
         if not math.isfinite(residual) or residual > 1e8:
             status = "diverged"
@@ -1026,6 +1048,25 @@ def _compiled_iterations(
             if stop is not None:
                 status = stop
                 break
+        if iteration == attempt:
+            attempt *= ATTEMPT_GROWTH
+            stop, done = finish(iteration, x)
+            if stop is not None:
+                status = stop
+                if done is None:
+                    break
+                ke, resets = float(scalars[2]), int(scalars[4])
+                return (
+                    iteration,
+                    status,
+                    done.residual,
+                    ke,
+                    resets,
+                    done.positions,
+                    done.r,
+                    done.external,
+                    done.data,
+                )
         first = iteration + 1
     r, ext, data = system.forces(x)
     return (
@@ -1107,11 +1148,13 @@ def solve(
     kinetic = settings.damping == "kinetic"
     c = settings.viscous_damping
     ke = 0.0
+    newton_steps = 0
 
     def checkpoint(iteration: int, residual: float, ke: float) -> SolveStatus | None:
         """History, progress report, cancellation and time limit (every
         ``progress_interval`` iterations); a status when the solve must stop."""
         elapsed = time.perf_counter() - t_start
+        iteration += newton_steps
         history.append((iteration, residual))
         if progress is not None:
             progress(
@@ -1125,13 +1168,34 @@ def solve(
             return "time_limit"
         return None
 
+    def finish(iteration: int, x: FloatArray) -> tuple[SolveStatus | None, NewtonResult | None]:
+        """Try to finish from ``x`` by Newton steps: ``converged`` with the equilibrium, a
+        status to stop with, or nothing (relaxation goes on from ``x``)."""
+        if not (kinetic and settings.newton):
+            return None, None
+        stopped: list[SolveStatus] = []
+
+        def report(_step: int, residual: float) -> bool:
+            nonlocal newton_steps
+            newton_steps += 1
+            stop = checkpoint(iteration, residual, 0.0)
+            if stop is not None:
+                stopped.append(stop)
+            return stop is not None
+
+        done = newton_finish(system, x, settings.tolerance, report)
+        if done is not None:
+            return "converged", done
+        return (stopped[0] if stopped else None), None
+
     if residual < settings.tolerance:
         status = "converged"
     elif use_compiled_iterations():
         iteration, status, residual, ke, resets, x, r, ext, data = _compiled_iterations(
-            system, x, r_free, mass, residual, checkpoint
+            system, x, r_free, mass, residual, checkpoint, finish
         )
     else:
+        attempt = FIRST_ATTEMPT
         for iteration in range(1, settings.max_iterations + 1):
             accel = r_free / mass[:, None]
             if kinetic:
@@ -1167,6 +1231,16 @@ def solve(
                 if stop is not None:
                     status = stop
                     break
+            if iteration == attempt:
+                attempt *= ATTEMPT_GROWTH
+                stop, done = finish(iteration, x)
+                if done is not None:
+                    x, r, ext, data = done.positions, done.r, done.external, done.data
+                    residual = done.residual
+                if stop is not None:
+                    status = stop
+                    break
+    iteration += newton_steps
     run_time = time.perf_counter() - t_start
     history.append((iteration, residual))
     if progress is not None:
@@ -1176,7 +1250,14 @@ def solve(
             )
         )
     convergence = Convergence(
-        status, iteration, residual, settings.tolerance, resets, run_time, history
+        status,
+        iteration,
+        residual,
+        settings.tolerance,
+        resets,
+        run_time,
+        history,
+        newton_steps,
     )
     return _finish(system, x, x_initial, r, data, convergence)
 
@@ -1302,6 +1383,7 @@ def _finish(
             "status": convergence.status,
             "converged": convergence.converged,
             "iterations": convergence.iterations,
+            "newton_steps": convergence.newton_steps,
             "relative_residual": convergence.residual,
             "tolerance": convergence.tolerance,
             "kinetic_energy_resets": convergence.resets,

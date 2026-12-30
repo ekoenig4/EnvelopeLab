@@ -617,8 +617,13 @@ def build_mesh_skin(
     axis: FloatArray,
     b1: FloatArray,
     b2: FloatArray,
+    flatten: bool = True,
 ) -> _MeshSkin:
-    """Place, clip, panel and flatten a free-form mesh (module docstring)."""
+    """Place, clip, panel and flatten a free-form mesh (module docstring).
+
+    Without ``flatten`` the panels and the cap are cut out in 3D only (their flat
+    coordinates are zero): the skin of a drawing preview, never of a cut piece.
+    """
     name = shape.name
     local = np.asarray(shape.mesh.vertices, dtype=np.float64)
     world = base + local[:, :1] * b1 + local[:, 1:2] * b2 + local[:, 2:3] * axis
@@ -886,11 +891,14 @@ def build_mesh_skin(
                     scale,
                     first_tier=i == 0,
                     uneven=bool(shape.panel_widths),
+                    flatten=flatten,
                 )
             )
     skin.pole = x[pole_index]
     if rc > 0.0:
-        skin.cap = _flatten_cap(name, x, tri[cap_tri], centre, b1, b2, axis, skin.panels[-m])
+        skin.cap = _flatten_cap(
+            name, x, tri[cap_tri], centre, b1, b2, axis, skin.panels[-m], flatten
+        )
         skin.cap_floor = float(((x[on_top] - base) @ axis).min())
     return skin
 
@@ -919,6 +927,7 @@ def _extract_panel(
     scale: float,
     first_tier: bool,
     uneven: bool,
+    flatten: bool = True,
 ) -> _Panel:
     """Cut out, check and flatten one panel: a disc bounded by its bottom (the footprint
     or a split), its two seams and its top (a split, the cap circle or the pole)."""
@@ -981,13 +990,15 @@ def _extract_panel(
     right = [bottom_run[-1], *rest[: i0 + 1]]
     top = rest[i0 : i1 + 1]
     left = [bottom_run[0], *rest[i1:][::-1]]
-    flat = _flatten(name, what, px, pt, loop, (bottom_run, right, top, left))
-    # Bottom at the bottom.
-    chord = flat[bottom_run[-1]] - flat[bottom_run[0]]
-    c, s = chord / np.linalg.norm(chord)
-    rot = np.array([[c, s], [-s, c]])
-    flat = flat @ rot.T
-    flat -= np.array([flat[bottom_run].mean(axis=0)[0], flat[bottom_run][:, 1].min()])
+    flat = np.zeros((len(px), 2))
+    if flatten:
+        flat = _flatten(name, what, px, pt, loop, (bottom_run, right, top, left))
+        # Bottom at the bottom.
+        chord = flat[bottom_run[-1]] - flat[bottom_run[0]]
+        c, s = chord / np.linalg.norm(chord)
+        rot = np.array([[c, s], [-s, c]])
+        flat = flat @ rot.T
+        flat -= np.array([flat[bottom_run].mean(axis=0)[0], flat[bottom_run][:, 1].min()])
     return _Panel(
         px,
         pt,
@@ -1119,6 +1130,7 @@ def _flatten_cap(
     b2: FloatArray,
     axis: FloatArray,
     first: _Panel,
+    flatten: bool = True,
 ) -> _Panel:
     """Flatten the cap; its loop (``top``) runs round the axis in increasing angle from the
     top of seam 1, centred on the origin with that point on the +x axis."""
@@ -1136,11 +1148,13 @@ def _flatten_cap(
     i = loop.index(corner)
     loop = loop[i:] + loop[:i]
     half = loop[len(loop) // 2]
-    flat = _flatten(name, "the cap", px, pt, loop, (loop + loop[:1],), (loop[0], half))
-    # Centre the cap; the top of seam 1 on +x.
-    flat -= flat[loop].mean(axis=0)
-    c, s = flat[corner] / np.linalg.norm(flat[corner])
-    flat = flat @ np.array([[c, s], [-s, c]]).T
+    flat = np.zeros((len(px), 2))
+    if flatten:
+        flat = _flatten(name, "the cap", px, pt, loop, (loop + loop[:1],), (loop[0], half))
+        # Centre the cap; the top of seam 1 on +x.
+        flat -= flat[loop].mean(axis=0)
+        c, s = flat[corner] / np.linalg.norm(flat[corner])
+        flat = flat @ np.array([[c, s], [-s, c]]).T
     return _Panel(px, pt, flat, [], [], [], 0.0, 2 * math.pi, top=loop, glob=used)
 
 

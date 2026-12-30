@@ -13,6 +13,8 @@ authors = [{name = "EnvelopeLab Contributors"}]
 dependencies = [
   "ezdxf>=1.3",
   "gmsh>=4.11",
+  # Compiled kernels of the preview solver (ADR-0091).
+  "numba>=0.60",
   "numpy>=1.26",
   "pydantic>=2.9,<3",
   "pyyaml>=6.0",
@@ -30,8 +32,6 @@ dev = [
   "pytest-xdist>=3.6",
   "ruff>=0.6",
   "types-PyYAML>=6.0",
-  # The compiled solver kernel is tested against the NumPy one (tests/unit/test_solver_kernels.py).
-  "numba>=0.60",
 ]
 # Desktop application (app/envelopelab_app). See ADR-0007.
 gui = [
@@ -46,11 +46,9 @@ docs = [
   "mkdocs>=1.6",
   "mkdocs-material>=9.5",
 ]
-# Optional: compiled element kernel of the preview solver, 3-4x faster solves; results are
-# the same as without it (NumPy path). See ADR-0019.
-fast = [
-  "numba>=0.60",
-]
+# Kept so that existing install commands keep working: Numba is a normal dependency now
+# (ADR-0091).
+fast = []
 # Optional: Open3D point-to-plane ICP for reference-mesh registration (a SciPy ICP is used
 # without it). See ADR-0006.
 registration = [

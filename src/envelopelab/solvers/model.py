@@ -440,6 +440,9 @@ class SolverSettings:
         Iterations between progress callbacks and cancellation checks.
     time_limit : float, optional
         Wall-time limit, s.
+    newton : bool
+        Finish a kinetically damped solve with Newton steps where they reach a stable
+        equilibrium (:mod:`envelopelab.solvers.newton`, ADR-0090). False relaxes to the end.
     wrinkle_tolerance : float
         Compression below this fraction of the local major resultant is not a finding,
         dimensionless.
@@ -455,6 +458,7 @@ class SolverSettings:
     progress_interval: int = 200
     time_limit: float | None = None
     wrinkle_tolerance: float = 1e-2
+    newton: bool = True
 
     def __post_init__(self) -> None:
         if self.tolerance <= 0.0 or self.max_iterations < 1:

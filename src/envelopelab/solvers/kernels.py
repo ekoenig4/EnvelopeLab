@@ -1,4 +1,4 @@
-r"""Element kernel of the preview solver, in NumPy and (optionally) compiled.
+r"""Element kernel of the preview solver, compiled and in NumPy (the reference).
 
 Every iteration of dynamic relaxation evaluates, for each constant-strain triangle,
 
@@ -15,11 +15,11 @@ the consistent pressure load on its corners
           (\mathbf{x}_b - \mathbf{x}_a) \times (\mathbf{x}_c - \mathbf{x}_a),
 
 and sums both onto the nodes. On meshes of a few thousand triangles the vectorized NumPy
-evaluation spends most of its time in per-call overhead rather than arithmetic. When
-Numba is installed (the optional ``fast`` extra, ADR-0019), :func:`element_forces` runs
-the same arithmetic as one compiled loop over the triangles; otherwise, or with
-``ENVELOPELAB_NO_JIT=1``, it calls the NumPy functions. Both paths give the same results
-to round-off (tested), so the choice changes run time only.
+evaluation spends most of its time in per-call overhead rather than arithmetic. So
+:func:`element_forces` runs the same arithmetic as one loop over the triangles compiled by
+Numba (ADR-0019, ADR-0091); with ``ENVELOPELAB_NO_JIT=1`` it calls the NumPy functions.
+Both paths give the same results to round-off (tested), so the choice changes run time
+only.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ import os
 from dataclasses import dataclass
 from typing import Any
 
+import numba
 import numpy as np
 import numpy.typing as npt
 
@@ -51,19 +52,10 @@ WRINKLE_ANGLE_TOLERANCE = 1e-12
 _SCAN_C2 = np.cos(2.0 * np.arange(WRINKLE_SCAN) * np.pi / WRINKLE_SCAN)
 _SCAN_S2 = np.sin(2.0 * np.arange(WRINKLE_SCAN) * np.pi / WRINKLE_SCAN)
 
-numba: Any
-try:  # Optional accelerator (extra "fast").
-    import numba
-
-    HAVE_NUMBA = True
-except ImportError:  # pragma: no cover - exercised where numba is missing
-    numba = None
-    HAVE_NUMBA = False
-
 
 def jit_enabled() -> bool:
-    """True when the compiled kernel is available and not disabled by the environment."""
-    return HAVE_NUMBA and not os.environ.get("ENVELOPELAB_NO_JIT")
+    """True unless ``ENVELOPELAB_NO_JIT`` is set in the environment (the NumPy reference)."""
+    return not os.environ.get("ENVELOPELAB_NO_JIT")
 
 
 @dataclass
@@ -348,7 +340,6 @@ _compiled: Any = None
 def _kernel() -> Any:
     global _compiled
     if _compiled is None:
-        assert numba is not None
         jit = numba.njit(cache=True, nogil=True)
         globals()["_energy_terms_scalar"] = jit(_energy_terms_scalar)
         globals()["_eps_q_scalar"] = jit(_eps_q_scalar)
@@ -397,7 +388,7 @@ def element_forces(
     ElementForces
         Per-triangle results and nodal sums.
     """
-    jit = jit_enabled() if use_jit is None else (use_jit and HAVE_NUMBA)
+    jit = jit_enabled() if use_jit is None else use_jit
     if not jit:
         return element_forces_numpy(
             x, tri, rest, stiffness, compliance, slack_stiffness_ratio, enabled, p, scatter
@@ -867,7 +858,6 @@ def relax_kernel() -> Any:
     """The compiled iteration loop (:func:`_relax_loop`), compiled on first use."""
     global _compiled_relax, _element_loop_nb
     if _compiled_relax is None:
-        assert numba is not None
         jit = numba.njit(cache=True, nogil=True)
         _element_loop_nb = _kernel()
         globals()["_gas_pressure"] = jit(_gas_pressure)

@@ -20,12 +20,21 @@ import pytest  # noqa: E402
 pytest.importorskip("PySide6", reason="GUI tests need the 'gui' extra: pip install -e .[gui]")
 pytest.importorskip("pytestqt", reason="GUI tests need pytest-qt (dev extra)")
 
-from PySide6.QtCore import QSettings  # noqa: E402
+from PySide6.QtCore import QCoreApplication, QEvent, QSettings  # noqa: E402
 from pytestqt.qtbot import QtBot  # noqa: E402
 
 from envelopelab_app.main_window import MainWindow  # noqa: E402
 
 from .gui_support import GORE_PROJECT, make_window  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _windows_deleted(qapp: QCoreApplication) -> Iterator[None]:
+    """Delete the test's windows when it ends. Qt puts that off until an event loop runs,
+    so the first test that ran one deleted every earlier test's windows within its own time
+    limit (over 10 s for 50 windows). Autouse: torn down after the ``window`` fixture."""
+    yield
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
 
 
 @pytest.fixture

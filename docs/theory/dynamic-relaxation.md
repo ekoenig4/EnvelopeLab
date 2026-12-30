@@ -183,17 +183,69 @@ load out of balance against 8 times with the flat-frame map). Fine nodes outside
 coarse panel outline take its nearest boundary point. Whether such a start shortens the
 fine solve is measured in the [solver trial](../dev/solver-trial.md).
 
+### Newton finish
+
+Dynamic relaxation nears the equilibrium in a few hundred iterations but then creeps along
+the soft directions of a wrinkled membrane for tens of thousands more. After 600
+iterations (and again at 3,000, 15,000, …) `envelopelab.solvers.newton` therefore tries to
+finish a kinetically damped solve with Newton steps (ADR-0090):
+
+\[
+(K + \mu M)\,\delta = P R(x),\qquad x \leftarrow x + \alpha\,\delta,\qquad
+K = -\frac{\partial (P R)}{\partial x}.
+\]
+
+**Tangent.** Per triangle, with \(B_a = \partial E/\partial x_a\) and
+\(D = \partial S/\partial E\),
+
+\[
+K_{ab} = A_0\left(B_a^\mathsf{T} D B_b + (\nabla N_a \cdot S\,\nabla N_b)\,I\right)
+ - \frac{\partial f^p_a}{\partial x_b}.
+\]
+
+\(D = \mathbb{C}\) when taut and \(\kappa\mathbb{C}\) when slack. The wrinkled stress is the
+gradient of \(W^\ast(E) = \max_\theta W(\theta, E)\), so its derivative at the maximising
+direction is
+
+\[
+\frac{\partial^2 W^\ast}{\partial E^2} = \frac{v v^\mathsf{T}}{q}
+ - \frac{W_{E\theta} W_{E\theta}^\mathsf{T}}{W_{\theta\theta}},\qquad
+W_{E\theta} = \Bigl(\frac{\varepsilon_n'}{q} - \frac{\varepsilon_n q'}{q^2}\Bigr) v
+ + \frac{\varepsilon_n}{q}\,v',
+\]
+
+times \(1 - \kappa\), plus \(\kappa\mathbb{C}\). The second term is the turning of the
+wrinkles (\(W_{\theta\theta} < 0\) at a maximum). The pressure term holds the turning and
+stretching of the surface and the hydrostatic gradient; taut tapes add
+\((EA/L_0)\,uu^\mathsf{T} + (T/L)(I - uu^\mathsf{T})\). The change of the load a closure cap
+hands to its ring is left out, which affects the speed of the steps, not the result.
+
+**Steps.** The shift \(\mu\) of the fictitious masses \(M\) starts at \(10^{-3}\) and falls
+to zero as full steps succeed. A factorization with a non-positive pivot is discarded and
+\(\mu\) raised, so each step goes down the energy; \(\alpha\) is cut while the force along
+the step has clearly reversed. The matrix is factorized in a nested-dissection order of
+the nodes, which keeps fine meshes affordable.
+
+**Accepted states.** The convergence criterion below is applied to the same force
+evaluation as in dynamic relaxation. A converged state is accepted only if its own tangent
+has positive pivots, that is, if the equilibrium is stable. Where there is one stable
+equilibrium near the start, both methods find it. A model loaded past collapse, such as a
+folded tube, can have several; which one a solve reaches then depends on the path, down to
+round-off, with or without Newton steps. If the steps do not get there,
+dynamic relaxation goes on from where it was. `SolverSettings(newton=False)` relaxes to the
+end. The steps are counted in `iterations` and reported as `newton_steps`.
+
 ### Implementation of the element evaluation
 
 Each iteration evaluates every triangle's deformation gradient, strain, tension-field
 stress, internal corner forces and consistent pressure loads, and sums them onto the
-nodes (`envelopelab.solvers.kernels.element_forces`). With the optional `fast` extra
-(Numba, ADR-0019) this runs as one compiled loop. Otherwise the vectorized NumPy
-functions of `envelopelab.solvers.membrane` are used. The two give the same forces to
+nodes (`envelopelab.solvers.kernels.element_forces`). This runs as one
+loop compiled by Numba (ADR-0019, ADR-0091). The vectorized NumPy functions of
+`envelopelab.solvers.membrane` are the reference, used with `ENVELOPELAB_NO_JIT=1`. The two give the same forces to
 round-off (relative 1e-12, `tests/unit/test_solver_kernels.py`), so the choice changes
 only run time.
 
-With Numba the whole iteration also runs compiled (ADR-0028). That includes the step,
+The whole iteration also runs compiled (ADR-0028). That includes the step,
 kinetic-energy resets with their new masses, tapes, closures, the projection and the
 residual. It returns to Python every `progress_interval` iterations for the progress
 report, cancellation and time limit. The Python loop is the reference. Forces and masses
@@ -208,7 +260,7 @@ iteration count by a few percent, but not the equilibrium.
 | `converged` | \(\lVert P R\rVert_2 / \lVert F^{ext}\rVert_2 <\) `tolerance` (default \(10^{-6}\), AGENTS.md) |
 | `max_iterations` | iteration limit reached |
 | `time_limit` | wall-time limit reached |
-| `cancelled` | the `CancellationToken` was set (checked every `progress_interval` iterations) |
+| `cancelled` | the `CancellationToken` was set (checked every `progress_interval` iterations and after every Newton step) |
 | `diverged` | NaN or relative residual above \(10^8\) |
 
 Every status other than `converged` adds an **error**-level `not_converged` warning and the

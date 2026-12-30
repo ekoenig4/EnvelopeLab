@@ -23,7 +23,7 @@ changed permanently. The script
 
 1. finds Python 3.12 or newer (the `py` launcher first, preferring 3.12), or, with
    `-InstallPython`, installs Python 3.12 for your user with `winget`;
-2. creates the virtualenv `.venv` and runs `pip install -e ".[gui,fast]"`;
+2. creates the virtualenv `.venv` and runs `pip install -e ".[gui]"`;
 3. checks that the library and Gmsh import, reports whether CalculiX (`ccx`) was found, and
    starts the main window headless to prove Qt works;
 4. with `-Shortcut`, puts an *EnvelopeLab* shortcut on your desktop.
@@ -62,7 +62,7 @@ The script
    (Arch) or `zypper` (openSUSE), as root or with `sudo`;
 2. installs CalculiX (`ccx`) and Xvfb (a virtual display for headless machines) where the
    distribution packages them;
-3. creates the virtualenv `.venv` and runs `pip install -e ".[dev,docs,gui,fast]"`;
+3. creates the virtualenv `.venv` and runs `pip install -e ".[dev,docs,gui]"`;
 4. checks that the library imports, reports whether `ccx` was found, and starts the main
    window headless to prove Qt works.
 
@@ -72,7 +72,7 @@ not be installed. Useful options (`--help` lists all):
 | Option | Effect |
 |---|---|
 | `--extras gui` | only the application (no test and docs tools) |
-| `--extras gui,fast` | the application with the compiled solver kernel (3-4x faster previews) |
+| `--extras gui` | the application without the developer tools |
 | `--no-system` | skip system packages (no root needed; libraries already installed) |
 | `--system-only` | only system packages (e.g. a container image layer) |
 | `--no-calculix`, `--no-xvfb` | leave out CalculiX or Xvfb |

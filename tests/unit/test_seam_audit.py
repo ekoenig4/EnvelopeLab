@@ -12,6 +12,7 @@ from conftest import (
     ring_pack_entities,
 )
 
+from envelopelab.assembly import seam_graph
 from envelopelab.assembly.audit import audit_assembly
 from envelopelab.assembly.mesh import MeshingError, sew
 from envelopelab.assembly.pieces import build_finished_pieces
@@ -44,6 +45,30 @@ def test_ring_seam_pairing(make_pack: PackFactory) -> None:
     assert audit.summary()["error"] == 0
     assert all(r.abs_mismatch < 1e-9 for r in audit.rows)
     assert {o.name for o in graph.openings} == {"mouth", "crown"}
+
+
+def test_edges_repeated_by_every_gore_are_measured_once(
+    make_pack: PackFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    measured: list[int] = []
+    distance = seam_graph.distance_to_polyline  # type: ignore[attr-defined]
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        measured.append(1)
+        return distance(*args, **kwargs)
+
+    monkeypatch.setattr(seam_graph, "distance_to_polyline", counted)
+    assembly = _ring(make_pack)
+    assert len(assembly.instances) == 6 and len(measured) == 8  # 2 rows x 4 edges, 3 gores
+    monkeypatch.undo()
+    edges = 0
+    for inst in assembly.instances.values():
+        for name, edge in inst.edges.items():
+            node = assembly.graph.nodes[f"{inst.instance_id}:{name}"]
+            alone = seam_graph._edge_allowance(inst, edge.points)
+            assert alone is not None and node.measured_allowance == alone
+            edges += 1
+    assert edges == 24
 
 
 def test_mismatch_beyond_tolerance_is_an_error(make_pack: PackFactory) -> None:
